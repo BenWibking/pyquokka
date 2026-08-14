@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from .graph.compiler import CompiledSimulation, GraphCompiler
+from .steering import SafePoint, SteeringRegistration
+
+
+@dataclass(frozen=True)
+class Domain:
+    cells: int | tuple[int, ...]
+    lower: tuple[float, ...]
+    upper: tuple[float, ...]
+    periodic: tuple[bool, ...]
+
+    def cells_tuple(self, dimension: int) -> tuple[int, ...]:
+        values = (self.cells,) if isinstance(self.cells, int) else tuple(self.cells)
+        if len(values) != dimension:
+            raise ValueError("domain cell counts do not match the simulation dimension")
+        return tuple(int(value) for value in values)
+
+    def validate(self, dimension: int) -> None:
+        cells = self.cells_tuple(dimension)
+        if any(value <= 0 for value in cells):
+            raise ValueError("domain cell counts must be positive")
+        for name, values in (
+            ("lower", self.lower),
+            ("upper", self.upper),
+            ("periodic", self.periodic),
+        ):
+            if len(values) != dimension:
+                raise ValueError(f"domain {name} does not match dimension {dimension}")
+        if any(high <= low for low, high in zip(self.lower, self.upper)):
+            raise ValueError("domain upper bounds must exceed lower bounds")
+
+
+@dataclass(frozen=True)
+class AMR:
+    max_level: int
+    refinement_ratio: int
+    subcycling: bool
+    max_grid_size: int
+    regrid_interval: int | None = None
+
+    def validate(self) -> None:
+        if self.max_level not in (0, 1):
+            raise ValueError("the prototype supports zero or one fine AMR level")
+        if self.refinement_ratio != 2 and self.max_level:
+            raise ValueError("the prototype fine level requires refinement ratio 2")
+        if self.regrid_interval is not None:
+            raise ValueError("runtime regridding is deferred in the prototype")
+
+
+@dataclass(frozen=True)
+class FieldRef:
+    owner_instance_id: str
+    name: str
+
+
+@dataclass
+class _ComponentSpec:
+    component_id: str
+    instance_id: str
+    role: str
+    parameters: dict[str, Any]
+
+
+class ComponentHandle:
+    def __init__(self, spec: _ComponentSpec) -> None:
+        self._spec = spec
+
+    @property
+    def instance_id(self) -> str:
+        return self._spec.instance_id
+
+    @property
+    def component_id(self) -> str:
+        return self._spec.component_id
+
+    def __getattr__(self, name: str) -> FieldRef:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return FieldRef(self.instance_id, name)
+
+    def __repr__(self) -> str:
+        return f"ComponentHandle({self.instance_id})"
+
+
+class Simulation:
+    def __init__(
+        self,
+        *,
+        dimension: int,
+        domain: Domain,
+        amr: AMR,
+        output_directory: str | Path = ".",
+    ) -> None:
+        if dimension != 1:
+            raise ValueError("the prototype is fixed to AMREX_SPACEDIM=1")
+        domain.validate(dimension)
+        amr.validate()
+        self.dimension = dimension
+        self.domain = domain
+        self.amr = amr
+        self.output_directory = Path(output_directory)
+        self._component_specs: list[_ComponentSpec] = []
+        self._initial_conditions: list[tuple[FieldRef, Callable[..., Any]]] = []
+        self._refinement_policy: Callable[..., Any] | None = None
+        self._steering_handlers: list[SteeringRegistration] = []
+        self._compiled: CompiledSimulation | None = None
+        self._script_path: Path | None = None
+        self._requested_run: tuple[float, str | Path | None] | None = None
+
+    def _add_component(
+        self, component_id: str, role: str, parameters: dict[str, Any]
+    ) -> ComponentHandle:
+        ordinal = sum(
+            item.component_id == component_id for item in self._component_specs
+        )
+        spec = _ComponentSpec(
+            component_id=component_id,
+            instance_id=f"{component_id}#{ordinal}",
+            role=role,
+            parameters=dict(parameters),
+        )
+        self._component_specs.append(spec)
+        self._compiled = None
+        return ComponentHandle(spec)
+
+    def add(self, component_id: str, **parameters: Any) -> ComponentHandle:
+        return self._add_component(component_id, "operator", parameters)
+
+    def set_integrator(self, component_id: str, **parameters: Any) -> ComponentHandle:
+        if any(item.role == "integrator" for item in self._component_specs):
+            raise ValueError("the simulation already has an integrator")
+        return self._add_component(component_id, "integrator", parameters)
+
+    def add_diagnostic(self, component_id: str, **parameters: Any) -> ComponentHandle:
+        return self._add_component(component_id, "diagnostic", parameters)
+
+    def initial_condition(
+        self, field: FieldRef
+    ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        if not isinstance(field, FieldRef):
+            raise TypeError("initial_condition expects a semantic field reference")
+
+        def register(callback: Callable[..., Any]) -> Callable[..., Any]:
+            self._initial_conditions.append((field, callback))
+            self._compiled = None
+            return callback
+
+        return register
+
+    def refinement_policy(self, callback: Callable[..., Any]) -> Callable[..., Any]:
+        if self._refinement_policy is not None:
+            raise ValueError("the simulation already has a refinement policy")
+        self._refinement_policy = callback
+        self._compiled = None
+        return callback
+
+    def on_safe_point(
+        self, safe_point: SafePoint
+    ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        if safe_point is not SafePoint.AFTER_COARSE_STEP:
+            raise ValueError("the MVP permits callbacks only at AFTER_COARSE_STEP")
+
+        def register(callback: Callable[..., Any]) -> Callable[..., Any]:
+            self._steering_handlers.append(SteeringRegistration(safe_point, callback))
+            self._compiled = None
+            return callback
+
+        return register
+
+    def compile(self, *, force: bool = False) -> CompiledSimulation:
+        if self._compiled is None or force:
+            self._compiled = GraphCompiler().compile(self)
+        return self._compiled
+
+    def run(
+        self,
+        *,
+        stop_time: float,
+        restart: str | Path | None = None,
+    ):
+        if os.environ.get("PYQUOKKA_LOADING_CASE") == "1":
+            self._requested_run = (stop_time, restart)
+            return None
+        if self._script_path is None:
+            main = sys.modules.get("__main__")
+            candidate = getattr(main, "__file__", None)
+            if candidate:
+                self._script_path = Path(candidate).resolve()
+        from .runtime import ExecutionRuntime
+
+        return ExecutionRuntime(self, self.compile()).run(
+            stop_time=stop_time, restart=restart
+        )

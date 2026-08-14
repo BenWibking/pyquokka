@@ -1,0 +1,10 @@
+.pixi/
+.pytest_cache/
+build/
+**/build/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+pyquokka-output/
+mpi-smoke-output/
+

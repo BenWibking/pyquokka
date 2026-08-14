@@ -1,0 +1,34 @@
+[workspace]
+name = "pyquokka-prototype"
+version = "0.1.0"
+description = "PyQuokka graph compiler and federated plugin runtime prototype"
+authors = ["PyQuokka contributors"]
+channels = ["conda-forge"]
+platforms = ["osx-arm64"]
+
+[dependencies]
+python = "3.12.*"
+numpy = ">=2.0,<3"
+pyamrex = { version = "26.8.*", build = "mpi_mpich_dp_*" }
+amrex = { version = "26.8.*", build = "mpi_mpich_dp_*" }
+vir-simd = ">=0.4.4,<0.5"
+mpich = ">=5,<6"
+mpi4py = ">=4.1,<5"
+cmake = ">=4.0,<5"
+ninja = ">=1.12,<2"
+pkg-config = ">=0.29,<1"
+cxx-compiler = "*"
+pybind11 = ">=3.0,<4"
+scikit-build-core = ">=1.0,<2"
+pyelftools = ">=0.32,<0.34"
+pip = ">=25,<27"
+pytest = ">=9,<10"
+pytest-cov = ">=7,<8"
+
+[tasks]
+install = "python -m pip install -e . --no-build-isolation"
+install-plugins = { cmd = "python -m pip install -e packages/advection-upwind -e packages/integrator-forward-euler -e packages/diagnostic-conserved-mass --no-build-isolation", depends-on = ["install"] }
+test = { cmd = "python -m pytest -q", depends-on = ["install-plugins"] }
+test-mpi = { cmd = "mpiexec -n 2 python tests/mpi_smoke.py", depends-on = ["install-plugins"] }
+inspect = { cmd = "pyquokka inspect examples/advection_amr.py --stage execution", depends-on = ["install-plugins"] }
+run-example = { cmd = "pyquokka run examples/advection_amr.py", depends-on = ["install-plugins"] }

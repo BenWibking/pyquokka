@@ -1,0 +1,20 @@
+[build-system]
+requires = ["scikit-build-core>=1.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "pyquokka-diagnostic-conserved-mass"
+version = "0.1.0"
+description = "Native composite conserved-mass diagnostic plugin for PyQuokka"
+requires-python = ">=3.11"
+dependencies = ["pyquokka-sdk==0.1.0"]
+
+[project.entry-points."pyquokka.plugins"]
+"org.pyquokka.diagnostic" = "pyquokka_diagnostic_conserved_mass.plugin:descriptor"
+
+[tool.scikit-build]
+build-dir = "build/{wheel_tag}"
+cmake.build-type = "Release"
+editable.mode = "redirect"
+wheel.packages = ["python/pyquokka_diagnostic_conserved_mass"]
+

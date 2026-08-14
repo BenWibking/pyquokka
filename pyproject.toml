@@ -1,0 +1,39 @@
+[build-system]
+requires = ["scikit-build-core>=1.0", "pybind11>=3.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "pyquokka-sdk"
+version = "0.1.0"
+description = "Typed graph compiler and federated native-plugin runtime for PyQuokka"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+dependencies = ["numpy>=2.0"]
+
+[project.scripts]
+pyquokka = "pyquokka.cli:main"
+
+[tool.scikit-build]
+build-dir = "build/{wheel_tag}"
+cmake.build-type = "Release"
+editable.mode = "redirect"
+wheel.packages = ["python/pyquokka"]
+sdist.include = [
+  "CMakeLists.txt",
+  "cmake/**",
+  "include/**",
+  "src/**",
+  "python/**",
+  "tests/**",
+  "examples/**",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+  "amrex: requires an initialized pyAMReX runtime",
+  "mpi: requires execution under MPI",
+]
+

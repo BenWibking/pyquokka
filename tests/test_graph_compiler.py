@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from pyquokka.errors import ContractError
+from pyquokka.graph.compiler import GraphCompiler
+from pyquokka.graph.inspect import inspect_compiled
+from pyquokka.plugins import PluginManager
+
+from .helpers import make_simulation
+
+
+class _PluginFixture:
+    def __init__(self, components, records):
+        self._components = components
+        self._records = records
+
+    def resolve(self, component_id):
+        return self._components[component_id]
+
+    def software_records(self):
+        return self._records
+
+
+def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
+    compiled = make_simulation(tmp_path).compile()
+    assert compiled.plan_hash == make_simulation(tmp_path / "other").compile().plan_hash
+    assert [node.kind for node in compiled.resolved_plan.nodes] == [
+        "BeginCoarseStep",
+        "ZeroFluxRegister",
+        "FillGhosts",
+        "Advance",
+        "FillPatch",
+        "Advance",
+        "CommitFineSubstep",
+        "FillPatch",
+        "Advance",
+        "CommitFineSubstep",
+        "Reflux",
+        "AverageDown",
+        "Diagnostics",
+        "SteeringSafePoint",
+        "OptionalCheckpoint",
+        "CommitCoarseStep",
+    ]
+    storage = compiled.execution_plan.storage[0]
+    assert storage.ghost_cells == 1
+    assert storage.time_slots == ("old", "new")
+    assert "UpwindAdvance reads offsets [-1,1]" in storage.reason
+    assert "after Reflux and AverageDown" in inspect_compiled(compiled, "memory")
+
+
+def test_missing_initial_condition_fails_before_allocation(tmp_path) -> None:
+    simulation = make_simulation(tmp_path)
+    simulation._initial_conditions.clear()
+    with pytest.raises(ContractError, match="missing Python initial condition"):
+        simulation.compile(force=True)
+
+
+def test_duplicate_field_owner_is_rejected(tmp_path) -> None:
+    simulation = make_simulation(tmp_path)
+    simulation.add("org.pyquokka.advection:upwind")
+    with pytest.raises(ContractError, match="must have one owner"):
+        simulation.compile(force=True)
+
+
+def test_missing_capability_provider_is_rejected(tmp_path) -> None:
+    manager = PluginManager()
+    components = manager.components()
+    operator = components["org.pyquokka.advection:upwind"]
+    contract = dataclasses.replace(
+        operator.contract,
+        provides=tuple(
+            item for item in operator.contract.provides if not item.startswith("dt_constraint:")
+        ),
+    )
+    components = dict(components)
+    components[operator.contract.component_id] = dataclasses.replace(
+        operator, contract=contract
+    )
+    simulation = make_simulation(tmp_path)
+    with pytest.raises(ContractError, match="requires dt_constraint"):
+        GraphCompiler(_PluginFixture(components, manager.software_records())).compile(
+            simulation
+        )
+
