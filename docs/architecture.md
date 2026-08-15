@@ -33,13 +33,12 @@ package recomputes that tree hash whenever an independent plugin configures.
 ## State and execution
 
 The Python `AmrCore` subclass owns one old and one new pyAMReX `MultiFab` per
-level. Initial-condition callbacks receive callback-scoped zero-copy views;
-tagging callbacks mutate the callback-scoped `TagBoxArray`. The reference
-executor mirrors its explicitly versioned 1D arrays into those `MultiFab`s at
-every commit while native plugin function tables perform the operator and
-diagnostic arithmetic. This keeps operator boundaries inspectable while the
-feasibility prototype exercises real pyAMReX allocation, distribution, and
-field I/O.
+level. Initial-condition callbacks receive callback-scoped, rank-local
+zero-copy views; tagging callbacks mutate the callback-scoped `TagBoxArray`.
+Those distributed `MultiFab`s are the authoritative execution state. Native
+runtime adapters bind their rank-local boxes to plugin function tables and use
+AMReX FillPatch, flux-register, average-down, reduction, VisMF, and MPI
+operations. A full level is never materialized as a NumPy array.
 
 The two-level executor retains coarse old/new data through both fine substeps,
 uses temporal interpolation for the second `FillPatch`, accumulates time-
@@ -49,10 +48,10 @@ and averages fine cell averages over covered coarse cells.
 ## Provenance
 
 Checkpoints are legal only after reflux and average-down. Each checkpoint
-contains native AMReX `VisMF` data, portable NumPy test data, the canonical
-resolved plan, the complete steering log, and exact hashes for the SDK,
-runtime, script, plan, and every plugin DSO. Verification compares software,
-plan, and script identities before state arrays are read.
+contains native AMReX `VisMF` data, the canonical resolved plan, the complete
+steering log, and exact hashes for the SDK, runtime, script, plan, and every
+plugin DSO. Verification compares software, plan, and script identities before
+any field data are read.
 
 ## Deliberate prototype limits
 

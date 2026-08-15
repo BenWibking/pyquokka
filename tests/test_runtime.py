@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from pyquokka.checkpoint import verify_checkpoint
@@ -27,9 +26,11 @@ def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> Non
 
     restarted = make_simulation(tmp_path / "restarted", steering=True)
     restart_result = restarted.run(stop_time=0.1, restart=result.checkpoints[0])
-    np.testing.assert_array_equal(restart_result.state.coarse, result.state.coarse)
-    np.testing.assert_array_equal(restart_result.state.fine, result.state.fine)
+    assert restart_result.state == result.state
     assert restart_result.diagnostics == result.diagnostics
+    assert not list(result.checkpoints[0].rglob("*.npy"))
+    assert (result.checkpoints[0] / "Level_0" / "CellState_old_H").is_file()
+    assert (result.checkpoints[0] / "Level_1" / "CellState_old_H").is_file()
 
 
 def test_checkpoint_plugin_hash_mismatch_is_rejected_before_state_read(
@@ -53,10 +54,7 @@ def test_single_level_one_period_is_first_order(tmp_path: Path) -> None:
     for cells in (64, 128):
         simulation = make_simulation(tmp_path / str(cells), cells=cells, max_level=0)
         result = simulation.run(stop_time=1.0)
-        x = (np.arange(cells) + 0.5) / cells
-        exact = 1.0 + 0.1 * np.sin(2.0 * np.pi * x)
-        errors.append(np.mean(np.abs(result.state.coarse - exact)))
+        errors.append(result.reference_l1_error)
         assert result.diagnostics[-1]["relative_mass_error"] < 1.0e-14
     assert errors[0] < 0.01
     assert 1.7 < errors[0] / errors[1] < 2.3
-

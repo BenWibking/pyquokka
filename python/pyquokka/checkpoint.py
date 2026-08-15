@@ -5,15 +5,12 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 from .canonical import canonical_json, sha256_file, sha256_json
 from .errors import CheckpointMismatchError
 from .plugins import PluginManager, runtime_library_path, sdk_identity
 
 if TYPE_CHECKING:
     from .graph.compiler import CompiledSimulation
-    from .runtime import AMRState
     from .simulation import Simulation
 
 
@@ -65,10 +62,10 @@ def write_checkpoint(
     *,
     simulation: "Simulation",
     compiled: "CompiledSimulation",
-    state: "AMRState",
     coarse_step: int,
     time: float,
     initial_mass: float,
+    fine_coarse_bounds: tuple[int, int] | None,
     diagnostics: list[dict[str, Any]],
     steering_log: list[dict[str, Any]],
 ) -> Path:
@@ -76,22 +73,20 @@ def write_checkpoint(
     destination.mkdir(parents=True, exist_ok=False)
     level_zero = destination / "Level_0"
     level_zero.mkdir()
-    np.save(level_zero / "CellState_old.npy", state.coarse, allow_pickle=False)
     _write_json(
         level_zero / "metadata.json",
-        {"cells": state.coarse.size, "ghost_cells": 1, "time_slot": "old"},
+        {"ghost_cells": 1, "time_slot": "old", "format": "AMReX_VisMF"},
     )
-    if state.fine is not None:
+    if fine_coarse_bounds is not None:
         level_one = destination / "Level_1"
         level_one.mkdir()
-        np.save(level_one / "CellState_old.npy", state.fine, allow_pickle=False)
         _write_json(
             level_one / "metadata.json",
             {
-                "cells": state.fine.size,
-                "coarse_bounds": list(state.fine_coarse_bounds),
+                "coarse_bounds": list(fine_coarse_bounds),
                 "ghost_cells": 1,
                 "time_slot": "old",
+                "format": "AMReX_VisMF",
             },
         )
     _write_json(
@@ -181,13 +176,11 @@ def load_checkpoint(
     checkpoint = Path(path)
     verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
     header = json.loads((checkpoint / "Header.json").read_text(encoding="utf-8"))
-    coarse = np.load(checkpoint / "Level_0" / "CellState_old.npy", allow_pickle=False)
-    fine_path = checkpoint / "Level_1" / "CellState_old.npy"
-    fine = np.load(fine_path, allow_pickle=False) if fine_path.is_file() else None
     fine_bounds: tuple[int, int] | None = None
-    if fine is not None:
+    fine_metadata = checkpoint / "Level_1" / "metadata.json"
+    if fine_metadata.is_file():
         metadata = json.loads(
-            (checkpoint / "Level_1" / "metadata.json").read_text(encoding="utf-8")
+            fine_metadata.read_text(encoding="utf-8")
         )
         fine_bounds = tuple(int(item) for item in metadata["coarse_bounds"])
     steering_log = [
@@ -203,8 +196,6 @@ def load_checkpoint(
     )
     return {
         "header": header,
-        "coarse": coarse,
-        "fine": fine,
         "fine_bounds": fine_bounds,
         "steering_log": steering_log,
         "diagnostics": diagnostics,

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-
-import numpy as np
 
 from .checkpoint import load_checkpoint, write_checkpoint
 from .errors import ContractError, GraphValidationError
@@ -25,9 +24,16 @@ if TYPE_CHECKING:
 
 
 @dataclass
+class LevelStateSummary:
+    cells: int
+    local_cells: int
+    fingerprint: str
+
+
+@dataclass
 class AMRState:
-    coarse: np.ndarray
-    fine: np.ndarray | None
+    coarse: LevelStateSummary
+    fine: LevelStateSummary | None
     fine_coarse_bounds: tuple[int, int] | None
 
 
@@ -40,6 +46,7 @@ class RunResult:
     dt_history: list[float]
     steering_log: list[dict[str, Any]]
     checkpoints: list[Path]
+    reference_l1_error: float
 
 
 class ExecutionRuntime:
@@ -60,6 +67,9 @@ class ExecutionRuntime:
         self._amr_module = None
         self._amr_core = None
         self._owns_amrex = False
+        self._fine_coarse_bounds: tuple[int, int] | None = None
+        self._face_flux: dict[int, Any] = {}
+        self._flux_register: Any = None
         self._verify_rank_plan_hashes()
 
     def _communicator(self):
@@ -109,87 +119,76 @@ class ExecutionRuntime:
 
     def _create_amrex_hierarchy(self) -> None:
         from .amr_driver import make_amr_core
+        from . import _native
 
         self._amr_core = make_amr_core(self.simulation, self.compiled)
         self._amr_core.init_from_scratch(0.0)
 
-    def _extract_multifab(self, level: int) -> tuple[np.ndarray, np.ndarray]:
-        multifab = self._amr_core.state_old[level]
-        cells = self.simulation.domain.cells_tuple(1)[0] * (2**level)
-        local_values = np.zeros(cells, dtype=np.float64)
-        local_count = np.zeros(cells, dtype=np.int32)
-        for iterator in multifab:
-            valid = iterator.tilebox()
-            fab = iterator.fabbox()
-            valid_lo = int(valid.small_end[0])
-            valid_hi = int(valid.big_end[0])
-            fab_lo = int(fab.small_end[0])
-            start = valid_lo - fab_lo
-            stop = start + valid_hi - valid_lo + 1
-            raw = multifab.array(iterator).to_numpy(copy=False)
-            local_values[valid_lo : valid_hi + 1] = raw[start:stop, 0, 0, 0]
-            local_count[valid_lo : valid_hi + 1] = 1
-        if self._comm is None or self._comm.size == 1:
-            return local_values, local_count
-        values = np.zeros_like(local_values)
-        count = np.zeros_like(local_count)
-        self._comm.Allreduce(local_values, values)
-        self._comm.Allreduce(local_count, count)
-        return values, count
+        self._face_flux = {
+            level: _native.make_face_flux_1d(multifab)
+            for level, multifab in self._amr_core.state_old.items()
+        }
+        if self.simulation.amr.max_level:
+            fine_state = self._amr_core.state_old[1]
+            fine_box = fine_state.box_array().minimal_box()
+            ratio = self.simulation.amr.refinement_ratio
+            fine_lo = int(fine_box.small_end[0])
+            fine_hi = int(fine_box.big_end[0]) + 1
+            if fine_lo % ratio or fine_hi % ratio:
+                raise RuntimeError("the fine region is not aligned to coarse cells")
+            self._fine_coarse_bounds = (fine_lo // ratio, fine_hi // ratio)
+            self._flux_register = _native.FluxRegister1D(fine_state, ratio)
+        else:
+            self._fine_coarse_bounds = None
+            self._flux_register = None
 
-    def _initialize_state(self) -> AMRState:
-        self._create_amrex_hierarchy()
-        coarse, coarse_count = self._extract_multifab(0)
-        if not np.all(coarse_count == 1):
-            raise RuntimeError("pyAMReX level 0 does not cover the full domain exactly once")
-        if self.simulation.amr.max_level == 0:
-            return AMRState(coarse=coarse, fine=None, fine_coarse_bounds=None)
-        fine_global, fine_count = self._extract_multifab(1)
-        active = np.flatnonzero(fine_count)
-        if active.size == 0 or not np.all(fine_count[active[0] : active[-1] + 1] == 1):
-            raise RuntimeError("the MVP requires one contiguous pyAMReX fine region")
-        ratio = self.simulation.amr.refinement_ratio
-        if active[0] % ratio or (active[-1] + 1) % ratio:
-            raise RuntimeError("the fine region is not aligned to coarse cells")
-        bounds = (int(active[0] // ratio), int((active[-1] + 1) // ratio))
-        return AMRState(
-            coarse=coarse,
-            fine=fine_global[active[0] : active[-1] + 1].copy(),
-            fine_coarse_bounds=bounds,
+    def _level_summary(self, level: int, multifab: Any) -> LevelStateSummary:
+        from . import _native
+
+        local = tuple(
+            int(value)
+            for value in _native.local_multifab_fingerprint_1d(multifab, level)
+        )
+        records = self._comm.allgather(local) if self._comm is not None else [local]
+        mask = (1 << 64) - 1
+        checksum_sum = sum(record[0] for record in records) & mask
+        checksum_xor = 0
+        for record in records:
+            checksum_xor ^= record[1]
+        cells = sum(record[2] for record in records)
+        return LevelStateSummary(
+            cells=cells,
+            local_cells=local[2],
+            fingerprint=f"{checksum_sum:016x}{checksum_xor:016x}",
         )
 
-    def _sync_state_to_amrex(self, state: AMRState) -> None:
-        if self._amr_core is None:
-            return
-        for level, values in ((0, state.coarse), (1, state.fine)):
-            if values is None or level not in self._amr_core.state_old:
-                continue
-            multifab = self._amr_core.state_old[level]
-            global_offset = (
-                0
-                if level == 0
-                else state.fine_coarse_bounds[0]
-                * self.simulation.amr.refinement_ratio
-            )
-            for iterator in multifab:
-                valid = iterator.tilebox()
-                fab = iterator.fabbox()
-                valid_lo = int(valid.small_end[0])
-                valid_hi = int(valid.big_end[0])
-                fab_lo = int(fab.small_end[0])
-                start = valid_lo - fab_lo
-                stop = start + valid_hi - valid_lo + 1
-                raw = multifab.array(iterator).to_numpy(copy=False)
-                raw[start:stop, 0, 0, 0] = values[
-                    valid_lo - global_offset : valid_hi + 1 - global_offset
-                ]
-            multifab.fill_boundary(self._amr_core.geom(level).periodicity())
+    def _state_summary(self, coarse_state: Any | None = None) -> AMRState:
+        coarse = (
+            self._amr_core.state_old[0]
+            if coarse_state is None
+            else coarse_state
+        )
+        fine = (
+            self._level_summary(1, self._amr_core.state_old[1])
+            if self.simulation.amr.max_level
+            else None
+        )
+        return AMRState(
+            coarse=self._level_summary(0, coarse),
+            fine=fine,
+            fine_coarse_bounds=self._fine_coarse_bounds,
+        )
+
+    def _initialize_state(self) -> None:
+        self._create_amrex_hierarchy()
 
     def _shutdown_amrex(self) -> None:
         if self._amr_core is not None:
             for level in sorted(list(self._amr_core.state_old), reverse=True):
                 self._amr_core.clear_level(level)
             self._amr_core = None
+        self._face_flux = {}
+        self._flux_register = None
         if (
             self._owns_amrex
             and self._amr_module is not None
@@ -198,115 +197,113 @@ class ExecutionRuntime:
             self._amr_module.finalize()
         self._owns_amrex = False
 
-    def _advance_level_periodic(
-        self, values: np.ndarray, dx: float, dt: float, velocity: float
-    ) -> tuple[np.ndarray, np.ndarray]:
-        old = np.empty(values.size + 2, dtype=np.float64)
-        old[1:-1] = values
-        old[0] = values[-1]
-        old[-1] = values[0]
-        return self.operator.native.advance(old, dx, dt, velocity)
+    def _coarse_step(self, dt: float) -> Any:
+        from . import _native
 
-    def _advance_fine(
-        self,
-        fine: np.ndarray,
-        coarse_at_time: np.ndarray,
-        bounds: tuple[int, int],
-        dxf: float,
-        dt: float,
-        velocity: float,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        left, right = bounds
-        old = np.empty(fine.size + 2, dtype=np.float64)
-        old[1:-1] = fine
-        old[0] = coarse_at_time[(left - 1) % coarse_at_time.size]
-        old[-1] = coarse_at_time[right % coarse_at_time.size]
-        return self.operator.native.advance(old, dxf, dt, velocity)
-
-    def _coarse_step(self, state: AMRState, dt: float) -> AMRState:
-        cells = state.coarse.size
+        cells = self.simulation.domain.cells_tuple(1)[0]
         length = self.simulation.domain.upper[0] - self.simulation.domain.lower[0]
         dxc = length / cells
         velocity = float(self.operator.parameters["velocity"][0])
-        coarse_old = state.coarse
-        coarse_new: np.ndarray | None = None
-        coarse_flux: np.ndarray | None = None
-        fine = state.fine
-        fine_fill_state: np.ndarray | None = None
-        fine_integrated_left = 0.0
-        fine_integrated_right = 0.0
+        coarse_old = self._amr_core.state_old[0]
+        coarse_new = self._amr_core.state_new[0]
         ratio = self.simulation.amr.refinement_ratio
         dxf = dxc / ratio
-        bounds = state.fine_coarse_bounds
+        fine_time = 0.0
         for node in self.compiled.execution_plan.nodes:
-            if node.kind == "Advance" and node.level == 0:
-                coarse_new, coarse_flux = self._advance_level_periodic(
-                    coarse_old, dxc, dt, velocity
+            if node.kind == "ZeroFluxRegister":
+                self._flux_register.reset()
+            elif node.kind == "FillGhosts" and node.level == 0:
+                coarse_old.fill_boundary(self._amr_core.geom(0).periodicity())
+            elif node.kind == "Advance" and node.level == 0:
+                self.operator.native.advance_multifab(
+                    coarse_old,
+                    coarse_new,
+                    self._face_flux[0],
+                    dxc,
+                    dt,
+                    velocity,
                 )
+                if self._flux_register is not None:
+                    self._flux_register.add_coarse(self._face_flux[0], dt)
             elif node.kind == "FillPatch" and node.level == 1:
-                if fine is None or bounds is None or coarse_new is None:
-                    raise GraphValidationError("fine FillPatch has no materialized state")
-                alpha = 0.5 if node.time == "t+dt/2" else 0.0
-                fine_fill_state = (1.0 - alpha) * coarse_old + alpha * coarse_new
+                fine_old = self._amr_core.state_old[1]
+                fill_time = 0.5 * dt if node.time == "t+dt/2" else 0.0
+                _native.fill_patch_two_levels_1d(
+                    fine_old,
+                    fill_time,
+                    coarse_old,
+                    0.0,
+                    coarse_new,
+                    dt,
+                    fine_time,
+                    self._amr_core.geom(0),
+                    self._amr_core.geom(1),
+                    ratio,
+                )
             elif node.kind == "Advance" and node.level == 1:
-                if fine is None or bounds is None or fine_fill_state is None:
-                    raise GraphValidationError("fine advance has no valid FillPatch certificate")
+                fine_old = self._amr_core.state_old[1]
+                fine_new = self._amr_core.state_new[1]
                 fine_dt = dt / ratio if node.dt == "dt/2" else dt
-                fine, fine_flux = self._advance_fine(
-                    fine,
-                    fine_fill_state,
-                    bounds,
+                self.operator.native.advance_multifab(
+                    fine_old,
+                    fine_new,
+                    self._face_flux[1],
                     dxf,
                     fine_dt,
                     velocity,
                 )
-                fine_integrated_left += fine_dt * fine_flux[0]
-                fine_integrated_right += fine_dt * fine_flux[-1]
-                fine_fill_state = None
+                self._flux_register.add_fine(self._face_flux[1], fine_dt)
+            elif node.kind == "CommitFineSubstep":
+                self._amr_core.state_old[1], self._amr_core.state_new[1] = (
+                    self._amr_core.state_new[1],
+                    self._amr_core.state_old[1],
+                )
+                fine_time = 0.5 * dt if node.time == "t+dt/2" else dt
             elif node.kind == "Reflux":
-                if coarse_new is None or coarse_flux is None or bounds is None:
-                    raise GraphValidationError("reflux has incomplete flux-register state")
-                left, right = bounds
-                coarse_integrated_left = dt * coarse_flux[left]
-                coarse_integrated_right = dt * coarse_flux[right]
-                coarse_new[(left - 1) % cells] -= (
-                    fine_integrated_left - coarse_integrated_left
-                ) / dxc
-                coarse_new[right % cells] += (
-                    fine_integrated_right - coarse_integrated_right
-                ) / dxc
+                self._flux_register.reflux(coarse_new, self._amr_core.geom(0))
             elif node.kind == "AverageDown":
-                if coarse_new is None or fine is None or bounds is None:
-                    raise GraphValidationError("average-down has incomplete level state")
-                left, right = bounds
-                coarse_new[left:right] = fine.reshape(right - left, ratio).mean(axis=1)
-        if coarse_new is None:
-            raise GraphValidationError("integrator graph did not advance level 0")
-        return AMRState(coarse_new, fine, state.fine_coarse_bounds)
+                _native.average_down_1d(
+                    self._amr_core.state_old[1],
+                    coarse_new,
+                    self._amr_core.geom(1),
+                    self._amr_core.geom(0),
+                    ratio,
+                )
+        return coarse_new
 
-    def _mass(self, state: AMRState) -> float:
+    def _commit_coarse_step(self) -> None:
+        self._amr_core.state_old[0], self._amr_core.state_new[0] = (
+            self._amr_core.state_new[0],
+            self._amr_core.state_old[0],
+        )
+
+    def _mass(self, coarse_state: Any | None = None) -> float:
         length = self.simulation.domain.upper[0] - self.simulation.domain.lower[0]
-        dxc = length / state.coarse.size
-        if state.fine is None or state.fine_coarse_bounds is None:
-            included = np.ones(state.coarse.shape, dtype=np.uint8)
-            return self.diagnostic.native.composite_mass(state.coarse, included, dxc)
-        left, right = state.fine_coarse_bounds
-        coarse_mask = np.ones(state.coarse.shape, dtype=np.uint8)
-        coarse_mask[left:right] = 0
-        coarse_mass = self.diagnostic.native.composite_mass(
-            state.coarse, coarse_mask, dxc
+        dxc = length / self.simulation.domain.cells_tuple(1)[0]
+        coarse = (
+            self._amr_core.state_old[0]
+            if coarse_state is None
+            else coarse_state
         )
-        fine_mass = self.diagnostic.native.composite_mass(
-            state.fine,
-            np.ones(state.fine.shape, dtype=np.uint8),
-            dxc / self.simulation.amr.refinement_ratio,
+        if self.simulation.amr.max_level == 0:
+            return self.diagnostic.native.composite_mass_multifab(coarse, dxc)
+        return self.diagnostic.native.composite_mass_two_levels(
+            coarse,
+            self._amr_core.state_old[1],
+            self._amr_core.geom(0),
+            self.simulation.amr.refinement_ratio,
+            dxc,
         )
-        return coarse_mass + fine_mass
 
     def _record_diagnostic(
-        self, *, state: AMRState, step: int, time: float, initial_mass: float
+        self,
+        *,
+        step: int,
+        time: float,
+        initial_mass: float,
+        coarse_state: Any | None = None,
     ) -> None:
-        mass = self._mass(state)
+        mass = self._mass(coarse_state)
         relative = abs(mass - initial_mass) / abs(initial_mass) if initial_mass else 0.0
         record = {
             "coarse_step": step,
@@ -409,10 +406,10 @@ class ExecutionRuntime:
 
     def _checkpoint(
         self,
-        state: AMRState,
         step: int,
         time: float,
         initial_mass: float,
+        coarse_state: Any | None = None,
     ) -> None:
         destination = self.simulation.output_directory / f"chk{step:05d}"
         if self.rank == 0:
@@ -420,10 +417,10 @@ class ExecutionRuntime:
                 destination,
                 simulation=self.simulation,
                 compiled=self.compiled,
-                state=state,
                 coarse_step=step,
                 time=time,
                 initial_mass=initial_mass,
+                fine_coarse_bounds=self._fine_coarse_bounds,
                 diagnostics=self.diagnostics,
                 steering_log=self.steering_log,
             )
@@ -432,7 +429,10 @@ class ExecutionRuntime:
         if self._comm is not None:
             self._comm.barrier()
         if self._amr_core is not None:
-            for level, multifab in sorted(self._amr_core.state_old.items()):
+            checkpoint_state = dict(self._amr_core.state_old)
+            if coarse_state is not None:
+                checkpoint_state[0] = coarse_state
+            for level, multifab in sorted(checkpoint_state.items()):
                 self._amr_module.VisMF.Write(
                     multifab, str(destination / f"Level_{level}" / "CellState_old")
                 )
@@ -445,21 +445,16 @@ class ExecutionRuntime:
         if stop_time <= 0.0:
             raise ValueError("stop_time must be positive")
         if restart is None:
-            state = self._initialize_state()
+            self._initialize_state()
             step = 0
             time = 0.0
-            initial_mass = self._mass(state)
+            initial_mass = self._mass()
             self._record_diagnostic(
-                state=state, step=step, time=time, initial_mass=initial_mass
+                step=step, time=time, initial_mass=initial_mass
             )
         else:
             restored = load_checkpoint(
                 restart, simulation=self.simulation, compiled=self.compiled
-            )
-            state = AMRState(
-                coarse=restored["coarse"],
-                fine=restored["fine"],
-                fine_coarse_bounds=restored["fine_bounds"],
             )
             step = int(restored["header"]["coarse_step"])
             time = float(restored["header"]["time"])
@@ -468,11 +463,22 @@ class ExecutionRuntime:
             self.diagnostics = list(restored["diagnostics"])
             self._replay_steering()
             self._create_amrex_hierarchy()
-            self._sync_state_to_amrex(state)
+            if restored["fine_bounds"] != self._fine_coarse_bounds:
+                raise GraphValidationError(
+                    "checkpoint fine hierarchy does not match the compiled hierarchy"
+                )
+            for level in self._amr_core.state_old:
+                self._amr_module.VisMF.Read(
+                    str(Path(restart) / f"Level_{level}" / "CellState_old"),
+                    self._amr_core.state_old[level],
+                )
+                self._amr_core.state_new[level] = self._amr_core.state_old[
+                    level
+                ].copy()
 
         length = self.simulation.domain.upper[0] - self.simulation.domain.lower[0]
-        dxc = length / state.coarse.size
-        epsilon = 16.0 * np.finfo(np.float64).eps * max(1.0, stop_time)
+        dxc = length / self.simulation.domain.cells_tuple(1)[0]
+        epsilon = 16.0 * sys.float_info.epsilon * max(1.0, stop_time)
         while time < stop_time - epsilon and not self._stop_requested:
             velocity = float(self.operator.parameters["velocity"][0])
             cfl = float(self.operator.parameters["cfl"])
@@ -481,8 +487,7 @@ class ExecutionRuntime:
                 raise ValueError(f"operator produced invalid timestep {dt}")
             dt = min(dt, stop_time - time)
             self.dt_history.append(dt)
-            state = self._coarse_step(state, dt)
-            self._sync_state_to_amrex(state)
+            coarse_pending = self._coarse_step(dt)
             time += dt
             step += 1
             for node in self.compiled.execution_plan.nodes:
@@ -490,10 +495,10 @@ class ExecutionRuntime:
                     interval = int(self.diagnostic.parameters["every"])
                     if step % interval == 0:
                         self._record_diagnostic(
-                            state=state,
                             step=step,
                             time=time,
                             initial_mass=initial_mass,
+                            coarse_state=coarse_pending,
                         )
                 elif node.kind == "SteeringSafePoint":
                     safe_point = SafePoint(node.metadata["safe_point"])
@@ -501,7 +506,23 @@ class ExecutionRuntime:
                     for command in self._commands(status):
                         self._apply_command(command, status)
                 elif node.kind == "OptionalCheckpoint" and self._checkpoint_requested:
-                    self._checkpoint(state, step, time, initial_mass)
+                    self._checkpoint(
+                        step, time, initial_mass, coarse_state=coarse_pending
+                    )
+                elif node.kind == "CommitCoarseStep":
+                    self._commit_coarse_step()
+        state = self._state_summary()
+        from . import _native
+
+        reference_l1_error = float(
+            _native.periodic_sine_l1_error_1d(
+                self._amr_core.state_old[0],
+                self.simulation.domain.lower[0],
+                dxc,
+                time,
+                float(self.operator.parameters["velocity"][0]),
+            )
+        )
         return RunResult(
             final_time=time,
             coarse_steps=step,
@@ -510,6 +531,7 @@ class ExecutionRuntime:
             dt_history=self.dt_history,
             steering_log=self.steering_log,
             checkpoints=self.checkpoints,
+            reference_l1_error=reference_l1_error,
         )
 
     def run(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:

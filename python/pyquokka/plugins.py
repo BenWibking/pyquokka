@@ -171,6 +171,29 @@ class NativeComponent:
             raise PluginError(f"native advance failed with status {status}")
         return new, flux
 
+    def advance_multifab(
+        self,
+        old_state: Any,
+        next_state: Any,
+        face_flux: Any,
+        dx: float,
+        dt: float,
+        velocity: float,
+    ) -> None:
+        if self.contract.kind is not ComponentKind.OPERATOR:
+            raise PluginError("advance_multifab is only available on operators")
+        from . import _native
+
+        _native.advance_multifab_1d(
+            self.api_pointer,
+            old_state,
+            next_state,
+            face_flux,
+            dx,
+            dt,
+            velocity,
+        )
+
     def expand_integrator(
         self, max_level: int, refinement_ratio: int, subcycling: bool
     ) -> list[dict[str, Any]]:
@@ -196,6 +219,44 @@ class NativeComponent:
 
         return float(
             _native.composite_mass_1d(self.api_pointer, data, mask, cell_volume)
+        )
+
+    def composite_mass_multifab(self, state: Any, cell_volume: float) -> float:
+        if self.contract.kind is not ComponentKind.DIAGNOSTIC:
+            raise PluginError(
+                "composite_mass_multifab is only available on diagnostics"
+            )
+        from . import _native
+
+        return float(
+            _native.composite_mass_multifab_1d(
+                self.api_pointer, state, cell_volume
+            )
+        )
+
+    def composite_mass_two_levels(
+        self,
+        coarse_state: Any,
+        fine_state: Any,
+        coarse_geometry: Any,
+        refinement_ratio: int,
+        coarse_cell_volume: float,
+    ) -> float:
+        if self.contract.kind is not ComponentKind.DIAGNOSTIC:
+            raise PluginError(
+                "composite_mass_two_levels is only available on diagnostics"
+            )
+        from . import _native
+
+        return float(
+            _native.composite_mass_two_levels_1d(
+                self.api_pointer,
+                coarse_state,
+                fine_state,
+                coarse_geometry,
+                refinement_ratio,
+                coarse_cell_volume,
+            )
         )
 
 
