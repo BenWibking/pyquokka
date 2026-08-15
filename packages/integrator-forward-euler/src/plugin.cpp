@@ -13,68 +13,73 @@ PYQUOKKA_EMBED_MANIFEST(
 
 namespace {
 
-const char* expand(int max_level, int refinement_ratio, int subcycling) {
+int emit(pyquokka_graph_builder_v2* builder,
+         pyquokka_graph_node_v2 const* nodes, std::size_t count) {
+  if (builder == nullptr || builder->api_version != 2 ||
+      builder->struct_size < sizeof(pyquokka_graph_builder_v2) ||
+      builder->append == nullptr) {
+    return 1;
+  }
+  for (std::size_t index = 0; index < count; ++index) {
+    if (builder->append(builder->context, &nodes[index]) != 0) return 2;
+  }
+  return 0;
+}
+
+int expand(int max_level, int refinement_ratio, int subcycling,
+           pyquokka_graph_builder_v2* builder) {
+  constexpr int no_level = -1;
+  constexpr pyquokka_graph_node_v2 single_level[] = {
+      {PYQUOKKA_NODE_BEGIN_COARSE_STEP_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_FILL_GHOSTS_V2, 0, PYQUOKKA_TIME_T_V2, 0, 0},
+      {PYQUOKKA_NODE_ADVANCE_V2, 0, PYQUOKKA_TIME_NONE_V2, 1, 0},
+      {PYQUOKKA_NODE_DIAGNOSTICS_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_STEERING_SAFE_POINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_COMMIT_COARSE_STEP_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0}};
+  constexpr pyquokka_graph_node_v2 two_level[] = {
+      {PYQUOKKA_NODE_BEGIN_COARSE_STEP_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_FILL_GHOSTS_V2, 0, PYQUOKKA_TIME_T_V2, 0, 0},
+      {PYQUOKKA_NODE_ADVANCE_V2, 0, PYQUOKKA_TIME_NONE_V2, 1, 0},
+      {PYQUOKKA_NODE_FILL_PATCH_V2, 1, PYQUOKKA_TIME_T_V2, 0, 0},
+      {PYQUOKKA_NODE_ADVANCE_V2, 1, PYQUOKKA_TIME_NONE_V2, 2, 0},
+      {PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V2, 1, PYQUOKKA_TIME_HALF_V2, 0, 0},
+      {PYQUOKKA_NODE_FILL_PATCH_V2, 1, PYQUOKKA_TIME_HALF_V2, 0, 1},
+      {PYQUOKKA_NODE_ADVANCE_V2, 1, PYQUOKKA_TIME_NONE_V2, 2, 0},
+      {PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V2, 1, PYQUOKKA_TIME_FULL_V2, 0, 0},
+      {PYQUOKKA_NODE_REFLUX_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_AVERAGE_DOWN_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_DIAGNOSTICS_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_STEERING_SAFE_POINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
+      {PYQUOKKA_NODE_COMMIT_COARSE_STEP_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0}};
   if (max_level == 0) {
-    return R"json({"nodes":[
-      {"kind":"BeginCoarseStep","level":null,"produces":["CoarseStepOpen"]},
-      {"kind":"FillGhosts","level":0,"reads":["U[L0,old]"],"produces":["GhostValidity[U,L0,old,1]"],"time":"t"},
-      {"kind":"Advance","level":0,"reads":["U[L0,old]","GhostValidity[U,L0,old,1]"],"creates":["U[L0,new]"],"dt":"dt"},
-      {"kind":"Diagnostics","level":null,"produces":["SynchronizedAMRHierarchy"]},
-      {"kind":"SteeringSafePoint","level":null,"requires":["SynchronizedAMRHierarchy"],"metadata":{"safe_point":"AFTER_COARSE_STEP"}},
-      {"kind":"OptionalCheckpoint","level":null,"requires":["SynchronizedAMRHierarchy"]},
-      {"kind":"CommitCoarseStep","level":0,"reads":["U[L0,new]"],"produces":["U[L0,old]","CoarseStepClosed"]}
-    ]})json";
+    return emit(builder, single_level,
+                sizeof(single_level) / sizeof(single_level[0]));
   }
-  if (max_level != 1 || refinement_ratio != 2 || subcycling != 1) {
-    return nullptr;
-  }
-  return R"json({"nodes":[
-    {"kind":"BeginCoarseStep","level":null,"produces":["CoarseStepOpen"]},
-    {"kind":"ZeroFluxRegister","level":0,"produces":["FluxDebt[L0/L1]=0"]},
-    {"kind":"FillGhosts","level":0,"reads":["U[L0,old]"],"produces":["GhostValidity[U,L0,old,1]"],"time":"t"},
-    {"kind":"Advance","level":0,"reads":["U[L0,old]","GhostValidity[U,L0,old,1]"],"creates":["U[L0,new]"],"contributes":["FluxDebt[L0/L1]"],"dt":"dt"},
-    {"kind":"FillPatch","level":1,"reads":["U[L1,old]","U[L0,old]"],"produces":["GhostValidity[U,L1,old,1]"],"time":"t"},
-    {"kind":"Advance","level":1,"reads":["U[L1,old]","GhostValidity[U,L1,old,1]"],"creates":["U[L1,new]"],"contributes":["FluxDebt[L0/L1]"],"dt":"dt/2"},
-    {"kind":"CommitFineSubstep","level":1,"reads":["U[L1,new]"],"produces":["U[L1,old]"],"time":"t+dt/2"},
-    {"kind":"FillPatch","level":1,"reads":["U[L1,old]","U[L0,old]","U[L0,new]"],"produces":["GhostValidity[U,L1,old,1]"],"time":"t+dt/2","metadata":{"coarse_temporal_interpolation":true}},
-    {"kind":"Advance","level":1,"reads":["U[L1,old]","GhostValidity[U,L1,old,1]"],"creates":["U[L1,new]"],"contributes":["FluxDebt[L0/L1]"],"dt":"dt/2"},
-    {"kind":"CommitFineSubstep","level":1,"reads":["U[L1,new]"],"produces":["U[L1,old]"],"time":"t+dt"},
-    {"kind":"Reflux","level":0,"reads":["FluxDebt[L0/L1]","U[L0,new]"],"produces":["FluxDebt[L0/L1]=0","U[L0,new,refluxed]"]},
-    {"kind":"AverageDown","level":0,"reads":["U[L1,old]","U[L0,new,refluxed]"],"produces":["SynchronizedAMRHierarchy"]},
-    {"kind":"Diagnostics","level":null,"requires":["SynchronizedAMRHierarchy"]},
-    {"kind":"SteeringSafePoint","level":null,"requires":["SynchronizedAMRHierarchy"],"metadata":{"safe_point":"AFTER_COARSE_STEP"}},
-    {"kind":"OptionalCheckpoint","level":null,"requires":["SynchronizedAMRHierarchy","FluxDebt[L0/L1]=0"]},
-    {"kind":"CommitCoarseStep","level":0,"reads":["U[L0,new,refluxed]"],"produces":["U[L0,old]","CoarseStepClosed"]}
-  ]})json";
+  if (max_level != 1 || refinement_ratio != 2 || subcycling != 1) return 3;
+  return emit(builder, two_level, sizeof(two_level) / sizeof(two_level[0]));
 }
 
-const pyquokka_integrator_api_v1 api = {
-    sizeof(pyquokka_integrator_api_v1), 1, expand};
+const pyquokka_integrator_api_v2 api = {
+    sizeof(pyquokka_integrator_api_v2), 2, expand};
 
-constexpr const char* contract = R"json(
-{
-  "authority": {"contribute": [], "create": []},
-  "exposed_fields": {},
-  "fields": [],
-  "kind": "integrator",
-  "owns": [],
-  "parameters": {},
-  "provides": ["service:SynchronizedAMRHierarchy"],
-  "requires": [
+constexpr const char* provides[] = {"service:SynchronizedAMRHierarchy"};
+constexpr const char* requirements[] = {
     "effect:explicit_advance:org.pyquokka.test.advected_scalar.cell_average@1",
-    "dt_constraint:org.pyquokka.test.advected_scalar.cell_average@1"
-  ],
-  "semantics": [],
-  "tasks": []
-}
-)json";
+    "dt_constraint:org.pyquokka.test.advected_scalar.cell_average@1"};
+constexpr pyquokka_component_contract_v2 contract = {
+    sizeof(pyquokka_component_contract_v2), 2, nullptr, 0, nullptr, 0,
+    {0, nullptr}, {1, provides}, {2, requirements}, {0, nullptr},
+    {0, nullptr}, nullptr, 0, nullptr, 0, nullptr, 0};
 
 } // namespace
 
 extern "C" PYQUOKKA_EXPORT int
-pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
-  if (registry == nullptr || registry->api_version != 1 ||
-      registry->struct_size < sizeof(pyquokka_plugin_registry_v1) ||
+pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2* registry) {
+  if (registry == nullptr || registry->api_version != 2 ||
+      registry->struct_size < sizeof(pyquokka_plugin_registry_v2) ||
       registry->register_component == nullptr) {
     return 1;
   }
@@ -82,8 +87,8 @@ pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
                   PYQUOKKA_SDK_BUILD_ID) != 0) {
     return 2;
   }
-  const pyquokka_component_v1 component = {
-      sizeof(pyquokka_component_v1), 1, PYQUOKKA_COMPONENT_INTEGRATOR_V1,
-      "org.pyquokka.integrator:subcycled_forward_euler", contract, &api};
+  const pyquokka_component_v2 component = {
+      sizeof(pyquokka_component_v2), 2, PYQUOKKA_COMPONENT_INTEGRATOR_V1,
+      "org.pyquokka.integrator:subcycled_forward_euler", &contract, &api};
   return registry->register_component(registry->context, &component);
 }

@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import json
-import math
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .checkpoint import load_checkpoint, write_checkpoint
+from .checkpoint import write_checkpoint
 from .errors import ContractError, GraphValidationError
 from .steering import (
     RequestCheckpoint,
@@ -197,86 +195,6 @@ class ExecutionRuntime:
             self._amr_module.finalize()
         self._owns_amrex = False
 
-    def _coarse_step(self, dt: float) -> Any:
-        from . import _native
-
-        cells = self.simulation.domain.cells_tuple(1)[0]
-        length = self.simulation.domain.upper[0] - self.simulation.domain.lower[0]
-        dxc = length / cells
-        velocity = float(self.operator.parameters["velocity"][0])
-        coarse_old = self._amr_core.state_old[0]
-        coarse_new = self._amr_core.state_new[0]
-        ratio = self.simulation.amr.refinement_ratio
-        dxf = dxc / ratio
-        fine_time = 0.0
-        for node in self.compiled.execution_plan.nodes:
-            if node.kind == "ZeroFluxRegister":
-                self._flux_register.reset()
-            elif node.kind == "FillGhosts" and node.level == 0:
-                coarse_old.fill_boundary(self._amr_core.geom(0).periodicity())
-            elif node.kind == "Advance" and node.level == 0:
-                self.operator.native.advance_multifab(
-                    coarse_old,
-                    coarse_new,
-                    self._face_flux[0],
-                    dxc,
-                    dt,
-                    velocity,
-                )
-                if self._flux_register is not None:
-                    self._flux_register.add_coarse(self._face_flux[0], dt)
-            elif node.kind == "FillPatch" and node.level == 1:
-                fine_old = self._amr_core.state_old[1]
-                fill_time = 0.5 * dt if node.time == "t+dt/2" else 0.0
-                _native.fill_patch_two_levels_1d(
-                    fine_old,
-                    fill_time,
-                    coarse_old,
-                    0.0,
-                    coarse_new,
-                    dt,
-                    fine_time,
-                    self._amr_core.geom(0),
-                    self._amr_core.geom(1),
-                    ratio,
-                )
-            elif node.kind == "Advance" and node.level == 1:
-                fine_old = self._amr_core.state_old[1]
-                fine_new = self._amr_core.state_new[1]
-                fine_dt = dt / ratio if node.dt == "dt/2" else dt
-                self.operator.native.advance_multifab(
-                    fine_old,
-                    fine_new,
-                    self._face_flux[1],
-                    dxf,
-                    fine_dt,
-                    velocity,
-                )
-                self._flux_register.add_fine(self._face_flux[1], fine_dt)
-            elif node.kind == "CommitFineSubstep":
-                self._amr_core.state_old[1], self._amr_core.state_new[1] = (
-                    self._amr_core.state_new[1],
-                    self._amr_core.state_old[1],
-                )
-                fine_time = 0.5 * dt if node.time == "t+dt/2" else dt
-            elif node.kind == "Reflux":
-                self._flux_register.reflux(coarse_new, self._amr_core.geom(0))
-            elif node.kind == "AverageDown":
-                _native.average_down_1d(
-                    self._amr_core.state_old[1],
-                    coarse_new,
-                    self._amr_core.geom(1),
-                    self._amr_core.geom(0),
-                    ratio,
-                )
-        return coarse_new
-
-    def _commit_coarse_step(self) -> None:
-        self._amr_core.state_old[0], self._amr_core.state_new[0] = (
-            self._amr_core.state_new[0],
-            self._amr_core.state_old[0],
-        )
-
     def _mass(self, coarse_state: Any | None = None) -> float:
         length = self.simulation.domain.upper[0] - self.simulation.domain.lower[0]
         dxc = length / self.simulation.domain.cells_tuple(1)[0]
@@ -442,97 +360,8 @@ class ExecutionRuntime:
         self._checkpoint_requested = False
 
     def _run_impl(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
-        if stop_time <= 0.0:
-            raise ValueError("stop_time must be positive")
-        if restart is None:
-            self._initialize_state()
-            step = 0
-            time = 0.0
-            initial_mass = self._mass()
-            self._record_diagnostic(
-                step=step, time=time, initial_mass=initial_mass
-            )
-        else:
-            restored = load_checkpoint(
-                restart, simulation=self.simulation, compiled=self.compiled
-            )
-            step = int(restored["header"]["coarse_step"])
-            time = float(restored["header"]["time"])
-            initial_mass = float(restored["header"]["initial_mass"])
-            self.steering_log = list(restored["steering_log"])
-            self.diagnostics = list(restored["diagnostics"])
-            self._replay_steering()
-            self._create_amrex_hierarchy()
-            if restored["fine_bounds"] != self._fine_coarse_bounds:
-                raise GraphValidationError(
-                    "checkpoint fine hierarchy does not match the compiled hierarchy"
-                )
-            for level in self._amr_core.state_old:
-                self._amr_module.VisMF.Read(
-                    str(Path(restart) / f"Level_{level}" / "CellState_old"),
-                    self._amr_core.state_old[level],
-                )
-                self._amr_core.state_new[level] = self._amr_core.state_old[
-                    level
-                ].copy()
-
-        length = self.simulation.domain.upper[0] - self.simulation.domain.lower[0]
-        dxc = length / self.simulation.domain.cells_tuple(1)[0]
-        epsilon = 16.0 * sys.float_info.epsilon * max(1.0, stop_time)
-        while time < stop_time - epsilon and not self._stop_requested:
-            velocity = float(self.operator.parameters["velocity"][0])
-            cfl = float(self.operator.parameters["cfl"])
-            dt = self.operator.native.dt_constraint(dxc, velocity, cfl)
-            if not math.isfinite(dt) or dt <= 0.0:
-                raise ValueError(f"operator produced invalid timestep {dt}")
-            dt = min(dt, stop_time - time)
-            self.dt_history.append(dt)
-            coarse_pending = self._coarse_step(dt)
-            time += dt
-            step += 1
-            for node in self.compiled.execution_plan.nodes:
-                if node.kind == "Diagnostics":
-                    interval = int(self.diagnostic.parameters["every"])
-                    if step % interval == 0:
-                        self._record_diagnostic(
-                            step=step,
-                            time=time,
-                            initial_mass=initial_mass,
-                            coarse_state=coarse_pending,
-                        )
-                elif node.kind == "SteeringSafePoint":
-                    safe_point = SafePoint(node.metadata["safe_point"])
-                    status = Status(step, time, safe_point)
-                    for command in self._commands(status):
-                        self._apply_command(command, status)
-                elif node.kind == "OptionalCheckpoint" and self._checkpoint_requested:
-                    self._checkpoint(
-                        step, time, initial_mass, coarse_state=coarse_pending
-                    )
-                elif node.kind == "CommitCoarseStep":
-                    self._commit_coarse_step()
-        state = self._state_summary()
         from . import _native
-
-        reference_l1_error = float(
-            _native.periodic_sine_l1_error_1d(
-                self._amr_core.state_old[0],
-                self.simulation.domain.lower[0],
-                dxc,
-                time,
-                float(self.operator.parameters["velocity"][0]),
-            )
-        )
-        return RunResult(
-            final_time=time,
-            coarse_steps=step,
-            state=state,
-            diagnostics=self.diagnostics,
-            dt_history=self.dt_history,
-            steering_log=self.steering_log,
-            checkpoints=self.checkpoints,
-            reference_l1_error=reference_l1_error,
-        )
+        return _native.run_execution(self, stop_time, restart)
 
     def run(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
         self._start_amrex()

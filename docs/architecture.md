@@ -1,6 +1,9 @@
 # Prototype architecture
 
-PyQuokka compiles a Python composition through three deterministic forms:
+Python is the case-description language, not the compiler or runtime. It
+discovers plugin distributions, collects component choices and callbacks, and
+passes one typed compile request into `pyquokka._native`. C++ validates and
+lowers that request through three deterministic forms:
 
 1. The semantic graph contains component instances, stable semantic IDs,
    ownership, capabilities, parameters, and callback registrations.
@@ -14,10 +17,16 @@ The upwind stencil is not represented inside the graph. It exists once, in the
 advection DSO. The integrator DSO is the sole source of the recursive schedule,
 and the diagnostic DSO is the sole source of the composite reduction kernel.
 
+All three forms, canonical serialization, and the plan SHA-256 are C++ value
+types exposed to Python as read-only inspection objects. There is no parallel
+Python IR or Python compiler implementation.
+
 ## Native boundary
 
-Every plugin exposes only `pyquokka_register_plugin_v1`. Registration passes a
-versioned C ABI record and a kind-specific function table to the runtime.
+Every plugin exposes only `pyquokka_register_plugin_v2`. Registration passes a
+typed, versioned C ABI contract and a kind-specific function table to the
+runtime. Integrators emit typed graph-node records through a builder callback;
+they do not return JSON or another compiler-source representation.
 Numerical entries in that table receive strongly typed resolved views carrying
 an AMReX `Box` and `Array4`; the Python/native adapter constructs those views,
 so plugin kernels never receive NumPy data pointers or unrestricted packed
@@ -32,13 +41,19 @@ package recomputes that tree hash whenever an independent plugin configures.
 
 ## State and execution
 
-The Python `AmrCore` subclass owns one old and one new pyAMReX `MultiFab` per
-level. Initial-condition callbacks receive callback-scoped, rank-local
-zero-copy views; tagging callbacks mutate the callback-scoped `TagBoxArray`.
-Those distributed `MultiFab`s are the authoritative execution state. Native
-runtime adapters bind their rank-local boxes to plugin function tables and use
-AMReX FillPatch, flux-register, average-down, reduction, VisMF, and MPI
-operations. A full level is never materialized as a NumPy array.
+The C++ `NativeAmrCore` owns one old and one new AMReX `MultiFab` per level.
+Initial-condition callbacks receive callback-scoped, rank-local zero-copy
+NumPy views into those native allocations; tagging callbacks are similarly
+leased and cannot participate in timestep scheduling. Those distributed
+`MultiFab`s are the authoritative execution state.
+
+The C++ runtime owns timestep selection, execution-plan traversal, subcycling,
+FillPatch, flux-register accounting, reflux, average-down, diagnostic timing,
+steering-safe-point ordering, checkpoint ordering, state commits, and restart
+progression. Python steering and initialization functions are leaf callbacks;
+checkpoint metadata formatting and Python package discovery are adapters called
+at explicit native boundaries. A full level is never materialized as a NumPy
+array.
 
 The two-level executor retains coarse old/new data through both fine substeps,
 uses temporal interpolation for the second `FillPatch`, accumulates time-
@@ -56,7 +71,6 @@ any field data are read.
 ## Deliberate prototype limits
 
 The implementation remains one-dimensional, CPU-only, double precision, and
-fixed-hierarchy. The executor's scheduling/storage layer is Python, while the
-authoritative numerical kernels and graph expansion are native plugin code.
-Production GPU launch, dynamic regridding, implicit solves, and checkpoint
-migration remain deferred as specified by the plan.
+fixed-hierarchy. Production GPU launch, dynamic regridding, implicit solves,
+checkpoint migration, and a Python-free executable frontend remain deferred as
+specified by the plan.

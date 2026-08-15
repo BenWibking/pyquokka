@@ -1,0 +1,193 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace pyquokka::compiler {
+
+struct Value {
+  using Array = std::vector<Value>;
+  using Object = std::map<std::string, Value>;
+  using Storage = std::variant<std::nullptr_t, bool, std::int64_t, double,
+                               std::string, Array, Object>;
+
+  Storage storage = nullptr;
+
+  Value() = default;
+  Value(std::nullptr_t) : storage(nullptr) {}
+  Value(bool value) : storage(value) {}
+  Value(std::int64_t value) : storage(value) {}
+  Value(int value) : storage(static_cast<std::int64_t>(value)) {}
+  Value(double value) : storage(value) {}
+  Value(std::string value) : storage(std::move(value)) {}
+  Value(char const *value) : storage(std::string(value)) {}
+  Value(Array value) : storage(std::move(value)) {}
+  Value(Object value) : storage(std::move(value)) {}
+
+  bool operator==(Value const &) const = default;
+};
+
+#if defined(_WIN32)
+#define PYQUOKKA_COMPILER_EXPORT __declspec(dllexport)
+#else
+#define PYQUOKKA_COMPILER_EXPORT __attribute__((visibility("default")))
+#endif
+
+struct PYQUOKKA_COMPILER_EXPORT ContractFailure : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+struct PYQUOKKA_COMPILER_EXPORT GraphFailure : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+struct TaskContract {
+  std::string id;
+  std::vector<std::string> reads;
+  std::vector<std::string> creates;
+  std::vector<std::string> contributes;
+  int footprint_lower = 0;
+  int footprint_upper = 0;
+  std::string scope;
+  bool requires_synchronized_hierarchy = false;
+};
+
+struct SemanticDescriptor {
+  std::string id;
+  std::string scalar_type;
+  std::vector<int> shape;
+  std::string dimensions;
+  std::string centering;
+  std::string sampling;
+  std::string persistence;
+  std::string conservation_role;
+
+  bool operator==(SemanticDescriptor const &) const = default;
+};
+
+struct FieldSchema {
+  std::string semantic_id;
+  std::string centering;
+  int components = 0;
+  std::string scalar_type;
+  std::string persistence;
+  std::string checkpoint_policy;
+  std::string transfer_policy;
+
+  bool operator==(FieldSchema const &) const = default;
+};
+
+struct ParameterPolicy {
+  Value default_value;
+  std::optional<std::string> mutable_at;
+};
+
+struct ComponentContract {
+  std::string component_id;
+  std::string kind;
+  std::vector<SemanticDescriptor> semantics;
+  std::vector<FieldSchema> fields;
+  std::vector<std::string> owns;
+  std::vector<std::string> provides;
+  std::vector<std::string> requirements;
+  std::vector<std::string> create_authority;
+  std::vector<std::string> contribute_authority;
+  std::vector<TaskContract> tasks;
+  std::map<std::string, ParameterPolicy> parameters;
+  std::map<std::string, std::string> exposed_fields;
+};
+
+struct ComponentInstance {
+  std::string instance_id;
+  std::string role;
+  ComponentContract contract;
+  Value::Object supplied_parameters;
+};
+
+struct Node {
+  std::int64_t index = 0;
+  std::string kind;
+  std::optional<int> level;
+  std::vector<std::string> reads;
+  std::vector<std::string> creates;
+  std::vector<std::string> contributes;
+  std::vector<std::string> requirements;
+  std::vector<std::string> produces;
+  std::optional<std::string> time;
+  std::optional<std::string> dt;
+  Value::Object metadata;
+
+  Value canonical() const;
+};
+
+struct StorageBinding {
+  std::string semantic_id;
+  std::string bundle;
+  int component_offset = 0;
+  int components = 0;
+  std::vector<std::string> time_slots;
+  int ghost_cells = 0;
+  std::string reason;
+
+  Value canonical() const;
+};
+
+struct CompileInput {
+  int dimension = 1;
+  int max_level = 0;
+  int refinement_ratio = 2;
+  bool subcycling = true;
+  std::vector<ComponentInstance> components;
+  std::map<std::string, std::string> initial_conditions;
+  std::optional<std::string> refinement_policy;
+  std::vector<Value::Object> steering_handlers;
+  std::vector<Value::Object> plugin_artifacts;
+  std::vector<Node> integrator_nodes;
+};
+
+struct ResolvedPlan {
+  int dimension = 1;
+  int mesh_epoch = 0;
+  std::vector<Value::Object> components;
+  std::vector<Value::Object> fields;
+  std::vector<Node> nodes;
+  std::vector<std::string> safe_points;
+  std::vector<Value::Object> plugin_artifacts;
+
+  Value canonical() const;
+  std::string sha256() const;
+};
+
+struct SemanticGraph {
+  Value value;
+  Value canonical() const { return value; }
+};
+
+struct ExecutionPlan {
+  int mesh_epoch = 0;
+  ResolvedPlan resolved;
+  std::vector<StorageBinding> storage;
+  std::vector<Value::Object> scratch;
+  std::vector<Node> nodes;
+
+  Value canonical() const;
+};
+
+struct CompiledPlan {
+  SemanticGraph semantic_graph;
+  ResolvedPlan resolved_plan;
+  ExecutionPlan execution_plan;
+
+  std::string plan_hash() const { return resolved_plan.sha256(); }
+};
+
+std::string canonical_json(Value const &value);
+std::string sha256_hex(std::string const &value);
+CompiledPlan compile(CompileInput const &input);
+
+} // namespace pyquokka::compiler

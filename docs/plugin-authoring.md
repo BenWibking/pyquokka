@@ -27,8 +27,16 @@ target_link_libraries(my_plugin PRIVATE PyQuokka::PluginSDK)
 
 Include `pyquokka/plugin_abi.hpp`, embed exactly one manifest with
 `PYQUOKKA_EMBED_MANIFEST`, keep implementation functions hidden, and export
-only `pyquokka_register_plugin_v1`. The registration record's declarative
-contract is authoritative metadata for that same native implementation.
+only `pyquokka_register_plugin_v2`. Populate a
+`pyquokka_component_contract_v2` and register it through the supplied typed
+registry. The contract is authoritative metadata for that same native
+implementation; do not embed a JSON contract or a second kernel
+representation.
+
+Integrator components implement `pyquokka_integrator_api_v2::expand` and append
+`pyquokka_graph_node_v2` values through `pyquokka_graph_builder_v2`. Node kinds,
+time points, levels, and timestep divisors are enums and integers checked by the
+C++ compiler, not strings interpreted by Python.
 
 Numerical function-table entries receive SDK resolved-view types such as
 `RealCellReadView1D`, `RealCellWriteView1D`, and `RealFaceFluxView1D`. Use their

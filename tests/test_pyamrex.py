@@ -44,10 +44,11 @@ def test_cross_extension_multifab_reference_is_zero_copy() -> None:
 
 
 @pytest.mark.amrex
-def test_python_amrcore_callbacks_allocate_and_initialize_both_levels(tmp_path) -> None:
+def test_native_amrcore_callbacks_allocate_and_initialize_both_levels(tmp_path) -> None:
     simulation = make_simulation(tmp_path)
     compiled = simulation.compile()
     core = make_amr_core(simulation, compiled)
+    assert type(core).__module__ == "pyquokka._native"
     core.init_from_scratch(0.0)
     try:
         assert core.finest_level == 1

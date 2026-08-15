@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ctypes
 import importlib.metadata
 import json
 import os
@@ -11,7 +10,6 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .canonical import sha256_file
 from .contracts import ComponentContract, ComponentKind
 from .errors import CompatibilityError, PluginError
 
@@ -69,81 +67,25 @@ def read_embedded_manifest(path: str | Path) -> dict[str, Any]:
     return manifest
 
 
-_DT_FN = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double)
-_EXPAND_FN = ctypes.CFUNCTYPE(
-    ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int
-)
-
-
-class _AdvectionAPI(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("api_version", ctypes.c_uint32),
-        ("dt_constraint", _DT_FN),
-        ("advance", ctypes.c_void_p),
-    ]
-
-
-class _IntegratorAPI(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("api_version", ctypes.c_uint32),
-        ("expand", _EXPAND_FN),
-    ]
-
-
-class _DiagnosticAPI(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("api_version", ctypes.c_uint32),
-        ("composite_mass", ctypes.c_void_p),
-    ]
-
-
-class _CComponent(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("api_version", ctypes.c_uint32),
-        ("kind", ctypes.c_uint32),
-        ("component_id", ctypes.c_char_p),
-        ("contract_json", ctypes.c_char_p),
-        ("component_api", ctypes.c_void_p),
-    ]
-
-
-_REGISTER_CB = ctypes.CFUNCTYPE(
-    ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(_CComponent)
-)
-
-
-class _CRegistry(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("api_version", ctypes.c_uint32),
-        ("context", ctypes.c_void_p),
-        ("register_component", _REGISTER_CB),
-    ]
-
-
 @dataclass
 class NativeComponent:
     contract: ComponentContract
     api_pointer: int
     plugin_id: str
     dso_sha256: str
-
-    def _api(self, api_type: type[ctypes.Structure]) -> Any:
-        if not self.api_pointer:
-            raise PluginError(f"{self.contract.component_id} registered a null API")
-        api = ctypes.cast(self.api_pointer, ctypes.POINTER(api_type)).contents
-        if api.api_version != 1 or api.struct_size < ctypes.sizeof(api_type):
-            raise PluginError(f"{self.contract.component_id} has an incompatible API table")
-        return api
+    _plugin_handle: Any = None
+    _native_contract: ComponentContract | None = None
 
     def dt_constraint(self, dx: float, velocity: float, cfl: float) -> float:
         if self.contract.kind is not ComponentKind.OPERATOR:
             raise PluginError("dt_constraint is only available on operators")
-        return float(self._api(_AdvectionAPI).dt_constraint(dx, velocity, cfl))
+        from . import _native
+
+        return float(
+            _native.operator_dt_constraint(
+                self.api_pointer, dx, velocity, cfl
+            )
+        )
 
     def advance(
         self,
@@ -199,12 +141,16 @@ class NativeComponent:
     ) -> list[dict[str, Any]]:
         if self.contract.kind is not ComponentKind.INTEGRATOR:
             raise PluginError("expand_integrator is only available on integrators")
-        encoded = self._api(_IntegratorAPI).expand(
-            max_level, refinement_ratio, int(subcycling)
-        )
-        if not encoded:
-            raise PluginError("native integrator rejected the requested hierarchy")
-        return list(json.loads(encoded.decode("utf-8"))["nodes"])
+        from . import _native
+
+        try:
+            return list(
+                _native.expand_integrator_v2(
+                    self.api_pointer, max_level, refinement_ratio, subcycling
+                )
+            )
+        except RuntimeError as exc:
+            raise PluginError(str(exc)) from None
 
     def composite_mass(
         self, values: np.ndarray, included: np.ndarray, cell_volume: float
@@ -266,7 +212,7 @@ class LoadedPlugin:
     manifest: dict[str, Any]
     dso_sha256: str
     components: dict[str, NativeComponent]
-    _library_handle: ctypes.CDLL
+    _library_handle: Any
 
 
 def discover_plugin_distributions() -> list[PluginDistribution]:
@@ -292,95 +238,40 @@ def load_plugin(distribution: PluginDistribution) -> LoadedPlugin:
             f"plugin distribution {distribution.distribution_name} has no DSO at "
             f"{distribution.library}"
         )
-    manifest = read_embedded_manifest(distribution.library)
-    current_identity = sdk_identity()
-    if manifest.get("sdk_build_id") != current_identity["sdk_build_id"]:
-        raise CompatibilityError(
-            f"plugin {manifest.get('plugin_id')} was built for SDK "
-            f"{manifest.get('sdk_build_id')}; runtime requires "
-            f"{current_identity['sdk_build_id']} (rejected before loading)"
-        )
-    dso_hash = sha256_file(distribution.library)
-
     mpi_size = max(
         int(os.environ.get(name, "1"))
         for name in ("PMI_SIZE", "PMIX_SIZE", "OMPI_COMM_WORLD_SIZE")
     )
     if mpi_size > 1:
-        from mpi4py import MPI
+        # This initializes MPI before the native loader performs rank agreement.
+        from mpi4py import MPI  # noqa: F401
 
-        local_artifact = (
-            str(manifest["plugin_id"]),
-            dso_hash,
-            str(manifest["sdk_build_id"]),
-        )
-        artifacts = MPI.COMM_WORLD.allgather(local_artifact)
-        if len(set(artifacts)) != 1:
-            raise CompatibilityError(
-                f"MPI ranks see different bytes or identities for {manifest['plugin_id']}: "
-                f"{artifacts} (rejected before loading)"
-            )
+    from . import _native
 
-    ctypes.CDLL(
-        os.fspath(runtime_library_path()),
-        mode=getattr(ctypes, "RTLD_GLOBAL", 0),
-    )
-    library = ctypes.CDLL(os.fspath(distribution.library))
     try:
-        register = library.pyquokka_register_plugin_v1
-    except AttributeError as exc:
-        raise PluginError(
-            f"{distribution.library} does not export pyquokka_register_plugin_v1"
-        ) from exc
-
-    registered: dict[str, NativeComponent] = {}
-
-    @_REGISTER_CB
-    def accept(_context: int, component_ptr: Any) -> int:
-        try:
-            component = component_ptr.contents
-            if component.struct_size < ctypes.sizeof(_CComponent):
-                return 2
-            if component.api_version != 1:
-                return 3
-            component_id = component.component_id.decode("utf-8")
-            if component_id in registered:
-                return 4
-            contract_raw = json.loads(component.contract_json.decode("utf-8"))
-            contract = ComponentContract.from_dict(component_id, contract_raw)
-            expected_kind = {
-                1: ComponentKind.OPERATOR,
-                2: ComponentKind.INTEGRATOR,
-                3: ComponentKind.DIAGNOSTIC,
-            }.get(component.kind)
-            if expected_kind is None or contract.kind is not expected_kind:
-                return 5
-            registered[component_id] = NativeComponent(
-                contract=contract,
-                api_pointer=int(component.component_api or 0),
-                plugin_id=str(manifest["plugin_id"]),
-                dso_sha256=dso_hash,
-            )
-            return 0
-        except Exception:
-            return 1
-
-    registry = _CRegistry(
-        struct_size=ctypes.sizeof(_CRegistry),
-        api_version=1,
-        context=None,
-        register_component=accept,
-    )
-    register.argtypes = [ctypes.POINTER(_CRegistry)]
-    register.restype = ctypes.c_int
-    status = register(ctypes.byref(registry))
-    if status != 0:
-        raise PluginError(
-            f"plugin {manifest['plugin_id']} registration failed with status {status}"
+        loaded = _native.load_plugin_v2(
+            distribution.distribution_name, os.fspath(distribution.library)
         )
-    if not registered:
-        raise PluginError(f"plugin {manifest['plugin_id']} registered no components")
-    return LoadedPlugin(distribution, manifest, dso_hash, registered, library)
+    except RuntimeError as exc:
+        if "rejected before loading" in str(exc) or "MPI ranks" in str(exc):
+            raise CompatibilityError(str(exc)) from None
+        raise PluginError(str(exc)) from None
+    manifest = json.loads(loaded.manifest_json)
+    registered: dict[str, NativeComponent] = {}
+    for record in loaded.component_records:
+        component_id = str(record["component_id"])
+        contract = ComponentContract.from_dict(component_id, record["contract"])
+        registered[component_id] = NativeComponent(
+            contract=contract,
+            api_pointer=int(record["api_pointer"]),
+            plugin_id=str(manifest["plugin_id"]),
+            dso_sha256=str(loaded.dso_sha256),
+            _plugin_handle=loaded,
+            _native_contract=contract,
+        )
+    return LoadedPlugin(
+        distribution, manifest, str(loaded.dso_sha256), registered, loaded
+    )
 
 
 class PluginManager:

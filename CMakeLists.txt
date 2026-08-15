@@ -13,6 +13,7 @@ endif()
 find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(pybind11 CONFIG REQUIRED)
 find_package(AMReX CONFIG REQUIRED COMPONENTS 1D MPI DOUBLE)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 file(GLOB_RECURSE PYQUOKKA_PUBLIC_HEADERS
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -26,10 +27,10 @@ endforeach()
 string(SHA256 PYQUOKKA_SDK_HEADER_SHA256 "${_header_material}")
 
 set(PYQUOKKA_SDK_IDENTITY_BASE_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":1,\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":1,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
+  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":1,\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":2,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
 string(SHA256 PYQUOKKA_SDK_BUILD_ID "${PYQUOKKA_SDK_IDENTITY_BASE_JSON}")
 set(PYQUOKKA_SDK_IDENTITY_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":1,\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":1,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_build_id\":\"${PYQUOKKA_SDK_BUILD_ID}\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
+  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":1,\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":2,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_build_id\":\"${PYQUOKKA_SDK_BUILD_ID}\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
 
 set(_generated_include "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
 file(MAKE_DIRECTORY "${_generated_include}/pyquokka/generated")
@@ -38,7 +39,10 @@ configure_file(
   "${_generated_include}/pyquokka/generated/sdk_build_identity.hpp"
   @ONLY)
 
-add_library(pyquokka_runtime SHARED src/runtime/runtime.cpp)
+add_library(pyquokka_runtime SHARED
+  src/compiler/graph.cpp
+  src/runtime/plugin_catalog.cpp
+  src/runtime/runtime.cpp)
 add_library(PyQuokka::RuntimeABI ALIAS pyquokka_runtime)
 target_compile_features(pyquokka_runtime PUBLIC cxx_std_20)
 target_include_directories(pyquokka_runtime
@@ -46,6 +50,8 @@ target_include_directories(pyquokka_runtime
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<BUILD_INTERFACE:${_generated_include}>"
     "$<INSTALL_INTERFACE:pyquokka/_sdk/include>")
+target_include_directories(pyquokka_runtime PRIVATE src/compiler src/runtime)
+target_link_libraries(pyquokka_runtime PRIVATE OpenSSL::Crypto AMReX::amrex_1d)
 set_target_properties(pyquokka_runtime PROPERTIES EXPORT_NAME RuntimeABI)
 
 add_library(pyquokka_plugin_sdk INTERFACE)
@@ -58,11 +64,16 @@ target_include_directories(pyquokka_plugin_sdk INTERFACE
   "$<INSTALL_INTERFACE:pyquokka/_sdk/include>")
 target_link_libraries(pyquokka_plugin_sdk INTERFACE pyquokka_runtime AMReX::amrex_1d)
 
-pybind11_add_module(_native MODULE src/python/pyquokka_module.cpp)
+pybind11_add_module(_native MODULE
+  src/python/amr_driver_bindings.cpp
+  src/python/execution_bindings.cpp
+  src/python/pyquokka_module.cpp)
 target_compile_features(_native PRIVATE cxx_std_20)
 target_link_libraries(_native PRIVATE pyquokka_runtime AMReX::amrex_1d)
 target_include_directories(_native PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_generated_include}")
+  "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_generated_include}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
 if(APPLE)
   set_target_properties(_native PROPERTIES INSTALL_RPATH "@loader_path/_sdk/lib")
 else()

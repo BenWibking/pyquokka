@@ -26,6 +26,9 @@ class _PluginFixture:
 
 def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     compiled = make_simulation(tmp_path).compile()
+    assert type(compiled.semantic_graph).__module__ == "pyquokka._native"
+    assert type(compiled.resolved_plan).__module__ == "pyquokka._native"
+    assert type(compiled.execution_plan).__module__ == "pyquokka._native"
     assert compiled.plan_hash == make_simulation(tmp_path / "other").compile().plan_hash
     assert [node.kind for node in compiled.resolved_plan.nodes] == [
         "BeginCoarseStep",
@@ -50,6 +53,13 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     assert storage.time_slots == ("old", "new")
     assert "UpwindAdvance reads offsets [-1,1]" in storage.reason
     assert "after Reflux and AverageDown" in inspect_compiled(compiled, "memory")
+
+
+def test_unknown_component_parameter_is_rejected_by_native_compiler(tmp_path) -> None:
+    simulation = make_simulation(tmp_path)
+    simulation._component_specs[0].parameters["not_a_parameter"] = 1
+    with pytest.raises(ContractError, match="unknown parameters"):
+        simulation.compile(force=True)
 
 
 def test_missing_initial_condition_fails_before_allocation(tmp_path) -> None:
@@ -85,4 +95,3 @@ def test_missing_capability_provider_is_rejected(tmp_path) -> None:
         GraphCompiler(_PluginFixture(components, manager.software_records())).compile(
             simulation
         )
-

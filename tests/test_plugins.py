@@ -27,6 +27,10 @@ def test_three_independent_plugin_distributions_load() -> None:
         "pyquokka-diagnostic-conserved-mass",
     }
     manager = PluginManager()
+    assert all(
+        type(plugin._library_handle).__module__ == "pyquokka._native"
+        for plugin in manager.load_all()
+    )
     assert set(manager.components()) == {
         "org.pyquokka.advection:upwind",
         "org.pyquokka.integrator:subcycled_forward_euler",

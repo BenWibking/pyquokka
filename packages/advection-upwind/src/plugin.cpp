@@ -61,87 +61,74 @@ int advance(pyquokka::RealCellReadView1D const& old_state,
 const pyquokka_advection_api_v1 api = {
     sizeof(pyquokka_advection_api_v1), 1, dt_constraint, advance};
 
-constexpr const char* contract = R"json(
-{
-  "authority": {
-    "contribute": ["flux:org.pyquokka.test.advected_scalar.cell_average@1"],
-    "create": ["next:org.pyquokka.test.advected_scalar.cell_average@1"]
-  },
-  "exposed_fields": {
-    "scalar": "org.pyquokka.test.advected_scalar.cell_average@1"
-  },
-  "fields": [{
-    "centering": "cell",
-    "checkpoint_policy": "always",
-    "components": 1,
-    "persistence": "checkpointed",
-    "scalar_type": "float64",
-    "semantic_id": "org.pyquokka.test.advected_scalar.cell_average@1",
-    "transfer_policy": "conservative_cell_average"
-  }],
-  "kind": "operator",
-  "owns": ["org.pyquokka.test.advected_scalar.cell_average@1"],
-  "parameters": {
-    "cfl": {"default": 0.8, "mutable_at": "AFTER_COARSE_STEP"},
-    "velocity": {"default": [1.0], "mutable_at": null}
-  },
-  "provides": [
+constexpr const char* scalar =
+    "org.pyquokka.test.advected_scalar.cell_average@1";
+constexpr const char* flux =
+    "org.pyquokka.test.advected_scalar.face_flux@1";
+constexpr const char* velocity_semantic =
+    "org.pyquokka.test.constant_advection_velocity@1";
+constexpr int vector_shape[] = {1};
+constexpr pyquokka_semantic_descriptor_v2 semantics[] = {
+    {scalar, "float64", {0, nullptr}, "dimensionless",
+     PYQUOKKA_CENTERING_CELL_V2, "cell_average",
+     PYQUOKKA_PERSISTENCE_CHECKPOINTED_V2, "conserved"},
+    {flux, "float64", {0, nullptr}, "scalar_per_time",
+     PYQUOKKA_CENTERING_FACE_V2, "face_average",
+     PYQUOKKA_PERSISTENCE_TRANSIENT_V2, "flux"},
+    {velocity_semantic, "float64", {1, vector_shape}, "length_per_time",
+     PYQUOKKA_CENTERING_CELL_V2, "constant",
+     PYQUOKKA_PERSISTENCE_TRANSIENT_V2, "none"}};
+constexpr pyquokka_field_schema_v2 fields[] = {
+    {scalar, PYQUOKKA_CENTERING_CELL_V2, 1, "float64",
+     PYQUOKKA_PERSISTENCE_CHECKPOINTED_V2, "always",
+     "conservative_cell_average"}};
+constexpr const char* owns[] = {scalar};
+constexpr const char* provides[] = {
     "field:org.pyquokka.test.advected_scalar.cell_average@1",
     "service:org.pyquokka.test.constant_advection_velocity@1",
     "effect:explicit_advance:org.pyquokka.test.advected_scalar.cell_average@1",
     "dt_constraint:org.pyquokka.test.advected_scalar.cell_average@1",
-    "flux:org.pyquokka.test.advected_scalar.cell_average@1"
-  ],
-  "requires": [],
-  "semantics": [
-    {
-      "centering": "cell",
-      "conservation_role": "conserved",
-      "dimensions": "dimensionless",
-      "id": "org.pyquokka.test.advected_scalar.cell_average@1",
-      "persistence": "checkpointed",
-      "sampling": "cell_average",
-      "scalar_type": "float64",
-      "shape": []
-    },
-    {
-      "centering": "face",
-      "conservation_role": "flux",
-      "dimensions": "scalar_per_time",
-      "id": "org.pyquokka.test.advected_scalar.face_flux@1",
-      "persistence": "transient",
-      "sampling": "face_average",
-      "scalar_type": "float64",
-      "shape": []
-    },
-    {
-      "centering": "cell",
-      "conservation_role": "none",
-      "dimensions": "length_per_time",
-      "id": "org.pyquokka.test.constant_advection_velocity@1",
-      "persistence": "transient",
-      "sampling": "constant",
-      "scalar_type": "float64",
-      "shape": [1]
-    }
-  ],
-  "tasks": [{
-    "contributes": ["flux:org.pyquokka.test.advected_scalar.cell_average@1"],
-    "creates": ["next:org.pyquokka.test.advected_scalar.cell_average@1"],
-    "footprint": [-1, 1],
-    "id": "UpwindAdvance",
-    "reads": ["org.pyquokka.test.advected_scalar.cell_average@1"],
-    "scope": "level"
-  }]
-}
-)json";
+    "flux:org.pyquokka.test.advected_scalar.cell_average@1"};
+constexpr const char* create_authority[] = {
+    "next:org.pyquokka.test.advected_scalar.cell_average@1"};
+constexpr const char* contribute_authority[] = {
+    "flux:org.pyquokka.test.advected_scalar.cell_average@1"};
+constexpr const char* task_reads[] = {scalar};
+constexpr pyquokka_task_contract_v2 tasks[] = {{
+    "UpwindAdvance", {1, task_reads}, {1, create_authority},
+    {1, contribute_authority}, -1, 1, "level", 0}};
+constexpr amrex::Real default_velocity[] = {1.0};
+constexpr pyquokka_parameter_v2 parameters[] = {
+    {"cfl", PYQUOKKA_PARAMETER_REAL_V2, 0, 0.8, {0, nullptr},
+     "AFTER_COARSE_STEP"},
+    {"velocity", PYQUOKKA_PARAMETER_REAL_VECTOR_V2, 0, 0.0,
+     {1, default_velocity}, nullptr}};
+constexpr pyquokka_exposed_field_v2 exposed_fields[] = {{"scalar", scalar}};
+constexpr pyquokka_component_contract_v2 contract = {
+    sizeof(pyquokka_component_contract_v2),
+    2,
+    semantics,
+    3,
+    fields,
+    1,
+    {1, owns},
+    {5, provides},
+    {0, nullptr},
+    {1, create_authority},
+    {1, contribute_authority},
+    tasks,
+    1,
+    parameters,
+    2,
+    exposed_fields,
+    1};
 
 } // namespace
 
 extern "C" PYQUOKKA_EXPORT int
-pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
-  if (registry == nullptr || registry->api_version != 1 ||
-      registry->struct_size < sizeof(pyquokka_plugin_registry_v1) ||
+pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2* registry) {
+  if (registry == nullptr || registry->api_version != 2 ||
+      registry->struct_size < sizeof(pyquokka_plugin_registry_v2) ||
       registry->register_component == nullptr) {
     return 1;
   }
@@ -149,8 +136,8 @@ pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
                   PYQUOKKA_SDK_BUILD_ID) != 0) {
     return 2;
   }
-  const pyquokka_component_v1 component = {
-      sizeof(pyquokka_component_v1), 1, PYQUOKKA_COMPONENT_OPERATOR_V1,
-      "org.pyquokka.advection:upwind", contract, &api};
+  const pyquokka_component_v2 component = {
+      sizeof(pyquokka_component_v2), 2, PYQUOKKA_COMPONENT_OPERATOR_V1,
+      "org.pyquokka.advection:upwind", &contract, &api};
   return registry->register_component(registry->context, &component);
 }

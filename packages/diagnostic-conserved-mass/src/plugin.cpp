@@ -37,50 +37,51 @@ amrex::Real composite_mass(pyquokka::RealCellReadView1D const& values,
 const pyquokka_diagnostic_api_v1 api = {
     sizeof(pyquokka_diagnostic_api_v1), 1, composite_mass};
 
-constexpr const char* contract = R"json(
-{
-  "authority": {"contribute": [], "create": []},
-  "exposed_fields": {},
-  "fields": [],
-  "kind": "diagnostic",
-  "owns": [],
-  "parameters": {
-    "every": {"default": 1, "mutable_at": "AFTER_COARSE_STEP"},
-    "field": {"default": null, "mutable_at": null}
-  },
-  "provides": ["diagnostic:org.pyquokka.test.conserved_mass@1"],
-  "requires": [
+constexpr const char* mass = "org.pyquokka.test.conserved_mass@1";
+constexpr const char* scalar =
+    "org.pyquokka.test.advected_scalar.cell_average@1";
+constexpr pyquokka_semantic_descriptor_v2 semantics[] = {{
+    mass, "float64", {0, nullptr}, "scalar", PYQUOKKA_CENTERING_CELL_V2,
+    "composite_reduction", PYQUOKKA_PERSISTENCE_TRANSIENT_V2,
+    "diagnostic"}};
+constexpr const char* provides[] = {
+    "diagnostic:org.pyquokka.test.conserved_mass@1"};
+constexpr const char* requirements[] = {
     "field:org.pyquokka.test.advected_scalar.cell_average@1",
-    "service:SynchronizedAMRHierarchy"
-  ],
-  "semantics": [{
-    "centering": "cell",
-    "conservation_role": "diagnostic",
-    "dimensions": "scalar",
-    "id": "org.pyquokka.test.conserved_mass@1",
-    "persistence": "transient",
-    "sampling": "composite_reduction",
-    "scalar_type": "float64",
-    "shape": []
-  }],
-  "tasks": [{
-    "contributes": [],
-    "creates": [],
-    "footprint": [0, 0],
-    "id": "ConservedMass",
-    "reads": ["org.pyquokka.test.advected_scalar.cell_average@1"],
-    "requires_synchronized_hierarchy": true,
-    "scope": "hierarchy"
-  }]
-}
-)json";
+    "service:SynchronizedAMRHierarchy"};
+constexpr const char* task_reads[] = {scalar};
+constexpr pyquokka_task_contract_v2 tasks[] = {{
+    "ConservedMass", {1, task_reads}, {0, nullptr}, {0, nullptr}, 0, 0,
+    "hierarchy", 1}};
+constexpr pyquokka_parameter_v2 parameters[] = {
+    {"every", PYQUOKKA_PARAMETER_INT_V2, 1, 0.0, {0, nullptr},
+     "AFTER_COARSE_STEP"},
+    {"field", PYQUOKKA_PARAMETER_NULL_V2, 0, 0.0, {0, nullptr}, nullptr}};
+constexpr pyquokka_component_contract_v2 contract = {
+    sizeof(pyquokka_component_contract_v2),
+    2,
+    semantics,
+    1,
+    nullptr,
+    0,
+    {0, nullptr},
+    {1, provides},
+    {2, requirements},
+    {0, nullptr},
+    {0, nullptr},
+    tasks,
+    1,
+    parameters,
+    2,
+    nullptr,
+    0};
 
 } // namespace
 
 extern "C" PYQUOKKA_EXPORT int
-pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
-  if (registry == nullptr || registry->api_version != 1 ||
-      registry->struct_size < sizeof(pyquokka_plugin_registry_v1) ||
+pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2* registry) {
+  if (registry == nullptr || registry->api_version != 2 ||
+      registry->struct_size < sizeof(pyquokka_plugin_registry_v2) ||
       registry->register_component == nullptr) {
     return 1;
   }
@@ -88,8 +89,8 @@ pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
                   PYQUOKKA_SDK_BUILD_ID) != 0) {
     return 2;
   }
-  const pyquokka_component_v1 component = {
-      sizeof(pyquokka_component_v1), 1, PYQUOKKA_COMPONENT_DIAGNOSTIC_V1,
-      "org.pyquokka.diagnostic:conserved_mass", contract, &api};
+  const pyquokka_component_v2 component = {
+      sizeof(pyquokka_component_v2), 2, PYQUOKKA_COMPONENT_DIAGNOSTIC_V1,
+      "org.pyquokka.diagnostic:conserved_mass", &contract, &api};
   return registry->register_component(registry->context, &component);
 }
