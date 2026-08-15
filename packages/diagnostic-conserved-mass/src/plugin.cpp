@@ -1,3 +1,5 @@
+#include <AMReX_Reduce.H>
+
 #include <pyquokka/plugin_abi.hpp>
 #include <pyquokka/runtime_abi.hpp>
 
@@ -13,18 +15,23 @@ PYQUOKKA_EMBED_MANIFEST(
 
 namespace {
 
-double composite_mass(const double* values, const std::uint8_t* included,
-                      std::size_t cells, double cell_volume) {
-  if (values == nullptr || included == nullptr || cell_volume <= 0.0) {
+amrex::Real composite_mass(pyquokka::RealCellReadView1D const& values,
+                           pyquokka::CellMaskReadView1D const& included,
+                           amrex::Real cell_volume) {
+  if (!values.ok() || !included.ok() ||
+      values.region() != included.region() || cell_volume <= 0.0) {
     return 0.0;
   }
-  double result = 0.0;
-  for (std::size_t cell = 0; cell < cells; ++cell) {
-    if (included[cell] != 0) {
-      result += values[cell] * cell_volume;
-    }
-  }
-  return result;
+
+  auto const data = values.array();
+  auto const mask = included.array();
+  amrex::Reducer<amrex::ReduceOpSum, amrex::Real> reducer;
+  using Reduction = decltype(reducer)::Result_t;
+  reducer.eval(values.region(),
+               [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept -> Reduction {
+                 return {mask(i, j, k) != 0 ? data(i, j, k) : 0.0};
+               });
+  return amrex::get<0>(reducer.getResult()) * cell_volume;
 }
 
 const pyquokka_diagnostic_api_v1 api = {
@@ -86,4 +93,3 @@ pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
       "org.pyquokka.diagnostic:conserved_mass", contract, &api};
   return registry->register_component(registry->context, &component);
 }
-

@@ -57,10 +57,36 @@ def test_incompatible_manifest_is_rejected_before_loading(tmp_path: Path) -> Non
 
 def test_native_upwind_api_is_conservative() -> None:
     operator = PluginManager().resolve("org.pyquokka.advection:upwind")
-    old = pytest.importorskip("numpy").array([4.0, 1.0, 2.0, 3.0, 4.0, 1.0])
+    np = pytest.importorskip("numpy")
+    old = np.array([4.0, 1.0, 2.0, 3.0, 4.0, 1.0])
     new, flux = operator.advance(old, dx=0.25, dt=0.1, velocity=1.0)
+    np.testing.assert_allclose(flux, [4.0, 1.0, 2.0, 3.0, 4.0])
+    np.testing.assert_allclose(new, [2.2, 1.6, 2.6, 3.6])
     assert new.sum() == pytest.approx(old[1:-1].sum())
     assert flux.shape == (5,)
+
+
+def test_native_upwind_api_uses_right_state_for_negative_velocity() -> None:
+    np = pytest.importorskip("numpy")
+    operator = PluginManager().resolve("org.pyquokka.advection:upwind")
+    old = np.array([4.0, 1.0, 2.0, 3.0, 4.0, 1.0])
+    new, flux = operator.advance(old, dx=0.25, dt=0.1, velocity=-1.0)
+    np.testing.assert_allclose(flux, [-1.0, -2.0, -3.0, -4.0, -1.0])
+    np.testing.assert_allclose(new, [1.4, 2.4, 3.4, 2.8])
+    assert new.sum() == pytest.approx(old[1:-1].sum())
+
+
+def test_native_composite_mass_uses_amr_inclusion_mask() -> None:
+    np = pytest.importorskip("numpy")
+    diagnostic = PluginManager().resolve(
+        "org.pyquokka.diagnostic:conserved_mass"
+    )
+    mass = diagnostic.composite_mass(
+        np.array([1.0, 2.0, 3.0, 4.0]),
+        np.array([1, 0, 2, 0], dtype=np.uint8),
+        cell_volume=0.25,
+    )
+    assert mass == pytest.approx(1.0)
 
 
 def test_installed_cmake_package_rejects_modified_public_header(tmp_path: Path) -> None:

@@ -30,6 +30,13 @@ Include `pyquokka/plugin_abi.hpp`, embed exactly one manifest with
 only `pyquokka_register_plugin_v1`. The registration record's declarative
 contract is authoritative metadata for that same native implementation.
 
+Numerical function-table entries receive SDK resolved-view types such as
+`RealCellReadView1D`, `RealCellWriteView1D`, and `RealFaceFluxView1D`. Use their
+AMReX `Box` and `Array4` accessors directly. Pointwise data traversal must use
+`amrex::ParallelFor`; reductions should use AMReX reduction types rather than
+host loops. Raw NumPy pointers belong only in the runtime adapter that constructs
+the resolved views, never in a plugin kernel interface.
+
 Editable/HPC source builds intentionally use the active SDK rather than a PEP
 517 build-isolation environment:
 
@@ -40,4 +47,3 @@ pyquokka plugins doctor
 
 Any public SDK-header change changes the SDK build ID. There is no compatibility
 override: rebuild the SDK and every plugin together.
-

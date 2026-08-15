@@ -70,26 +70,8 @@ def read_embedded_manifest(path: str | Path) -> dict[str, Any]:
 
 
 _DT_FN = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double)
-_ADVANCE_FN = ctypes.CFUNCTYPE(
-    ctypes.c_int,
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.c_size_t,
-    ctypes.c_size_t,
-    ctypes.c_double,
-    ctypes.c_double,
-    ctypes.c_double,
-)
 _EXPAND_FN = ctypes.CFUNCTYPE(
     ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int
-)
-_MASS_FN = ctypes.CFUNCTYPE(
-    ctypes.c_double,
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.POINTER(ctypes.c_uint8),
-    ctypes.c_size_t,
-    ctypes.c_double,
 )
 
 
@@ -98,7 +80,7 @@ class _AdvectionAPI(ctypes.Structure):
         ("struct_size", ctypes.c_uint32),
         ("api_version", ctypes.c_uint32),
         ("dt_constraint", _DT_FN),
-        ("advance", _ADVANCE_FN),
+        ("advance", ctypes.c_void_p),
     ]
 
 
@@ -114,7 +96,7 @@ class _DiagnosticAPI(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
         ("api_version", ctypes.c_uint32),
-        ("composite_mass", _MASS_FN),
+        ("composite_mass", ctypes.c_void_p),
     ]
 
 
@@ -175,13 +157,11 @@ class NativeComponent:
         cells = old.size - 2 * ghost_cells
         if cells <= 0:
             raise ValueError("old state does not contain a positive valid region")
-        new = np.empty(cells, dtype=np.float64)
-        flux = np.empty(cells + 1, dtype=np.float64)
-        status = self._api(_AdvectionAPI).advance(
-            old.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            new.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            flux.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            cells,
+        from . import _native
+
+        status, new, flux = _native.advance_1d(
+            self.api_pointer,
+            old,
             ghost_cells,
             dx,
             dt,
@@ -209,16 +189,13 @@ class NativeComponent:
         if self.contract.kind is not ComponentKind.DIAGNOSTIC:
             raise PluginError("composite_mass is only available on diagnostics")
         data = np.ascontiguousarray(values, dtype=np.float64)
-        mask = np.ascontiguousarray(included, dtype=np.uint8)
+        mask = np.ascontiguousarray(included, dtype=np.int32)
         if data.shape != mask.shape:
             raise ValueError("diagnostic data and inclusion mask must have the same shape")
+        from . import _native
+
         return float(
-            self._api(_DiagnosticAPI).composite_mass(
-                data.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-                mask.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-                data.size,
-                cell_volume,
-            )
+            _native.composite_mass_1d(self.api_pointer, data, mask, cell_volume)
         )
 
 

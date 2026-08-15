@@ -1,5 +1,9 @@
 #pragma once
 
+#include <AMReX_REAL.H>
+
+#include <pyquokka/resolved_view.hpp>
+
 #include <cstddef>
 #include <cstdint>
 
@@ -51,12 +55,13 @@ struct pyquokka_plugin_registry_v1 {
   pyquokka_register_component_fn_v1 register_component;
 };
 
-using pyquokka_dt_constraint_fn_v1 =
-    double (*)(double dx, double velocity, double cfl);
+using pyquokka_dt_constraint_fn_v1 = amrex::Real (*)(
+    amrex::Real dx, amrex::Real velocity, amrex::Real cfl);
 using pyquokka_advance_1d_fn_v1 = int (*)(
-    const double* old_with_ghosts, double* next_valid, double* face_flux,
-    std::size_t valid_cells, std::size_t ghost_cells, double dx, double dt,
-    double velocity);
+    pyquokka::RealCellReadView1D const& old_state,
+    pyquokka::RealCellWriteView1D const& next_state,
+    pyquokka::RealFaceFluxView1D const& face_flux, amrex::Real dx,
+    amrex::Real dt, amrex::Real velocity);
 
 struct pyquokka_advection_api_v1 {
   std::uint32_t struct_size;
@@ -74,9 +79,9 @@ struct pyquokka_integrator_api_v1 {
   pyquokka_expand_integrator_fn_v1 expand;
 };
 
-using pyquokka_composite_mass_fn_v1 = double (*)(
-    const double* values, const std::uint8_t* included, std::size_t cells,
-    double cell_volume);
+using pyquokka_composite_mass_fn_v1 = amrex::Real (*)(
+    pyquokka::RealCellReadView1D const& values,
+    pyquokka::CellMaskReadView1D const& included, amrex::Real cell_volume);
 
 struct pyquokka_diagnostic_api_v1 {
   std::uint32_t struct_size;
@@ -88,4 +93,3 @@ using pyquokka_register_plugin_fn_v1 =
     int (*)(pyquokka_plugin_registry_v1* registry);
 
 } // extern "C"
-

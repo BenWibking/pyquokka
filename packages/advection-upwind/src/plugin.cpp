@@ -1,3 +1,6 @@
+#include <AMReX_Gpu.H>
+#include <AMReX_GpuLaunch.H>
+
 #include <pyquokka/plugin_abi.hpp>
 #include <pyquokka/runtime_abi.hpp>
 
@@ -14,36 +17,44 @@ PYQUOKKA_EMBED_MANIFEST(
 
 namespace {
 
-constexpr const char* scalar_id =
-    "org.pyquokka.test.advected_scalar.cell_average@1";
-
-double dt_constraint(double dx, double velocity, double cfl) {
+amrex::Real dt_constraint(amrex::Real dx, amrex::Real velocity,
+                          amrex::Real cfl) {
   if (dx <= 0.0 || cfl <= 0.0 || cfl > 1.0 || velocity == 0.0) {
     return -1.0;
   }
   return cfl * dx / std::abs(velocity);
 }
 
-int advance(const double* old_with_ghosts, double* next_valid,
-            double* face_flux, std::size_t valid_cells,
-            std::size_t ghost_cells, double dx, double dt,
-            double velocity) {
-  if (old_with_ghosts == nullptr || next_valid == nullptr ||
-      face_flux == nullptr || valid_cells == 0 || ghost_cells < 1 ||
-      dx <= 0.0 || dt < 0.0) {
+int advance(pyquokka::RealCellReadView1D const& old_state,
+            pyquokka::RealCellWriteView1D const& next_state,
+            pyquokka::RealFaceFluxView1D const& face_flux, amrex::Real dx,
+            amrex::Real dt, amrex::Real velocity) {
+  auto const& valid_box = next_state.region();
+  auto const expected_flux_box = amrex::surroundingNodes(valid_box, 0);
+  if (!old_state.ok() || !next_state.ok() || !face_flux.ok() ||
+      !old_state.region().contains(amrex::grow(valid_box, 1)) ||
+      face_flux.region() != expected_flux_box || dx <= 0.0 || dt < 0.0) {
     return 1;
   }
-  for (std::size_t face = 0; face <= valid_cells; ++face) {
-    const std::size_t source = velocity >= 0.0
-                                   ? ghost_cells + face - 1
-                                   : ghost_cells + face;
-    face_flux[face] = velocity * old_with_ghosts[source];
-  }
-  const double scale = dt / dx;
-  for (std::size_t cell = 0; cell < valid_cells; ++cell) {
-    next_valid[cell] = old_with_ghosts[ghost_cells + cell] -
-                       scale * (face_flux[cell + 1] - face_flux[cell]);
-  }
+
+  auto const old = old_state.array();
+  auto const next = next_state.array();
+  auto const flux = face_flux.array();
+  amrex::ParallelFor(
+      expected_flux_box,
+      [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        int const source = velocity >= 0.0 ? i - 1 : i;
+        flux(i, j, k) = velocity * old(source, j, k);
+      });
+
+  amrex::Real const scale = dt / dx;
+  amrex::ParallelFor(valid_box,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                       next(i, j, k) =
+                           old(i, j, k) -
+                           scale * (flux(i + 1, j, k) - flux(i, j, k));
+                     });
+  amrex::Gpu::streamSynchronize();
   return 0;
 }
 
@@ -143,4 +154,3 @@ pyquokka_register_plugin_v1(pyquokka_plugin_registry_v1* registry) {
       "org.pyquokka.advection:upwind", contract, &api};
   return registry->register_component(registry->context, &component);
 }
-

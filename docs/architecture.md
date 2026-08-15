@@ -17,8 +17,12 @@ and the diagnostic DSO is the sole source of the composite reduction kernel.
 ## Native boundary
 
 Every plugin exposes only `pyquokka_register_plugin_v1`. Registration passes a
-versioned C ABI record and a kind-specific function table to the runtime. The
-DSO also contains a read-only, delimited manifest in a dedicated binary section.
+versioned C ABI record and a kind-specific function table to the runtime.
+Numerical entries in that table receive strongly typed resolved views carrying
+an AMReX `Box` and `Array4`; the Python/native adapter constructs those views,
+so plugin kernels never receive NumPy data pointers or unrestricted packed
+state. The DSO also contains a read-only, delimited manifest in a dedicated
+binary section.
 The loader scans the bytes and verifies the exact SDK build ID before calling
 the platform loader, then checks the DSO hash across MPI ranks.
 
@@ -57,4 +61,3 @@ fixed-hierarchy. The executor's scheduling/storage layer is Python, while the
 authoritative numerical kernels and graph expansion are native plugin code.
 Production GPU launch, dynamic regridding, implicit solves, and checkpoint
 migration remain deferred as specified by the plan.
-
