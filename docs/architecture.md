@@ -60,6 +60,13 @@ checkpoint metadata formatting and Python package discovery are adapters called
 at explicit native boundaries. A full level is never materialized as a NumPy
 array.
 
+The native boundary is a typed host protocol. Python constructs one
+`ExecutionHost` per run carrying the state slots, geometries, parameter
+tables, timestep API, and the registered leaf callbacks; steering flags are
+shared C++ values on that host. State initialization and restart restoration
+run in Python before the executor starts, and the executor performs all AMReX
+data motion as direct C++ calls over host state.
+
 The two-level executor retains coarse old/new data through both fine substeps,
 uses temporal interpolation for the second `FillPatch`, accumulates time-
 integrated interface fluxes, refluxes the two adjacent uncovered coarse cells,

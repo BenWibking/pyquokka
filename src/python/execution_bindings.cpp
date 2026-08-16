@@ -1,14 +1,16 @@
-// ABOUTME: Binds the compiled execution plan to live runtime state once per run.
-// ABOUTME: Traverses only typed bound nodes; no per-step Python attribute chains or symbol parsing.
-
+// ABOUTME: Defines the typed host interface between Python and the native executor.
+// ABOUTME: The executor traverses bound plan nodes over host state, calling only
+// ABOUTME: documented Python leaf callbacks through the host protocol.
 #include "execution_bindings.hpp"
 
 #include "graph.hpp"
+#include "native_kernels.hpp"
 
 #include <pyquokka/plugin_abi.hpp>
 
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -16,203 +18,211 @@
 
 namespace py = pybind11;
 
+namespace pyquokka::native {
+
 namespace {
 
-double tuple_item(py::handle object, char const *attribute, int index) {
-  return py::cast<double>(py::cast<py::tuple>(object.attr(attribute))[index]);
+double bound_velocity(py::dict const &parameters) {
+  return py::cast<double>(py::cast<py::sequence>(parameters["velocity"])[0]);
 }
 
-// Everything the plan interpreter needs, resolved once after state allocation.
-// Python objects are bound handles (dicts mutate in place under steering), and
-// numeric bindings come from the compiler-emitted bound nodes.
-struct PlanBinding {
-  pyquokka::compiler::ExecutionPlan const *plan = nullptr;
-  py::object state_old;
-  py::object state_new;
-  py::object face_flux;
-  py::object flux_register;
-  py::object geometry[2];
-  py::object periodicity[2];
-  py::object advance;
-  py::object fill_patch;
-  py::object average_down;
-  py::object operator_parameters;
-  py::object diagnostic_parameters;
-  py::object record_diagnostic;
-  py::object commands;
-  py::object apply_command;
-  py::object checkpoint;
-  py::object state_summary;
-  py::object runtime;
-  int ratio = 1;
-  double coarse_dx = 0.0;
-  pyquokka_advection_api_v1 const *operator_api = nullptr;
+} // namespace
 
-  bool has_fine_level() const {
-    return !flux_register.is_none();
+// The complete, typed protocol between the Python runtime and the native
+// executor. Python constructs the host once per run with named arguments;
+// the executor reads state slots and geometry directly as AMReX C++ types,
+// mutates the steering flags in place, and invokes the registered leaf
+// callbacks for diagnostics, steering, checkpoints, and summaries.
+class ExecutionHost {
+public:
+  ExecutionHost(pyquokka::compiler::ExecutionPlan const &plan,
+                py::dict state_old, py::dict state_new, py::dict face_flux,
+                py::object flux_register, py::list geometries,
+                py::list periodicities, double coarse_dx, int ratio,
+                std::uintptr_t operator_api,
+                py::dict operator_parameters, py::dict diagnostic_parameters,
+                py::list dt_history, py::object record_diagnostic,
+                py::object steering_commands, py::object apply_command,
+                py::object checkpoint, py::object state_summary)
+      : plan_(plan), state_old_(std::move(state_old)),
+        state_new_(std::move(state_new)), face_flux_(std::move(face_flux)),
+        flux_register_(std::move(flux_register)),
+        geometries_(std::move(geometries)),
+        periodicities_(std::move(periodicities)), coarse_dx_(coarse_dx),
+        ratio_(ratio), operator_api_(operator_api),
+        operator_parameters_(std::move(operator_parameters)),
+        diagnostic_parameters_(std::move(diagnostic_parameters)),
+        dt_history_(std::move(dt_history)),
+        record_diagnostic_(std::move(record_diagnostic)),
+        steering_commands_(std::move(steering_commands)),
+        apply_command_(std::move(apply_command)),
+        checkpoint_(std::move(checkpoint)),
+        state_summary_(std::move(state_summary)) {
+    if (plan.bound_nodes.empty()) {
+      throw py::value_error("execution plan carries no bound nodes");
+    }
+    if (!(coarse_dx > 0.0)) {
+      throw py::value_error("coarse cell width must be positive");
+    }
+    if (ratio < 1) {
+      throw py::value_error("refinement ratio must be positive");
+    }
+    if (operator_api == 0) {
+      throw py::value_error("operator registered a null component API");
+    }
+    int levels = 0;
+    for (auto const &node : plan.bound_nodes) {
+      levels = std::max(levels, node.level + 1);
+    }
+    if (geometries_.size() != levels || periodicities_.size() != levels) {
+      throw py::value_error("host must carry one geometry per plan level");
+    }
+    auto steering = py::module_::import("pyquokka.steering");
+    safe_point_ = steering.attr("SafePoint");
+    status_ = steering.attr("Status");
   }
 
-  py::object level_key(int level) const { return py::int_(level); }
+  bool checkpoint_requested = false;
+  bool stop_requested = false;
 
-  double level_dx(int level) const {
-    return level == 0 ? coarse_dx
-                      : coarse_dx / static_cast<double>(ratio);
-  }
+  // Executor state. Public to this translation unit's traversal helpers;
+  // pybind exposes only the steering flags above.
+  pyquokka::compiler::ExecutionPlan const &plan_;
+  py::dict state_old_;
+  py::dict state_new_;
+  py::dict face_flux_;
+  py::object flux_register_;
+  py::list geometries_;
+  py::list periodicities_;
+  double coarse_dx_;
+  int ratio_;
+  std::uintptr_t operator_api_;
+  py::dict operator_parameters_;
+  py::dict diagnostic_parameters_;
+  py::list dt_history_;
+  py::object record_diagnostic_;
+  py::object steering_commands_;
+  py::object apply_command_;
+  py::object checkpoint_;
+  py::object state_summary_;
+  py::object safe_point_;
+  py::object status_;
 };
 
-double bound_velocity(py::object const &parameters) {
-  return py::cast<double>(
-      py::cast<py::sequence>(parameters["velocity"])[0]);
+namespace {
+
+bool has_fine_level(ExecutionHost const &host) {
+  return !host.flux_register_.is_none();
 }
 
-PlanBinding bind_plan(py::object runtime) {
-  PlanBinding binding;
-  binding.runtime = runtime;
-  auto simulation = runtime.attr("simulation");
-  auto domain = simulation.attr("domain");
-  auto const cell_counts = py::cast<py::tuple>(domain.attr("cells_tuple")(1));
-  int const cells = py::cast<int>(cell_counts[0]);
-  double const length =
-      tuple_item(domain, "upper", 0) - tuple_item(domain, "lower", 0);
-  binding.coarse_dx = length / static_cast<double>(cells);
-  binding.ratio = py::cast<int>(simulation.attr("amr").attr("refinement_ratio"));
+amrex::MultiFab &level_state(py::dict const &states, py::object const &key) {
+  return py::cast<amrex::MultiFab &>(states[key]);
+}
 
-  auto core = runtime.attr("_amr_core");
-  binding.state_old = py::reinterpret_borrow<py::object>(
-      core.attr("state_old"));
-  binding.state_new =
-      py::reinterpret_borrow<py::object>(core.attr("state_new"));
-  binding.face_flux =
-      py::reinterpret_borrow<py::object>(runtime.attr("_face_flux"));
-  binding.flux_register =
-      py::reinterpret_borrow<py::object>(runtime.attr("_flux_register"));
-
-  binding.geometry[0] = core.attr("geom")(0);
-  binding.periodicity[0] = binding.geometry[0].attr("periodicity")();
-  if (binding.has_fine_level()) {
-    binding.geometry[1] = core.attr("geom")(1);
-    binding.periodicity[1] = binding.geometry[1].attr("periodicity")();
-  }
-
-  auto native = py::module_::import("pyquokka._native");
-  binding.advance =
-      runtime.attr("operator").attr("native").attr("advance_multifab");
-  binding.fill_patch = native.attr("fill_patch_two_levels_1d");
-  binding.average_down = native.attr("average_down_1d");
-
-  binding.operator_parameters = py::reinterpret_borrow<py::object>(
-      runtime.attr("operator").attr("parameters"));
-  binding.diagnostic_parameters = py::reinterpret_borrow<py::object>(
-      runtime.attr("diagnostic").attr("parameters"));
-
-  binding.record_diagnostic = runtime.attr("_record_diagnostic");
-  binding.commands = runtime.attr("_commands");
-  binding.apply_command = runtime.attr("_apply_command");
-  binding.checkpoint = runtime.attr("_checkpoint");
-  binding.state_summary = runtime.attr("_state_summary");
-
-  auto const &plan = py::cast<pyquokka::compiler::ExecutionPlan const &>(
-      runtime.attr("compiled").attr("execution_plan"));
-  binding.plan = &plan;
-  if (plan.bound_nodes.empty()) {
-    throw std::runtime_error("execution plan carries no bound nodes");
-  }
-
-  auto api_pointer = py::cast<std::uintptr_t>(
-      runtime.attr("operator").attr("native").attr("api_pointer"));
-  binding.operator_api =
-      reinterpret_cast<pyquokka_advection_api_v1 const *>(api_pointer);
-  if (binding.operator_api->api_version != 1 ||
-      binding.operator_api->dt_constraint == nullptr) {
-    throw std::runtime_error(
-        "operator registered an incompatible timestep API");
-  }
-  return binding;
+amrex::Geometry &level_geometry(ExecutionHost const &host, int level) {
+  return py::cast<amrex::Geometry &>(host.geometries_[level]);
 }
 
 // One full traversal of the bound plan: data motion and kernels for the coarse
-// step, then diagnostics, steering, checkpoint, and the state commit.
-void traverse_coarse_step(PlanBinding const &binding, double dt, int next_step,
+// step, then diagnostics, steering, checkpoint, and the state commit. All AMReX
+// operations run as direct C++ calls over host state.
+void traverse_coarse_step(ExecutionHost &host, double dt, int next_step,
                           double next_time, double initial_mass) {
   using pyquokka::compiler::NodeOp;
-  py::object const coarse_old = binding.state_old[binding.level_key(0)];
-  py::object coarse_new = binding.state_new[binding.level_key(0)];
-  double const velocity = bound_velocity(binding.operator_parameters);
+  auto const level_key = [](int level) { return py::int_(level); };
+  amrex::MultiFab &coarse_old =
+      level_state(host.state_old_, level_key(0));
+  amrex::MultiFab &coarse_new =
+      level_state(host.state_new_, level_key(0));
+  double const velocity = bound_velocity(host.operator_parameters_);
 
-  for (auto const &node : binding.plan->bound_nodes) {
+  for (auto const &node : host.plan_.bound_nodes) {
     switch (node.op) {
     case NodeOp::BeginCoarseStep:
       break;
     case NodeOp::ZeroFluxRegister:
-      if (!binding.flux_register.is_none()) {
-        binding.flux_register.attr("reset")();
+      if (has_fine_level(host)) {
+        py::cast<FluxRegister1D &>(host.flux_register_).reset();
       }
       break;
-    case NodeOp::FillGhosts:
-      binding.state_old[binding.level_key(node.level)].attr("fill_boundary")(
-          binding.periodicity[node.level]);
+    case NodeOp::FillGhosts: {
+      amrex::MultiFab &state =
+          level_state(host.state_old_, level_key(node.level));
+      state.FillBoundary(
+          level_geometry(host, node.level).periodicity());
       break;
+    }
     case NodeOp::Advance: {
       if (!node.dt_scale) {
         throw std::runtime_error("advance node has no bound timestep");
       }
-      py::object old_state =
-          binding.state_old[binding.level_key(node.level)];
-      py::object next_state =
-          binding.state_new[binding.level_key(node.level)];
-      py::object flux = binding.face_flux[binding.level_key(node.level)];
+      amrex::MultiFab &old_state =
+          level_state(host.state_old_, level_key(node.level));
+      amrex::MultiFab &next_state =
+          level_state(host.state_new_, level_key(node.level));
+      amrex::MultiFab &flux =
+          level_state(host.face_flux_, level_key(node.level));
       double const level_dt = dt * *node.dt_scale;
-      binding.advance(old_state, next_state, flux,
-                      binding.level_dx(node.level), level_dt, velocity);
+      advance_multifab_1d(host.operator_api_, old_state, next_state, flux,
+                          node.level == 0
+                              ? host.coarse_dx_
+                              : host.coarse_dx_ / host.ratio_,
+                          level_dt, velocity);
       if (node.level == 0) {
-        if (!binding.flux_register.is_none()) {
-          binding.flux_register.attr("add_coarse")(flux, dt);
+        if (has_fine_level(host)) {
+          py::cast<FluxRegister1D &>(host.flux_register_)
+              .add_coarse(flux, dt);
         }
       } else {
-        binding.flux_register.attr("add_fine")(flux, level_dt);
+        py::cast<FluxRegister1D &>(host.flux_register_).add_fine(flux,
+                                                                 level_dt);
       }
       break;
     }
     case NodeOp::FillPatch: {
-      if (node.level != 1 || !binding.has_fine_level()) {
+      if (node.level != 1 || !has_fine_level(host)) {
         throw std::runtime_error(
             "fill patch requires the fine level of a two-level plan");
       }
-      py::object fine_old = binding.state_old[binding.level_key(node.level)];
+      amrex::MultiFab &fine_old =
+          level_state(host.state_old_, level_key(node.level));
       double const fill_time =
           (node.time_offset ? *node.time_offset : 0.0) * dt;
-      binding.fill_patch(fine_old, fill_time, coarse_old, 0.0, coarse_new, dt,
-                         fill_time, binding.geometry[0],
-                         binding.geometry[node.level], binding.ratio);
+      fill_patch_two_levels_1d(fine_old, fill_time, coarse_old, 0.0,
+                               coarse_new, dt, fill_time,
+                               level_geometry(host, 0),
+                               level_geometry(host, node.level),
+                               host.ratio_);
       break;
     }
     case NodeOp::CommitFineSubstep: {
-      py::object previous_old =
-          binding.state_old[binding.level_key(node.level)];
-      binding.state_old[binding.level_key(node.level)] =
-          binding.state_new[binding.level_key(node.level)];
-      binding.state_new[binding.level_key(node.level)] = previous_old;
+      py::object const key = level_key(node.level);
+      py::object previous_old = host.state_old_[key];
+      host.state_old_[key] = host.state_new_[key];
+      host.state_new_[key] = previous_old;
       break;
     }
     case NodeOp::Reflux:
-      binding.flux_register.attr("reflux")(coarse_new, binding.geometry[0]);
+      py::cast<FluxRegister1D &>(host.flux_register_)
+          .reflux(coarse_new, level_geometry(host, 0));
       break;
     case NodeOp::AverageDown:
-      if (!binding.has_fine_level()) {
+      if (!has_fine_level(host)) {
         throw std::runtime_error("average down requires a fine level");
       }
-      binding.average_down(binding.state_old[binding.level_key(1)], coarse_new,
-                           binding.geometry[1], binding.geometry[0],
-                           binding.ratio);
+      average_down_1d(level_state(host.state_old_, level_key(1)), coarse_new,
+                      level_geometry(host, 1), level_geometry(host, 0),
+                      host.ratio_);
       break;
     case NodeOp::Diagnostics: {
       int const interval =
-          py::cast<int>(binding.diagnostic_parameters["every"]);
+          py::cast<int>(host.diagnostic_parameters_["every"]);
       if (next_step % interval == 0) {
-        binding.record_diagnostic(py::arg("step") = next_step,
-                                  py::arg("time") = next_time,
-                                  py::arg("initial_mass") = initial_mass,
-                                  py::arg("coarse_state") = coarse_new);
+        host.record_diagnostic_(py::arg("step") = next_step,
+                                py::arg("time") = next_time,
+                                py::arg("initial_mass") = initial_mass,
+                                py::arg("coarse_state") =
+                                    host.state_new_[level_key(0)]);
       }
       break;
     }
@@ -220,103 +230,60 @@ void traverse_coarse_step(PlanBinding const &binding, double dt, int next_step,
       if (!node.safe_point) {
         throw std::runtime_error("steering node has no safe point");
       }
-      auto steering = py::module_::import("pyquokka.steering");
-      py::object safe_point = steering.attr("SafePoint")(*node.safe_point);
+      py::object safe_point = host.safe_point_(*node.safe_point);
       py::object status =
-          steering.attr("Status")(next_step, next_time, safe_point);
-      for (py::handle command : binding.commands(status)) {
-        binding.apply_command(command, status);
+          host.status_(next_step, next_time, safe_point);
+      for (py::handle command : host.steering_commands_(status)) {
+        host.apply_command_(command, status);
       }
       break;
     }
     case NodeOp::OptionalCheckpoint:
-      if (py::cast<bool>(binding.runtime.attr("_checkpoint_requested"))) {
-        binding.checkpoint(next_step, next_time, initial_mass,
-                           py::arg("coarse_state") = coarse_new);
+      if (host.checkpoint_requested) {
+        host.checkpoint_(next_step, next_time, initial_mass,
+                         py::arg("coarse_state") =
+                             host.state_new_[level_key(0)]);
       }
       break;
     case NodeOp::CommitCoarseStep: {
-      py::object previous_old =
-          binding.state_old[binding.level_key(node.level)];
-      binding.state_old[binding.level_key(node.level)] =
-          binding.state_new[binding.level_key(node.level)];
-      binding.state_new[binding.level_key(node.level)] = previous_old;
+      py::object const key = level_key(node.level);
+      py::object previous_old = host.state_old_[key];
+      host.state_old_[key] = host.state_new_[key];
+      host.state_new_[key] = previous_old;
       break;
     }
     }
   }
 }
 
-py::dict run_execution(py::object runtime, double stop_time,
-                       py::object restart) {
+} // namespace
+
+py::dict run_execution(ExecutionHost &host, double stop_time, int start_step,
+                       double start_time, double initial_mass) {
   if (stop_time <= 0.0)
     throw py::value_error("stop_time must be positive");
 
-  auto checkpoint = py::module_::import("pyquokka.checkpoint");
-  auto pathlib = py::module_::import("pathlib");
-  py::object simulation = runtime.attr("simulation");
-  py::object compiled = runtime.attr("compiled");
-
-  int step = 0;
-  double time = 0.0;
-  double initial_mass = 0.0;
-  if (restart.is_none()) {
-    runtime.attr("_initialize_state")();
-    initial_mass = py::cast<double>(runtime.attr("_mass")());
-    runtime.attr("_record_diagnostic")(py::arg("step") = step,
-                                       py::arg("time") = time,
-                                       py::arg("initial_mass") =
-                                           initial_mass);
-  } else {
-    py::dict restored = py::cast<py::dict>(checkpoint.attr("load_checkpoint")(
-        restart, py::arg("simulation") = simulation,
-        py::arg("compiled") = compiled));
-    py::dict header = py::cast<py::dict>(restored["header"]);
-    step = py::cast<int>(header["coarse_step"]);
-    time = py::cast<double>(header["time"]);
-    initial_mass = py::cast<double>(header["initial_mass"]);
-    runtime.attr("steering_log") = py::list(restored["steering_log"]);
-    runtime.attr("diagnostics") = py::list(restored["diagnostics"]);
-    runtime.attr("_replay_steering")();
-    runtime.attr("_create_amrex_hierarchy")();
-    py::object restored_bounds =
-        py::reinterpret_borrow<py::object>(restored["fine_bounds"]);
-    py::object current_bounds = runtime.attr("_fine_coarse_bounds");
-    if (!restored_bounds.equal(current_bounds)) {
-      throw std::runtime_error(
-          "checkpoint fine hierarchy does not match the compiled hierarchy");
-    }
-    py::dict states =
-        py::cast<py::dict>(runtime.attr("_amr_core").attr("state_old"));
-    for (auto item : states) {
-      py::object level = py::reinterpret_borrow<py::object>(item.first);
-      py::object path = pathlib.attr("Path")(restart).attr("__truediv__")(
-          "Level_" + std::to_string(py::cast<int>(level)));
-      path = path.attr("__truediv__")("CellState_old");
-      runtime.attr("_amr_module")
-          .attr("VisMF")
-          .attr("Read")(py::str(path), item.second);
-      runtime.attr("_amr_core").attr("state_new")[level] =
-          py::reinterpret_borrow<py::object>(item.second).attr("copy")();
-    }
+  auto const &api = *reinterpret_cast<pyquokka_advection_api_v1 const *>(
+      host.operator_api_);
+  if (api.api_version != 1 || api.dt_constraint == nullptr) {
+    throw py::value_error("operator registered an incompatible component API");
   }
 
-  PlanBinding const binding = bind_plan(runtime);
+  int step = start_step;
+  double time = start_time;
   double const epsilon =
       16.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, stop_time);
 
-  while (time < stop_time - epsilon &&
-         !py::cast<bool>(runtime.attr("_stop_requested"))) {
-    double const velocity = bound_velocity(binding.operator_parameters);
-    double const cfl = py::cast<double>(binding.operator_parameters["cfl"]);
-    double dt = binding.operator_api->dt_constraint(binding.coarse_dx,
-                                                    velocity, cfl);
+  while (time < stop_time - epsilon && !host.stop_requested) {
+    double const velocity = bound_velocity(host.operator_parameters_);
+    double const cfl = py::cast<double>(host.operator_parameters_["cfl"]);
+    double dt = api.dt_constraint(host.coarse_dx_, velocity, cfl);
     if (!std::isfinite(dt) || dt <= 0.0) {
       throw py::value_error("operator produced an invalid timestep");
     }
     dt = std::min(dt, stop_time - time);
-    runtime.attr("dt_history").attr("append")(dt);
-    traverse_coarse_step(binding, dt, step + 1, time + dt, initial_mass);
+    host.dt_history_.append(dt);
+    traverse_coarse_step(host, dt, step + 1, time + dt, initial_mass);
     time += dt;
     ++step;
   }
@@ -324,17 +291,36 @@ py::dict run_execution(py::object runtime, double stop_time,
   py::dict outcome;
   outcome["final_time"] = time;
   outcome["coarse_steps"] = step;
-  outcome["state"] = binding.state_summary();
-  outcome["diagnostics"] = runtime.attr("diagnostics");
-  outcome["dt_history"] = runtime.attr("dt_history");
-  outcome["steering_log"] = runtime.attr("steering_log");
-  outcome["checkpoints"] = runtime.attr("checkpoints");
+  outcome["state"] = host.state_summary_();
   return outcome;
 }
 
-} // namespace
-
 void bind_native_execution(py::module_ &module) {
-  module.def("run_execution", &run_execution, py::arg("runtime"),
-             py::arg("stop_time"), py::arg("restart") = py::none());
+  py::class_<ExecutionHost>(module, "ExecutionHost")
+      .def(py::init<pyquokka::compiler::ExecutionPlan const &, py::dict,
+                    py::dict, py::dict, py::object, py::list, py::list, double,
+                    int, std::uintptr_t, py::dict, py::dict, py::list,
+                    py::object, py::object, py::object, py::object,
+                    py::object>(),
+           py::arg("plan"), py::arg("state_old"), py::arg("state_new"),
+           py::arg("face_flux"), py::arg("flux_register"),
+           py::arg("geometries"), py::arg("periodicities"),
+           py::arg("coarse_dx"), py::arg("ratio"), py::arg("operator_api"),
+           py::arg("operator_parameters"), py::arg("diagnostic_parameters"),
+           py::arg("dt_history"), py::arg("record_diagnostic"),
+           py::arg("steering_commands"), py::arg("apply_command"),
+           py::arg("checkpoint"), py::arg("state_summary"))
+      .def_readwrite("checkpoint_requested",
+                     &ExecutionHost::checkpoint_requested)
+      .def_readwrite("stop_requested", &ExecutionHost::stop_requested);
+  module.def("run_execution",
+             [](ExecutionHost &host, double stop_time, int start_step,
+                double start_time, double initial_mass) {
+               return run_execution(host, stop_time, start_step, start_time,
+                                    initial_mass);
+             },
+             py::arg("host"), py::arg("stop_time"), py::arg("start_step"),
+             py::arg("start_time"), py::arg("initial_mass"));
 }
+
+} // namespace pyquokka::native

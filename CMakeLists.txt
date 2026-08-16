@@ -1,3 +1,5 @@
+# ABOUTME: Builds the PyQuokka SDK: runtime library, plugin SDK target, and _native module.
+# ABOUTME: Generates the canonical SDK build identity from the public header tree hash.
 cmake_minimum_required(VERSION 3.25)
 project(PyQuokkaSDK VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -67,6 +69,7 @@ target_link_libraries(pyquokka_plugin_sdk INTERFACE pyquokka_runtime AMReX::amre
 pybind11_add_module(_native MODULE
   src/python/amr_driver_bindings.cpp
   src/python/execution_bindings.cpp
+  src/python/native_kernels.cpp
   src/python/pyquokka_module.cpp)
 target_compile_features(_native PRIVATE cxx_std_20)
 target_link_libraries(_native PRIVATE pyquokka_runtime AMReX::amrex_1d)

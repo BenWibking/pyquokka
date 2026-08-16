@@ -61,8 +61,7 @@ class ExecutionRuntime:
         self.diagnostics: list[dict[str, Any]] = []
         self.dt_history: list[float] = []
         self.checkpoints: list[Path] = []
-        self._checkpoint_requested = False
-        self._stop_requested = False
+        self._host: Any = None
         self._comm = self._communicator()
         self._amr_module = None
         self._amr_core = None
@@ -304,10 +303,10 @@ class ExecutionRuntime:
                 }
             )
         elif isinstance(command, RequestCheckpoint):
-            self._checkpoint_requested = True
+            self._host.checkpoint_requested = True
             event.update({"command": "RequestCheckpoint"})
         elif isinstance(command, RequestStop):
-            self._stop_requested = True
+            self._host.stop_requested = True
             event.update({"command": "RequestStop"})
         else:
             raise ContractError(f"unsupported steering command {command!r}")
@@ -359,12 +358,82 @@ class ExecutionRuntime:
         if self._comm is not None:
             self._comm.barrier()
         self.checkpoints.append(path)
-        self._checkpoint_requested = False
+        self._host.checkpoint_requested = False
+
+    def _restore_restart(self, restart: str | Path) -> tuple[int, float, float]:
+        from .checkpoint import load_checkpoint
+
+        restored = load_checkpoint(
+            restart, simulation=self.simulation, compiled=self.compiled
+        )
+        header = restored["header"]
+        self.steering_log = list(restored["steering_log"])
+        self.diagnostics = list(restored["diagnostics"])
+        self._replay_steering()
+        self._create_amrex_hierarchy()
+        if restored["fine_bounds"] != self._fine_coarse_bounds:
+            raise RuntimeError(
+                "checkpoint fine hierarchy does not match the compiled hierarchy"
+            )
+        for level, multifab in sorted(self._amr_core.state_old.items()):
+            path = Path(restart) / f"Level_{level}" / "CellState_old"
+            self._amr_module.VisMF.Read(str(path), multifab)
+            self._amr_core.state_new[level] = multifab.copy()
+        return (
+            int(header["coarse_step"]),
+            float(header["time"]),
+            float(header["initial_mass"]),
+        )
+
+    def _make_host(self) -> Any:
+        from . import _native
+
+        core = self._amr_core
+        levels = self.simulation.amr.max_level + 1
+        domain = self.simulation.domain
+        length = domain.upper[0] - domain.lower[0]
+        return _native.ExecutionHost(
+            plan=self.compiled.execution_plan,
+            state_old=core.state_old,
+            state_new=core.state_new,
+            face_flux=self._face_flux,
+            flux_register=self._flux_register,
+            geometries=[core.geom(level) for level in range(levels)],
+            periodicities=[
+                core.geom(level).periodicity() for level in range(levels)
+            ],
+            coarse_dx=length / domain.cells_tuple(1)[0],
+            ratio=self.simulation.amr.refinement_ratio,
+            operator_api=self.operator.native.api_pointer,
+            operator_parameters=self.operator.parameters,
+            diagnostic_parameters=self.diagnostic.parameters,
+            dt_history=self.dt_history,
+            record_diagnostic=self._record_diagnostic,
+            steering_commands=self._commands,
+            apply_command=self._apply_command,
+            checkpoint=self._checkpoint,
+            state_summary=self._state_summary,
+        )
 
     def _run_impl(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
         from . import _native
 
-        outcome = _native.run_execution(self, stop_time, restart)
+        if restart is None:
+            self._initialize_state()
+            initial_mass = self._mass()
+            self._record_diagnostic(step=0, time=0.0, initial_mass=initial_mass)
+            start_step, start_time = 0, 0.0
+        else:
+            start_step, start_time, initial_mass = self._restore_restart(restart)
+
+        self._host = self._make_host()
+        try:
+            outcome = _native.run_execution(
+                self._host, stop_time, start_step, start_time, initial_mass
+            )
+        finally:
+            self._host = None
+
         domain = self.simulation.domain
         lower = domain.lower[0]
         dx = (domain.upper[0] - lower) / domain.cells_tuple(1)[0]
@@ -376,10 +445,10 @@ class ExecutionRuntime:
             final_time=outcome["final_time"],
             coarse_steps=outcome["coarse_steps"],
             state=outcome["state"],
-            diagnostics=outcome["diagnostics"],
-            dt_history=outcome["dt_history"],
-            steering_log=outcome["steering_log"],
-            checkpoints=outcome["checkpoints"],
+            diagnostics=self.diagnostics,
+            dt_history=self.dt_history,
+            steering_log=self.steering_log,
+            checkpoints=self.checkpoints,
             reference_l1_error=reference_l1_error,
         )
 

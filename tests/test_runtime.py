@@ -1,3 +1,5 @@
+# ABOUTME: End-to-end tests for runs, steering, checkpoints, and convergence.
+# ABOUTME: Also validates the typed native execution host protocol contract.
 from __future__ import annotations
 
 import json
@@ -47,6 +49,49 @@ def test_checkpoint_plugin_hash_mismatch_is_rejected_before_state_read(
         verify_checkpoint(
             checkpoint, simulation=simulation, compiled=simulation.compile()
         )
+
+
+def test_native_execution_host_validates_protocol_arguments(tmp_path: Path) -> None:
+    from pyquokka import _native
+
+    compiled = make_simulation(tmp_path, max_level=0).compile()
+
+    def make_host(**overrides):
+        arguments = {
+            "plan": compiled.execution_plan,
+            "state_old": {},
+            "state_new": {},
+            "face_flux": {},
+            "flux_register": None,
+            "geometries": [object()],
+            "periodicities": [object()],
+            "coarse_dx": 1.0 / 64,
+            "ratio": 2,
+            "operator_api": 1,
+            "operator_parameters": {"velocity": (1.0,), "cfl": 0.8},
+            "diagnostic_parameters": {"every": 1},
+            "dt_history": [],
+            "record_diagnostic": lambda **kwargs: None,
+            "steering_commands": lambda status: [],
+            "apply_command": lambda command, status: None,
+            "checkpoint": lambda *args, **kwargs: None,
+            "state_summary": lambda: None,
+        }
+        arguments.update(overrides)
+        return _native.ExecutionHost(**arguments)
+
+    host = make_host()
+    assert host.checkpoint_requested is False
+    assert host.stop_requested is False
+    host.checkpoint_requested = True
+    assert host.checkpoint_requested is True
+
+    with pytest.raises(ValueError, match="component API"):
+        make_host(operator_api=0)
+    with pytest.raises(ValueError, match="coarse"):
+        make_host(coarse_dx=0.0)
+    with pytest.raises(ValueError, match="refinement ratio"):
+        make_host(ratio=0)
 
 
 def test_single_level_one_period_is_first_order(tmp_path: Path) -> None:
