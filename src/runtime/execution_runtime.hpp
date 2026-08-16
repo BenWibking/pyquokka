@@ -55,8 +55,8 @@ struct ParameterBinding {
 struct DiagnosticRecord {
   int coarse_step = 0;
   double time = 0.0;
-  double mass = 0.0;
-  double relative_mass_error = 0.0;
+  std::string instance_id;
+  std::map<std::string, double> values;
 };
 
 struct LevelStateSummary {
@@ -84,27 +84,22 @@ struct RunOutcome {
   std::vector<double> dt_history;
   std::vector<SteeringEvent> steering_log;
   std::vector<std::filesystem::path> checkpoints;
-  double reference_l1_error = 0.0;
 };
 
 class RunSession {
 public:
   RunSession(compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
-             std::uintptr_t operator_api, std::uintptr_t diagnostic_api,
-             std::string operator_instance_id,
-             std::string diagnostic_instance_id,
              std::vector<ParameterBinding> parameters,
              std::filesystem::path output_directory,
              std::string software_manifest_json,
              std::string simulation_plan_json, std::string plan_hash,
              RunCallbacks callbacks);
 
-  double initialize();
+  void initialize();
   RestartRecord restore_fields(std::filesystem::path const &checkpoint);
   void load_restart_history(std::vector<DiagnosticRecord> diagnostics,
                             std::vector<SteeringEvent> steering_log);
-  RunOutcome run(double stop_time, int start_step, double start_time,
-                 double initial_mass);
+  RunOutcome run(double stop_time, int start_step, double start_time);
 
   [[nodiscard]] bool checkpoint_requested() const noexcept;
   [[nodiscard]] bool stop_requested() const noexcept;
@@ -118,32 +113,24 @@ private:
 
   void validate() const;
   void verify_plan_consensus() const;
-  void refresh_runtime_parameters();
-  void traverse_coarse_step(double dt, int next_step, double next_time,
-                            double initial_mass);
+  void traverse_coarse_step(double dt, int next_step, double next_time);
   void handle_safe_point(int step, double time, std::string const &safe_point);
   void apply_command(SteeringCommand const &command, int step, double time,
                      std::string const &safe_point, bool record);
-  double mass(amrex::MultiFab const *coarse_override = nullptr) const;
-  void record_diagnostic(int step, double time, double initial_mass,
-                         amrex::MultiFab const *coarse_override = nullptr);
+  void record_diagnostics(
+      std::vector<compiler::InvocationBinding> const &invocations, int step,
+      double time, amrex::MultiFab const *coarse_override = nullptr);
+  [[nodiscard]] int diagnostic_interval(std::string const &instance_id) const;
   CheckpointPayload checkpoint_payload() const;
   HierarchyStateSummary state_summary() const;
 
   compiler::ExecutionPlan const &plan_;
   AmrHierarchy &hierarchy_;
-  std::uintptr_t operator_api_ = 0;
-  std::uintptr_t diagnostic_api_ = 0;
-  std::string operator_instance_id_;
-  std::string diagnostic_instance_id_;
   std::map<ParameterKey, ParameterBinding> parameters_;
   std::filesystem::path output_directory_;
   CheckpointManager checkpoint_manager_;
   std::string plan_hash_;
   RunCallbacks callbacks_;
-  amrex::Real velocity_ = 0.0;
-  amrex::Real cfl_ = 0.0;
-  int diagnostic_interval_ = 1;
   std::vector<DiagnosticRecord> diagnostics_;
   std::vector<double> dt_history_;
   std::vector<SteeringEvent> steering_log_;

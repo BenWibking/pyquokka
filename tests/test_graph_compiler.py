@@ -90,6 +90,18 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
         (1, 0.5),
         (1, 0.5),
     ]
+    invocation = advances[0].invocations[0]
+    assert invocation.instance_id.endswith("advection:upwind#0")
+    assert invocation.reads[0].semantic_id.endswith("cell_average@1")
+    assert invocation.reads[0].bundle == "cell_state"
+    assert invocation.reads[0].component_offset == 0
+    assert invocation.creates[0].bundle == "cell_state"
+    assert invocation.contributes[0].bundle == "face_flux"
+    diagnostics = [node for node in bound if node.op == "Diagnostics"]
+    assert diagnostics[0].invocations[0].instance_id.endswith(
+        "diagnostic:conserved_mass#0"
+    )
+    assert diagnostics[0].invocations[0].reads[0].bundle == "cell_state"
     steering = [node for node in bound if node.op == "SteeringSafePoint"]
     assert steering[0].safe_point == "AFTER_COARSE_STEP"
     ghosts = [node for node in bound if node.op == "FillGhosts"]
@@ -134,6 +146,23 @@ def test_missing_capability_provider_is_rejected(tmp_path) -> None:
     )
     simulation = make_simulation(tmp_path)
     with pytest.raises(ContractError, match="requires dt_constraint"):
+        GraphCompiler(_PluginFixture(components, manager.software_records())).compile(
+            simulation
+        )
+
+
+def test_unsupported_runtime_field_storage_is_rejected(tmp_path) -> None:
+    manager = PluginManager()
+    components = manager.components()
+    operator = components["org.pyquokka.advection:upwind"]
+    field = dataclasses.replace(operator.contract.fields[0], scalar_type="float32")
+    contract = dataclasses.replace(operator.contract, fields=(field,))
+    components = dict(components)
+    components[operator.contract.component_id] = dataclasses.replace(
+        operator, contract=contract
+    )
+    simulation = make_simulation(tmp_path)
+    with pytest.raises(ContractError, match="checkpointed float64 cell fields only"):
         GraphCompiler(_PluginFixture(components, manager.software_records())).compile(
             simulation
         )

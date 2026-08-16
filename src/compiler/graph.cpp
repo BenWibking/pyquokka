@@ -1,5 +1,6 @@
 // ABOUTME: Implements the deterministic native graph compiler passes.
-// ABOUTME: Binds integrator nodes to typed opcodes with numeric time and timestep scales.
+// ABOUTME: Binds integrator nodes to typed opcodes with numeric time and
+// timestep scales.
 #include "graph.hpp"
 
 #include <openssl/evp.h>
@@ -242,7 +243,62 @@ const char *node_op_name(NodeOp op) {
   return "unknown";
 }
 
-std::vector<BoundNode> bind_nodes(std::vector<Node> const &nodes) {
+ResourceBinding bind_resource(std::string const &name,
+                              std::vector<StorageBinding> const &storage,
+                              bool face_flux) {
+  std::string semantic_id = name;
+  for (std::string_view const prefix :
+       {std::string_view("next:"), std::string_view("flux:")}) {
+    if (semantic_id.starts_with(prefix)) {
+      semantic_id.erase(0, prefix.size());
+      break;
+    }
+  }
+  auto const found = std::find_if(storage.begin(), storage.end(),
+                                  [&](StorageBinding const &candidate) {
+                                    return candidate.semantic_id == semantic_id;
+                                  });
+  if (found == storage.end()) {
+    throw GraphFailure("cannot bind runtime resource " + name);
+  }
+  return ResourceBinding{semantic_id, face_flux ? "face_flux" : found->bundle,
+                         found->component_offset, found->components,
+                         found->ghost_cells};
+}
+
+std::vector<InvocationBinding>
+bind_invocations(std::string_view kind,
+                 std::vector<ComponentInstance> const &instances,
+                 std::vector<StorageBinding> const &storage) {
+  std::vector<InvocationBinding> result;
+  for (auto const &instance : instances) {
+    if (instance.role != kind) {
+      continue;
+    }
+    for (auto const &task : instance.contract.tasks) {
+      InvocationBinding invocation;
+      invocation.instance_id = instance.instance_id;
+      invocation.api_address = instance.api_address;
+      for (auto const &resource : task.reads) {
+        invocation.reads.push_back(bind_resource(resource, storage, false));
+      }
+      for (auto const &resource : task.creates) {
+        invocation.creates.push_back(bind_resource(resource, storage, false));
+      }
+      for (auto const &resource : task.contributes) {
+        invocation.contributes.push_back(
+            bind_resource(resource, storage, true));
+      }
+      result.push_back(std::move(invocation));
+    }
+  }
+  return result;
+}
+
+std::vector<BoundNode>
+bind_nodes(std::vector<Node> const &nodes,
+           std::vector<ComponentInstance> const &instances,
+           std::vector<StorageBinding> const &storage) {
   std::vector<BoundNode> result;
   result.reserve(nodes.size());
   for (auto const &node : nodes) {
@@ -255,6 +311,7 @@ std::vector<BoundNode> bind_nodes(std::vector<Node> const &nodes) {
       bound.op = NodeOp::FillGhosts;
     } else if (node.kind == "Advance") {
       bound.op = NodeOp::Advance;
+      bound.invocations = bind_invocations("operator", instances, storage);
     } else if (node.kind == "FillPatch") {
       bound.op = NodeOp::FillPatch;
     } else if (node.kind == "CommitFineSubstep") {
@@ -265,6 +322,7 @@ std::vector<BoundNode> bind_nodes(std::vector<Node> const &nodes) {
       bound.op = NodeOp::AverageDown;
     } else if (node.kind == "Diagnostics") {
       bound.op = NodeOp::Diagnostics;
+      bound.invocations = bind_invocations("diagnostic", instances, storage);
     } else if (node.kind == "SteeringSafePoint") {
       bound.op = NodeOp::SteeringSafePoint;
     } else if (node.kind == "OptionalCheckpoint") {
@@ -292,8 +350,8 @@ std::vector<BoundNode> bind_nodes(std::vector<Node> const &nodes) {
         bound.dt_scale = 1.0;
       } else if (node.dt->starts_with("dt/")) {
         int divisor = 0;
-        auto const [end, error] =
-            std::from_chars(node.dt->data() + 3, node.dt->data() + node.dt->size(), divisor);
+        auto const [end, error] = std::from_chars(
+            node.dt->data() + 3, node.dt->data() + node.dt->size(), divisor);
         if (error != std::errc{} || end != node.dt->data() + node.dt->size() ||
             divisor <= 0) {
           throw GraphFailure("execution plan cannot bind timestep " + *node.dt);
@@ -412,6 +470,51 @@ Value StorageBinding::canonical() const {
                        {"time_slots", strings(time_slots)}};
 }
 
+Value ResourceBinding::canonical() const {
+  return Value::Object{{"bundle", bundle},
+                       {"component_offset", component_offset},
+                       {"components", components},
+                       {"ghost_cells", ghost_cells},
+                       {"semantic_id", semantic_id}};
+}
+
+Value InvocationBinding::canonical() const {
+  auto resources = [](std::vector<ResourceBinding> const &bindings) {
+    Value::Array result;
+    for (auto const &binding : bindings) {
+      result.push_back(binding.canonical());
+    }
+    return result;
+  };
+  return Value::Object{{"contributes", resources(contributes)},
+                       {"creates", resources(creates)},
+                       {"instance_id", instance_id},
+                       {"reads", resources(reads)}};
+}
+
+Value BoundNode::canonical() const {
+  Value::Array invocation_values;
+  for (auto const &invocation : invocations) {
+    invocation_values.push_back(invocation.canonical());
+  }
+  Value::Object result{{"invocations", std::move(invocation_values)},
+                       {"level", level},
+                       {"op", std::string(node_op_name(op))}};
+  if (time_offset) {
+    result["time_offset"] = *time_offset;
+  }
+  if (dt_scale) {
+    result["dt_scale"] = *dt_scale;
+  }
+  if (coarse_temporal_interpolation) {
+    result["coarse_temporal_interpolation"] = true;
+  }
+  if (safe_point) {
+    result["safe_point"] = *safe_point;
+  }
+  return result;
+}
+
 Value ResolvedPlan::canonical() const {
   Value::Array component_values;
   for (auto const &component : components)
@@ -449,7 +552,11 @@ Value ExecutionPlan::canonical() const {
   Value::Array node_values;
   for (auto const &node : nodes)
     node_values.push_back(node.canonical());
+  Value::Array bound_node_values;
+  for (auto const &node : bound_nodes)
+    bound_node_values.push_back(node.canonical());
   return Value::Object{{"mesh_epoch", mesh_epoch},
+                       {"bound_nodes", std::move(bound_node_values)},
                        {"nodes", std::move(node_values)},
                        {"resolved_plan_sha256", resolved.sha256()},
                        {"scratch", std::move(scratch_values)},
@@ -487,6 +594,13 @@ CompiledPlan compile(CompileInput const &input) {
       semantics[descriptor.id] = descriptor;
     }
     for (auto const &field : instance.contract.fields) {
+      if (field.scalar_type != "float64" || field.centering != "cell" ||
+          field.persistence != "checkpointed") {
+        throw ContractFailure(
+            "the native runtime currently supports checkpointed float64 "
+            "cell fields only: " +
+            field.semantic_id);
+      }
       auto const found = fields.find(field.semantic_id);
       if (found != fields.end() && found->second != field) {
         throw ContractFailure("incompatible field schemas registered for " +
@@ -657,14 +771,22 @@ CompiledPlan compile(CompileInput const &input) {
                         input.integrator_nodes,
                         std::move(safe_points),
                         input.plugin_artifacts};
+  int face_flux_components = 0;
+  for (auto const &binding : storage) {
+    if (binding.bundle == "cell_state") {
+      face_flux_components = std::max(
+          face_flux_components, binding.component_offset + binding.components);
+    }
+  }
   std::vector<Value::Object> scratch{{{"centering", "face"},
-                                      {"components", 1},
-                                      {"id", "AdvectionFaceFlux"},
+                                      {"components", face_flux_components},
+                                      {"id", "face_flux"},
                                       {"lifetime", "operator_launch"},
                                       {"pool_slots", 1}}};
   ExecutionPlan execution{0, resolved, std::move(storage), std::move(scratch),
                           input.integrator_nodes};
-  execution.bound_nodes = bind_nodes(input.integrator_nodes);
+  execution.bound_nodes =
+      bind_nodes(input.integrator_nodes, input.components, execution.storage);
   return CompiledPlan{SemanticGraph{std::move(semantic)}, std::move(resolved),
                       std::move(execution)};
 }

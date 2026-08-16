@@ -23,6 +23,7 @@ struct AmrHierarchyConfig {
   int base_cells = 0;
   int max_level = 0;
   int refinement_ratio = 1;
+  int state_components = 0;
   int ghost_cells = 0;
   bool periodic = false;
 };

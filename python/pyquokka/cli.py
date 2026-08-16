@@ -118,7 +118,6 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "coarse_steps": result.coarse_steps,
                         "final_time": result.final_time,
-                        "final_mass": result.diagnostics[-1]["mass"],
                         "plan_sha256": simulation.compile().plan_hash,
                     },
                     sort_keys=True,
@@ -176,4 +175,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

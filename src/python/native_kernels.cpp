@@ -9,7 +9,6 @@ namespace pyquokka::native {
 
 void bind_native_kernels(py::module_ &module) {
   using namespace pybind11::literals;
-  using pyquokka::runtime::advance_multifab_1d;
   using pyquokka::runtime::average_down_1d;
   using pyquokka::runtime::fill_patch_two_levels_1d;
 
@@ -23,10 +22,6 @@ void bind_native_kernels(py::module_ &module) {
            py::arg("dt"))
       .def("reflux", &FluxRegister1D::reflux, py::arg("coarse_state"),
            py::arg("coarse_geometry"));
-  module.def("advance_multifab_1d", &advance_multifab_1d,
-             py::arg("api_address"), py::arg("old_state"),
-             py::arg("next_state"), py::arg("face_flux"), py::arg("dx"),
-             py::arg("dt"), py::arg("velocity"));
   module.def("fill_patch_two_levels_1d", &fill_patch_two_levels_1d,
              py::arg("fine_state"), py::arg("time"), py::arg("coarse_old"),
              py::arg("coarse_old_time"), py::arg("coarse_new"),

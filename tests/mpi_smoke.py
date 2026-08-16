@@ -30,7 +30,7 @@ def main() -> None:
             simulation.compile().plan_hash,
             result.state.coarse.fingerprint,
             result.state.fine.fingerprint,
-            result.diagnostics[-1]["mass"],
+            result.diagnostics[-1]["values"]["mass"],
         )
     )
     if len(set(records)) != 1:

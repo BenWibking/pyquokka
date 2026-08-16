@@ -119,8 +119,12 @@ py::dict diagnostic_to_python(runtime::DiagnosticRecord const &record) {
   py::dict result;
   result["coarse_step"] = record.coarse_step;
   result["time"] = record.time;
-  result["mass"] = record.mass;
-  result["relative_mass_error"] = record.relative_mass_error;
+  result["instance_id"] = record.instance_id;
+  py::dict values;
+  for (auto const &[name, value] : record.values) {
+    values[py::str(name)] = value;
+  }
+  result["values"] = std::move(values);
   return result;
 }
 
@@ -158,8 +162,8 @@ runtime::DiagnosticRecord diagnostic_from_python(py::handle value) {
   return {
       py::cast<int>(record["coarse_step"]),
       py::cast<double>(record["time"]),
-      py::cast<double>(record["mass"]),
-      py::cast<double>(record["relative_mass_error"]),
+      py::cast<std::string>(record["instance_id"]),
+      py::cast<std::map<std::string, double>>(record["values"]),
   };
 }
 
@@ -205,18 +209,12 @@ py::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
 class PythonRunSession {
 public:
   PythonRunSession(compiler::ExecutionPlan const &plan, py::object amr_core,
-                   std::uintptr_t operator_api, std::uintptr_t diagnostic_api,
-                   py::object operator_instance, py::object diagnostic_instance,
                    py::dict components, py::tuple steering_handlers,
                    std::string output_directory,
                    std::string software_manifest_json,
                    std::string simulation_plan_json, std::string plan_hash)
       : amr_core_(std::move(amr_core)), components_(std::move(components)),
-        steering_handlers_(std::move(steering_handlers)),
-        operator_instance_id_(
-            py::cast<std::string>(operator_instance.attr("instance_id"))),
-        diagnostic_instance_id_(
-            py::cast<std::string>(diagnostic_instance.attr("instance_id"))) {
+        steering_handlers_(std::move(steering_handlers)) {
     auto steering = py::module_::import("pyquokka.steering");
     safe_point_type_ = steering.attr("SafePoint");
     status_type_ = steering.attr("Status");
@@ -233,14 +231,12 @@ public:
     session_ = std::make_unique<runtime::RunSession>(
         plan,
         py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
-        operator_api, diagnostic_api, operator_instance_id_,
-        diagnostic_instance_id_, parameter_bindings(components_),
-        std::move(output_directory), std::move(software_manifest_json),
-        std::move(simulation_plan_json), std::move(plan_hash),
-        std::move(callbacks));
+        parameter_bindings(components_), std::move(output_directory),
+        std::move(software_manifest_json), std::move(simulation_plan_json),
+        std::move(plan_hash), std::move(callbacks));
   }
 
-  double initialize() { return session_->initialize(); }
+  void initialize() { session_->initialize(); }
 
   py::tuple restore(std::string const &path) {
     runtime::RestartRecord const record = session_->restore_fields(path);
@@ -265,14 +261,11 @@ public:
                                    std::move(native_steering));
     sync_parameters();
     return py::make_tuple(py::cast<int>(header["coarse_step"]),
-                          py::cast<double>(header["time"]),
-                          py::cast<double>(header["initial_mass"]));
+                          py::cast<double>(header["time"]));
   }
 
-  py::dict run(double stop_time, int start_step, double start_time,
-               double initial_mass) {
-    auto const outcome =
-        session_->run(stop_time, start_step, start_time, initial_mass);
+  py::dict run(double stop_time, int start_step, double start_time) {
+    auto const outcome = session_->run(stop_time, start_step, start_time);
     sync_parameters();
     return outcome_to_python(outcome);
   }
@@ -397,15 +390,12 @@ private:
       checkpoints.append(path.string());
     }
     result["checkpoints"] = std::move(checkpoints);
-    result["reference_l1_error"] = outcome.reference_l1_error;
     return result;
   }
 
   py::object amr_core_;
   py::dict components_;
   py::tuple steering_handlers_;
-  std::string operator_instance_id_;
-  std::string diagnostic_instance_id_;
   py::object safe_point_type_;
   py::object status_type_;
   py::object set_parameter_type_;
@@ -417,20 +407,17 @@ private:
 
 void bind_native_execution(py::module_ &module) {
   py::class_<PythonRunSession>(module, "RunSession")
-      .def(py::init<compiler::ExecutionPlan const &, py::object, std::uintptr_t,
-                    std::uintptr_t, py::object, py::object, py::dict, py::tuple,
-                    std::string, std::string, std::string, std::string>(),
-           py::arg("plan"), py::arg("amr_core"), py::arg("operator_api"),
-           py::arg("diagnostic_api"), py::arg("operator_instance"),
-           py::arg("diagnostic_instance"), py::arg("components"),
+      .def(py::init<compiler::ExecutionPlan const &, py::object, py::dict,
+                    py::tuple, std::string, std::string, std::string,
+                    std::string>(),
+           py::arg("plan"), py::arg("amr_core"), py::arg("components"),
            py::arg("steering_handlers"), py::arg("output_directory"),
            py::arg("software_manifest_json"), py::arg("simulation_plan_json"),
            py::arg("plan_hash"))
       .def("initialize", &PythonRunSession::initialize)
       .def("restore", &PythonRunSession::restore, py::arg("path"))
       .def("run", &PythonRunSession::run, py::arg("stop_time"),
-           py::arg("start_step"), py::arg("start_time"),
-           py::arg("initial_mass"))
+           py::arg("start_step"), py::arg("start_time"))
       .def_property("checkpoint_requested",
                     &PythonRunSession::checkpoint_requested,
                     &PythonRunSession::set_checkpoint_requested)

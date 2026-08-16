@@ -86,13 +86,3 @@ class FieldSchema:
             transfer_policy=str(raw["transfer_policy"]),
         )
 
-
-ADVECTED_SCALAR = SemanticId("org.pyquokka.test.advected_scalar.cell_average@1")
-CONSTANT_VELOCITY = SemanticId(
-    "org.pyquokka.test.constant_advection_velocity@1"
-)
-ADVECTED_SCALAR_FLUX = SemanticId(
-    "org.pyquokka.test.advected_scalar.face_flux@1"
-)
-CONSERVED_MASS = SemanticId("org.pyquokka.test.conserved_mass@1")
-

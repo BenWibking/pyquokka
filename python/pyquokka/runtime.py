@@ -37,7 +37,6 @@ class RunResult:
     dt_history: list[float]
     steering_log: list[dict[str, Any]]
     checkpoints: list[Path]
-    reference_l1_error: float
 
 
 class ExecutionRuntime:
@@ -45,18 +44,9 @@ class ExecutionRuntime:
         self.simulation = simulation
         self.compiled = compiled
         self.components = compiled.components
-        self.operator = self._one_component("operator")
-        self.integrator = self._one_component("integrator")
-        self.diagnostic = self._one_component("diagnostic")
         self._amr_core = None
         self._session = None
         self._environment = None
-
-    def _one_component(self, role: str) -> "ResolvedComponentInstance":
-        candidates = [item for item in self.components.values() if item.role == role]
-        if len(candidates) != 1:
-            raise ContractError(f"runtime requires exactly one {role}")
-        return candidates[0]
 
     def _start_amrex(self) -> None:
         import amrex.space1d as amr
@@ -81,10 +71,6 @@ class ExecutionRuntime:
         return _native.RunSession(
             plan=self.compiled.execution_plan,
             amr_core=self._amr_core,
-            operator_api=self.operator.native.api_pointer,
-            diagnostic_api=self.diagnostic.native.api_pointer,
-            operator_instance=self.operator,
-            diagnostic_instance=self.diagnostic,
             components=self.components,
             steering_handlers=self.compiled.steering_handlers,
             output_directory=str(self.simulation.output_directory),
@@ -119,7 +105,6 @@ class ExecutionRuntime:
             dt_history=[float(value) for value in outcome["dt_history"]],
             steering_log=list(outcome["steering_log"]),
             checkpoints=[Path(path) for path in outcome["checkpoints"]],
-            reference_l1_error=float(outcome["reference_l1_error"]),
         )
 
     def _shutdown_amrex(self) -> None:
@@ -139,19 +124,15 @@ class ExecutionRuntime:
             self._create_amrex_hierarchy()
             self._session = self._make_session()
             if restart is None:
-                initial_mass = float(self._session.initialize())
+                self._session.initialize()
                 start_step, start_time = 0, 0.0
             else:
                 try:
-                    start_step, start_time, initial_mass = self._session.restore(
-                        str(restart)
-                    )
+                    start_step, start_time = self._session.restore(str(restart))
                 except _native.NativeCheckpointMismatchError as exc:
                     raise CheckpointMismatchError(str(exc)) from exc
             try:
-                outcome = self._session.run(
-                    stop_time, start_step, start_time, initial_mass
-                )
+                outcome = self._session.run(stop_time, start_step, start_time)
             except _native.NativeContractError as exc:
                 raise ContractError(str(exc)) from exc
             return self._result_from_native(outcome)

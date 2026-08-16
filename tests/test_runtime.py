@@ -18,7 +18,9 @@ def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> Non
     uninterrupted = make_simulation(tmp_path / "uninterrupted", steering=True)
     result = uninterrupted.run(stop_time=0.1)
     assert result.final_time == pytest.approx(0.1)
-    assert result.diagnostics[-1]["relative_mass_error"] < 1.0e-14
+    initial_mass = result.diagnostics[0]["values"]["mass"]
+    final_mass = result.diagnostics[-1]["values"]["mass"]
+    assert abs(final_mass - initial_mass) / abs(initial_mass) < 1.0e-14
     assert result.dt_history[3] == pytest.approx(result.dt_history[0] / 2.0)
     assert [event["command"] for event in result.steering_log] == [
         "SetParameter",
@@ -26,6 +28,8 @@ def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> Non
         "RequestCheckpoint",
     ]
     assert len(result.checkpoints) == 1
+    assert (tmp_path / "uninterrupted" / "diagnostics.jsonl").is_file()
+    assert not (tmp_path / "uninterrupted" / "conserved_mass.jsonl").exists()
 
     restarted = make_simulation(tmp_path / "restarted", steering=True)
     restart_result = restarted.run(stop_time=0.1, restart=result.checkpoints[0])
@@ -95,12 +99,9 @@ def test_native_surface_exposes_run_session_not_execution_host(tmp_path: Path) -
     assert not hasattr(_native, "ExecutionHost")
 
 
-def test_single_level_one_period_is_first_order(tmp_path: Path) -> None:
-    errors = []
-    for cells in (64, 128):
-        simulation = make_simulation(tmp_path / str(cells), cells=cells, max_level=0)
-        result = simulation.run(stop_time=1.0)
-        errors.append(result.reference_l1_error)
-        assert result.diagnostics[-1]["relative_mass_error"] < 1.0e-14
-    assert errors[0] < 0.01
-    assert 1.7 < errors[0] / errors[1] < 2.3
+def test_run_result_has_no_problem_specific_reference_error(tmp_path: Path) -> None:
+    result = make_simulation(tmp_path, max_level=0).run(stop_time=0.01)
+
+    assert not hasattr(result, "reference_l1_error")
+    assert all("mass" not in record for record in result.diagnostics)
+    assert all("relative_mass_error" not in record for record in result.diagnostics)

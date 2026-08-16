@@ -67,6 +67,9 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
   if (config_.refinement_ratio < 1) {
     throw std::invalid_argument("AMR refinement ratio must be positive");
   }
+  if (config_.state_components <= 0) {
+    throw std::invalid_argument("AMR state component count must be positive");
+  }
   if (config_.ghost_cells < 0) {
     throw std::invalid_argument("AMR ghost width cannot be negative");
   }
@@ -144,15 +147,18 @@ LocalLevelSummary AmrHierarchy::local_summary(int level) const {
     auto const values = state.const_array(iterator);
     for (amrex::BoxIterator cell(valid_box); cell.ok(); ++cell) {
       auto const &index = cell();
-      std::uint64_t bits = 0;
-      amrex::Real const value = values(index, 0);
-      static_assert(sizeof(bits) == sizeof(value));
-      std::memcpy(&bits, &value, sizeof(bits));
-      auto const key =
-          mix64(bits ^ mix64(static_cast<std::uint64_t>(index[0])) ^
-                mix64(static_cast<std::uint64_t>(level)));
-      result.checksum_sum += key;
-      result.checksum_xor ^= mix64(key + 0x517cc1b727220a95ULL);
+      for (int component = 0; component < state.nComp(); ++component) {
+        std::uint64_t bits = 0;
+        amrex::Real const value = values(index, component);
+        static_assert(sizeof(bits) == sizeof(value));
+        std::memcpy(&bits, &value, sizeof(bits));
+        auto const key =
+            mix64(bits ^ mix64(static_cast<std::uint64_t>(index[0])) ^
+                  mix64(static_cast<std::uint64_t>(component)) ^
+                  mix64(static_cast<std::uint64_t>(level)));
+        result.checksum_sum += key;
+        result.checksum_xor ^= mix64(key + 0x517cc1b727220a95ULL);
+      }
       ++result.cells;
     }
   }
@@ -236,22 +242,24 @@ void AmrHierarchy::ErrorEst(int level, amrex::TagBoxArray &tags, amrex::Real,
 void AmrHierarchy::allocate_level(int level, amrex::Real time,
                                   amrex::BoxArray const &boxes,
                                   amrex::DistributionMapping const &mapping) {
-  auto state =
-      std::make_unique<amrex::MultiFab>(boxes, mapping, 1, config_.ghost_cells);
+  auto state = std::make_unique<amrex::MultiFab>(
+      boxes, mapping, config_.state_components, config_.ghost_cells);
   state->setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
   callbacks_.initialize(level, time, Geom(level), *state);
-  if (state->contains_nan(0, 1, 0)) {
+  if (state->contains_nan(0, config_.state_components, 0)) {
     throw std::runtime_error("level " + std::to_string(level) +
                              " initial condition left NaNs");
   }
   state->FillBoundary(Geom(level).periodicity());
 
-  auto next =
-      std::make_unique<amrex::MultiFab>(boxes, mapping, 1, config_.ghost_cells);
-  amrex::MultiFab::Copy(*next, *state, 0, 0, 1, config_.ghost_cells);
+  auto next = std::make_unique<amrex::MultiFab>(
+      boxes, mapping, config_.state_components, config_.ghost_cells);
+  amrex::MultiFab::Copy(*next, *state, 0, 0, config_.state_components,
+                        config_.ghost_cells);
   auto const face_boxes =
       amrex::convert(boxes, amrex::IntVect::TheDimensionVector(0));
-  auto flux = std::make_unique<amrex::MultiFab>(face_boxes, mapping, 1, 0);
+  auto flux = std::make_unique<amrex::MultiFab>(face_boxes, mapping,
+                                                config_.state_components, 0);
 
   auto const index = static_cast<std::size_t>(level);
   state_old_[index] = std::move(state);

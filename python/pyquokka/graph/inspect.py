@@ -25,19 +25,28 @@ def inspect_compiled(compiled: CompiledSimulation, stage: str) -> str:
                     f"  reason: {binding.reason}",
                 ]
             )
-        lines.extend(
-            [
-                "",
-                "Diagnostic ConservedMass",
-                "  scheduled: after Reflux and AverageDown",
-                "  reason: requires SynchronizedAMRHierarchy",
-                f"  plan sha256: {compiled.plan_hash}",
-            ]
-        )
+        node_ops = [node.op for node in compiled.execution_plan.bound_nodes]
+        diagnostics_index = node_ops.index("Diagnostics")
+        synchronization = [
+            op
+            for op in ("Reflux", "AverageDown")
+            if op in node_ops and node_ops.index(op) < diagnostics_index
+        ]
+        for component in compiled.components.values():
+            if component.role != "diagnostic":
+                continue
+            lines.extend(
+                [
+                    "",
+                    f"Diagnostic {component.instance_id}",
+                    "  scheduled: after " + " and ".join(synchronization),
+                    "  requires: " + ", ".join(component.contract.requires),
+                ]
+            )
+        lines.append(f"  plan sha256: {compiled.plan_hash}")
         return "\n".join(lines)
     raise ValueError(f"unknown inspection stage {stage!r}")
 
 
 def canonical_plan_json(compiled: CompiledSimulation) -> str:
     return canonical_json(compiled.resolved_plan.canonical())
-

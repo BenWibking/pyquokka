@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-import numpy as np
-
 from .contracts import ComponentContract, ComponentKind
 from .errors import CompatibilityError, PluginError
 
@@ -76,66 +74,6 @@ class NativeComponent:
     _plugin_handle: Any = None
     _native_contract: ComponentContract | None = None
 
-    def dt_constraint(self, dx: float, velocity: float, cfl: float) -> float:
-        if self.contract.kind is not ComponentKind.OPERATOR:
-            raise PluginError("dt_constraint is only available on operators")
-        from . import _native
-
-        return float(
-            _native.operator_dt_constraint(
-                self.api_pointer, dx, velocity, cfl
-            )
-        )
-
-    def advance(
-        self,
-        old_with_ghosts: np.ndarray,
-        dx: float,
-        dt: float,
-        velocity: float,
-        ghost_cells: int = 1,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        old = np.ascontiguousarray(old_with_ghosts, dtype=np.float64)
-        cells = old.size - 2 * ghost_cells
-        if cells <= 0:
-            raise ValueError("old state does not contain a positive valid region")
-        from . import _native
-
-        status, new, flux = _native.advance_1d(
-            self.api_pointer,
-            old,
-            ghost_cells,
-            dx,
-            dt,
-            velocity,
-        )
-        if status != 0:
-            raise PluginError(f"native advance failed with status {status}")
-        return new, flux
-
-    def advance_multifab(
-        self,
-        old_state: Any,
-        next_state: Any,
-        face_flux: Any,
-        dx: float,
-        dt: float,
-        velocity: float,
-    ) -> None:
-        if self.contract.kind is not ComponentKind.OPERATOR:
-            raise PluginError("advance_multifab is only available on operators")
-        from . import _native
-
-        _native.advance_multifab_1d(
-            self.api_pointer,
-            old_state,
-            next_state,
-            face_flux,
-            dx,
-            dt,
-            velocity,
-        )
-
     def expand_integrator(
         self, max_level: int, refinement_ratio: int, subcycling: bool
     ) -> list[dict[str, Any]]:
@@ -151,21 +89,6 @@ class NativeComponent:
             )
         except RuntimeError as exc:
             raise PluginError(str(exc)) from None
-
-    def composite_mass(
-        self, values: np.ndarray, included: np.ndarray, cell_volume: float
-    ) -> float:
-        if self.contract.kind is not ComponentKind.DIAGNOSTIC:
-            raise PluginError("composite_mass is only available on diagnostics")
-        data = np.ascontiguousarray(values, dtype=np.float64)
-        mask = np.ascontiguousarray(included, dtype=np.int32)
-        if data.shape != mask.shape:
-            raise ValueError("diagnostic data and inclusion mask must have the same shape")
-        from . import _native
-
-        return float(
-            _native.composite_mass_1d(self.api_pointer, data, mask, cell_volume)
-        )
 
 @dataclass
 class LoadedPlugin:

@@ -20,6 +20,38 @@ namespace py = pybind11;
 
 namespace {
 
+struct InitializerBinding {
+  int component_offset = 0;
+  int components = 0;
+  py::object callback;
+};
+
+std::vector<InitializerBinding> initializer_bindings(py::handle compiled) {
+  auto callbacks = py::cast<py::dict>(compiled.attr("initial_conditions"));
+  std::vector<InitializerBinding> result;
+  result.reserve(callbacks.size());
+  for (auto const &[semantic_handle, callback_handle] : callbacks) {
+    std::string const semantic_id = py::cast<std::string>(semantic_handle);
+    bool found = false;
+    for (auto storage : compiled.attr("execution_plan").attr("storage")) {
+      if (py::cast<std::string>(storage.attr("semantic_id")) == semantic_id &&
+          py::cast<std::string>(storage.attr("bundle")) == "cell_state") {
+        result.push_back(InitializerBinding{
+            py::cast<int>(storage.attr("component_offset")),
+            py::cast<int>(storage.attr("components")),
+            py::reinterpret_borrow<py::object>(callback_handle)});
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      throw std::runtime_error("initial condition has no cell-state binding: " +
+                               semantic_id);
+    }
+  }
+  return result;
+}
+
 pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle simulation,
                                                        py::handle compiled) {
   auto domain = simulation.attr("domain");
@@ -31,8 +63,14 @@ pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle simulation,
   auto periodic = py::cast<py::tuple>(domain.attr("periodic"));
 
   int ghosts = 0;
+  int state_components = 0;
   for (auto item : compiled.attr("execution_plan").attr("storage")) {
-    ghosts = std::max(ghosts, py::cast<int>(item.attr("ghost_cells")));
+    if (py::cast<std::string>(item.attr("bundle")) == "cell_state") {
+      int const offset = py::cast<int>(item.attr("component_offset"));
+      int const components = py::cast<int>(item.attr("components"));
+      state_components = std::max(state_components, offset + components);
+      ghosts = std::max(ghosts, py::cast<int>(item.attr("ghost_cells")));
+    }
   }
   return pyquokka::runtime::AmrHierarchyConfig{
       py::cast<amrex::Real>(lower[0]),
@@ -40,18 +78,10 @@ pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle simulation,
       py::cast<int>(cells[0]),
       py::cast<int>(amr.attr("max_level")),
       py::cast<int>(amr.attr("refinement_ratio")),
+      state_components,
       ghosts,
       py::cast<bool>(periodic[0]),
   };
-}
-
-py::object one_initialization_callback(py::handle compiled) {
-  auto callbacks = py::cast<py::dict>(compiled.attr("initial_conditions"));
-  if (callbacks.size() != 1) {
-    throw std::runtime_error("the prototype native AMR driver requires exactly "
-                             "one initial condition");
-  }
-  return py::reinterpret_borrow<py::object>(callbacks.begin()->second);
 }
 
 class PythonAmrCore {
@@ -59,7 +89,7 @@ public:
   PythonAmrCore(py::object simulation, py::object compiled)
       : simulation_(std::move(simulation)), compiled_(std::move(compiled)),
         config_(hierarchy_config(simulation_, compiled_)),
-        initial_condition_(one_initialization_callback(compiled_)),
+        initializers_(initializer_bindings(compiled_)),
         refinement_policy_(compiled_.attr("refinement_policy")) {
     pyquokka::runtime::AmrHierarchyCallbacks callbacks;
     callbacks.initialize = [this](int level, amrex::Real time,
@@ -110,6 +140,14 @@ private:
                         amrex::Geometry const &geometry,
                         amrex::MultiFab &state) {
     py::gil_scoped_acquire acquire;
+    for (auto const &initializer : initializers_) {
+      initialize_field(level, time, geometry, state, initializer);
+    }
+  }
+
+  void initialize_field(int level, amrex::Real time,
+                        amrex::Geometry const &geometry, amrex::MultiFab &state,
+                        InitializerBinding const &initializer) {
     auto driver_module = py::module_::import("pyquokka.amr_driver");
     py::object generation = driver_module.attr("_LeaseGeneration")();
     py::capsule state_view_owner(&state, [](void *) {});
@@ -126,12 +164,23 @@ private:
       auto const valid = iterator.validbox();
       int const valid_lo = valid.smallEnd(0);
       int const count = valid.length(0);
+      auto const component_stride = static_cast<py::ssize_t>(
+          state[iterator].box().numPts() * sizeof(amrex::Real));
       auto values = state.array(iterator);
-      amrex::Real *pointer = &values(valid_lo, 0, 0, 0);
-      py::array_t<amrex::Real> array(
-          {static_cast<py::ssize_t>(count)},
-          {static_cast<py::ssize_t>(sizeof(amrex::Real))}, pointer,
-          state_view_owner);
+      amrex::Real *pointer =
+          &values(valid_lo, 0, 0, initializer.component_offset);
+      py::array array =
+          initializer.components == 1
+              ? py::array(py::dtype::of<amrex::Real>(),
+                          {static_cast<py::ssize_t>(count)},
+                          {static_cast<py::ssize_t>(sizeof(amrex::Real))},
+                          pointer, state_view_owner)
+              : py::array(py::dtype::of<amrex::Real>(),
+                          {static_cast<py::ssize_t>(count),
+                           static_cast<py::ssize_t>(initializer.components)},
+                          {static_cast<py::ssize_t>(sizeof(amrex::Real)),
+                           component_stride},
+                          pointer, state_view_owner);
       py::array_t<double> centers(count);
       auto center_values = centers.mutable_unchecked<1>();
       for (int index = 0; index < count; ++index) {
@@ -148,7 +197,7 @@ private:
             &geometry, py::return_value_policy::reference, py::cast(this)),
         py::arg("blocks") = blocks);
     try {
-      initial_condition_(context);
+      initializer.callback(context);
     } catch (...) {
       context.attr("invalidate")();
       throw;
@@ -201,7 +250,7 @@ private:
   py::object simulation_;
   py::object compiled_;
   pyquokka::runtime::AmrHierarchyConfig config_;
-  py::object initial_condition_;
+  std::vector<InitializerBinding> initializers_;
   py::object refinement_policy_;
   std::unique_ptr<pyquokka::runtime::AmrHierarchy> hierarchy_;
 };

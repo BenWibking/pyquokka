@@ -22,18 +22,21 @@ public:
   static constexpr Centering data_centering = centering;
   static constexpr AccessMode access_mode = access;
 
-  ResolvedView1D(amrex::Box region, amrex::Array4<T> array) noexcept
-      : region_(std::move(region)), array_(array) {}
+  ResolvedView1D(amrex::Box region, amrex::Array4<T> array,
+                 int components = 1) noexcept
+      : region_(std::move(region)), array_(array), components_(components) {}
 
-  [[nodiscard]] amrex::Box const& region() const noexcept { return region_; }
+  [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
 
-  [[nodiscard]] amrex::Array4<T> const& array() const noexcept {
+  [[nodiscard]] amrex::Array4<T> const &array() const noexcept {
     return array_;
   }
 
+  [[nodiscard]] int components() const noexcept { return components_; }
+
   [[nodiscard]] bool ok() const noexcept {
-    if (!region_.ok() || !array_.ok() || array_.nComp() != 1 ||
-        !array_.contains(region_.smallEnd()) ||
+    if (!region_.ok() || !array_.ok() || components_ <= 0 ||
+        array_.nComp() < components_ || !array_.contains(region_.smallEnd()) ||
         !array_.contains(region_.bigEnd())) {
       return false;
     }
@@ -47,6 +50,7 @@ public:
 private:
   amrex::Box region_;
   amrex::Array4<T> array_;
+  int components_ = 1;
 };
 
 using RealCellReadView1D =

@@ -52,7 +52,7 @@ public:
                     std::string software_manifest_json,
                     std::string simulation_plan_json);
 
-  std::filesystem::path write(int coarse_step, double time, double initial_mass,
+  std::filesystem::path write(int coarse_step, double time,
                               AmrHierarchy &hierarchy,
                               amrex::MultiFab const &coarse_state,
                               CheckpointPayload const &payload);

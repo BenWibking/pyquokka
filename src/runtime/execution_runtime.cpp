@@ -162,13 +162,58 @@ int integer_value(compiler::Value const &value, std::string_view name) {
   return static_cast<int>(*integer);
 }
 
-double first_real(compiler::Value const &value, std::string_view name) {
-  auto const *items = std::get_if<compiler::Value::Array>(&value.storage);
-  if (items == nullptr || items->empty()) {
-    throw std::invalid_argument(std::string(name) +
-                                " must be a non-empty numeric vector");
+struct RuntimeParameters {
+  std::vector<std::string> names;
+  std::vector<std::vector<amrex::Real>> vectors;
+  std::vector<pyquokka_runtime_parameter_value_v2> values;
+
+  [[nodiscard]] pyquokka_runtime_parameters_v2 view() const {
+    return {values.size(), values.data()};
   }
-  return real_value(items->front(), name);
+};
+
+template <typename ParameterMap>
+RuntimeParameters runtime_parameters(ParameterMap const &parameters,
+                                     std::string const &instance_id) {
+  RuntimeParameters result;
+  std::size_t count = 0;
+  for (auto const &[key, binding] : parameters) {
+    if (key.first == instance_id) {
+      ++count;
+    }
+  }
+  result.names.reserve(count);
+  result.vectors.reserve(count);
+  result.values.reserve(count);
+  for (auto const &[key, binding] : parameters) {
+    if (key.first != instance_id) {
+      continue;
+    }
+    result.names.push_back(binding.name);
+    pyquokka_runtime_parameter_value_v2 value{};
+    value.name = result.names.back().c_str();
+    if (auto const *integer =
+            std::get_if<std::int64_t>(&binding.value.storage)) {
+      value.kind = PYQUOKKA_PARAMETER_INT_V2;
+      value.integer = *integer;
+    } else if (auto const *real = std::get_if<double>(&binding.value.storage)) {
+      value.kind = PYQUOKKA_PARAMETER_REAL_V2;
+      value.real = *real;
+    } else if (auto const *items = std::get_if<compiler::Value::Array>(
+                   &binding.value.storage)) {
+      auto &vector = result.vectors.emplace_back();
+      vector.reserve(items->size());
+      for (auto const &item : *items) {
+        vector.push_back(real_value(item, binding.name));
+      }
+      value.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V2;
+      value.real_vector = {vector.size(), vector.data()};
+    } else {
+      continue;
+    }
+    result.values.push_back(value);
+  }
+  return result;
 }
 
 std::string command_name(SteeringCommandKind kind) {
@@ -186,11 +231,15 @@ std::string command_name(SteeringCommandKind kind) {
 }
 
 compiler::Value diagnostic_value(DiagnosticRecord const &record) {
+  compiler::Value::Object values;
+  for (auto const &[name, value] : record.values) {
+    values.emplace(name, value);
+  }
   return compiler::Value::Object{
       {"coarse_step", record.coarse_step},
-      {"mass", record.mass},
-      {"relative_mass_error", record.relative_mass_error},
+      {"instance_id", record.instance_id},
       {"time", record.time},
+      {"values", std::move(values)},
   };
 }
 
@@ -249,19 +298,13 @@ LevelStateSummary global_summary(AmrHierarchy const &hierarchy, int level) {
 } // namespace
 
 RunSession::RunSession(compiler::ExecutionPlan const &plan,
-                       AmrHierarchy &hierarchy, std::uintptr_t operator_api,
-                       std::uintptr_t diagnostic_api,
-                       std::string operator_instance_id,
-                       std::string diagnostic_instance_id,
+                       AmrHierarchy &hierarchy,
                        std::vector<ParameterBinding> parameters,
                        std::filesystem::path output_directory,
                        std::string software_manifest_json,
                        std::string simulation_plan_json, std::string plan_hash,
                        RunCallbacks callbacks)
-    : plan_(plan), hierarchy_(hierarchy), operator_api_(operator_api),
-      diagnostic_api_(diagnostic_api),
-      operator_instance_id_(std::move(operator_instance_id)),
-      diagnostic_instance_id_(std::move(diagnostic_instance_id)),
+    : plan_(plan), hierarchy_(hierarchy),
       output_directory_(std::move(output_directory)),
       checkpoint_manager_(output_directory_, std::move(software_manifest_json),
                           std::move(simulation_plan_json)),
@@ -272,20 +315,21 @@ RunSession::RunSession(compiler::ExecutionPlan const &plan,
       throw std::invalid_argument("duplicate runtime parameter binding");
     }
   }
-  refresh_runtime_parameters();
   validate();
   verify_plan_consensus();
 }
 
-double RunSession::initialize() {
+void RunSession::initialize() {
   diagnostics_.clear();
   dt_history_.clear();
   steering_log_.clear();
   checkpoint_requested_ = false;
   stop_requested_ = false;
-  double const initial_mass = mass();
-  record_diagnostic(0, 0.0, initial_mass);
-  return initial_mass;
+  for (auto const &node : plan_.bound_nodes) {
+    if (node.op == compiler::NodeOp::Diagnostics) {
+      record_diagnostics(node.invocations, 0, 0.0);
+    }
+  }
 }
 
 RestartRecord
@@ -314,7 +358,6 @@ void RunSession::load_restart_history(std::vector<DiagnosticRecord> diagnostics,
       found->second.value = event.new_value;
     }
   }
-  refresh_runtime_parameters();
 }
 
 bool RunSession::checkpoint_requested() const noexcept {
@@ -344,20 +387,32 @@ void RunSession::validate() const {
   if (plan_.bound_nodes.empty()) {
     throw std::invalid_argument("execution plan carries no bound nodes");
   }
-  component_api<pyquokka_advection_api_v1>(operator_api_);
-  component_api<pyquokka_diagnostic_api_v1>(diagnostic_api_);
   int required_levels = 0;
   for (auto const &node : plan_.bound_nodes) {
     required_levels = std::max(required_levels, node.level + 1);
+    for (auto const &invocation : node.invocations) {
+      if (node.op == compiler::NodeOp::Advance) {
+        auto const &api =
+            component_api<pyquokka_operator_api_v2>(invocation.api_address);
+        if (api.dt_constraint == nullptr || api.advance == nullptr) {
+          throw std::invalid_argument("operator registered an incomplete API");
+        }
+      } else if (node.op == compiler::NodeOp::Diagnostics) {
+        auto const &api =
+            component_api<pyquokka_diagnostic_api_v2>(invocation.api_address);
+        if (api.reduce == nullptr || api.result_names.size == 0 ||
+            api.result_names.data == nullptr) {
+          throw std::invalid_argument(
+              "diagnostic registered an incomplete API");
+        }
+        if (diagnostic_interval(invocation.instance_id) <= 0) {
+          throw std::invalid_argument("diagnostic interval must be positive");
+        }
+      }
+    }
   }
   if (hierarchy_.level_count() != required_levels) {
     throw std::invalid_argument("session must carry one state per plan level");
-  }
-  if (!(cfl_ > 0.0)) {
-    throw std::invalid_argument("operator CFL must be positive");
-  }
-  if (diagnostic_interval_ <= 0) {
-    throw std::invalid_argument("diagnostic interval must be positive");
   }
   if (!callbacks_.steering_commands) {
     throw std::invalid_argument("steering callback adapter is required");
@@ -373,14 +428,6 @@ void RunSession::verify_plan_consensus() const {
   if (mismatch != 0) {
     throw std::runtime_error("MPI ranks constructed different plan hashes");
   }
-}
-
-void RunSession::refresh_runtime_parameters() {
-  velocity_ = first_real(parameter(operator_instance_id_, "velocity"),
-                         "operator velocity");
-  cfl_ = real_value(parameter(operator_instance_id_, "cfl"), "operator CFL");
-  diagnostic_interval_ = integer_value(
-      parameter(diagnostic_instance_id_, "every"), "diagnostic interval");
 }
 
 void RunSession::handle_safe_point(int step, double time,
@@ -425,13 +472,24 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
     event.old_value = found->second.value;
     event.new_value = command.value;
     found->second.value = command.value;
-    refresh_runtime_parameters();
     break;
   }
   case SteeringCommandKind::SetDiagnosticInterval: {
-    if (command.component_id != diagnostic_instance_id_) {
+    bool is_diagnostic = false;
+    for (auto const &node : plan_.bound_nodes) {
+      if (node.op != compiler::NodeOp::Diagnostics) {
+        continue;
+      }
+      is_diagnostic =
+          is_diagnostic ||
+          std::any_of(node.invocations.begin(), node.invocations.end(),
+                      [&](auto const &invocation) {
+                        return invocation.instance_id == command.component_id;
+                      });
+    }
+    if (!is_diagnostic) {
       throw compiler::ContractFailure(command.component_id +
-                                      " is not the configured diagnostic");
+                                      " is not a configured diagnostic");
     }
     int const every = integer_value(command.value, "diagnostic interval");
     if (every <= 0) {
@@ -445,7 +503,6 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
     event.old_value = found->second.value;
     event.new_value = command.value;
     found->second.value = command.value;
-    refresh_runtime_parameters();
     break;
   }
   case SteeringCommandKind::RequestCheckpoint:
@@ -460,34 +517,43 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
   }
 }
 
-double RunSession::mass(amrex::MultiFab const *coarse_override) const {
+int RunSession::diagnostic_interval(std::string const &instance_id) const {
+  auto const found = parameters_.find({instance_id, "every"});
+  return found == parameters_.end()
+             ? 1
+             : integer_value(found->second.value, "diagnostic interval");
+}
+
+void RunSession::record_diagnostics(
+    std::vector<compiler::InvocationBinding> const &invocations, int step,
+    double time, amrex::MultiFab const *coarse_override) {
   auto const &coarse =
       coarse_override == nullptr ? hierarchy_.old_state(0) : *coarse_override;
   amrex::MultiFab const *fine =
       hierarchy_.level_count() > 1 ? &hierarchy_.old_state(1) : nullptr;
-  return composite_mass_1d(
-      diagnostic_api_, coarse, fine, hierarchy_.geometry(0),
-      hierarchy_.refinement_ratio(), hierarchy_.coarse_dx());
-}
-
-void RunSession::record_diagnostic(int step, double time, double initial_mass,
-                                   amrex::MultiFab const *coarse_override) {
-  double const current_mass = mass(coarse_override);
-  double const relative =
-      initial_mass != 0.0
-          ? std::abs(current_mass - initial_mass) / std::abs(initial_mass)
-          : 0.0;
-  DiagnosticRecord record{step, time, current_mass, relative};
-  diagnostics_.push_back(record);
-  if (amrex::ParallelDescriptor::IOProcessor()) {
-    std::filesystem::create_directories(output_directory_);
-    auto const mode =
-        diagnostics_.size() == 1 ? std::ios::trunc : std::ios::app;
-    std::ofstream stream(output_directory_ / "conserved_mass.jsonl", mode);
-    if (!stream) {
-      throw std::runtime_error("could not write diagnostic output");
+  for (auto const &invocation : invocations) {
+    if (step != 0 && step % diagnostic_interval(invocation.instance_id) != 0) {
+      continue;
     }
-    stream << compiler::canonical_json(diagnostic_value(record)) << '\n';
+    auto const parameters =
+        runtime_parameters(parameters_, invocation.instance_id);
+    auto values =
+        evaluate_diagnostic_1d(invocation, coarse, fine, hierarchy_.geometry(0),
+                               hierarchy_.refinement_ratio(),
+                               hierarchy_.coarse_dx(), parameters.view());
+    DiagnosticRecord record{step, time, invocation.instance_id,
+                            std::move(values)};
+    diagnostics_.push_back(record);
+    if (amrex::ParallelDescriptor::IOProcessor()) {
+      std::filesystem::create_directories(output_directory_);
+      auto const mode =
+          diagnostics_.size() == 1 ? std::ios::trunc : std::ios::app;
+      std::ofstream stream(output_directory_ / "diagnostics.jsonl", mode);
+      if (!stream) {
+        throw std::runtime_error("could not write diagnostic output");
+      }
+      stream << compiler::canonical_json(diagnostic_value(record)) << '\n';
+    }
   }
 }
 
@@ -520,7 +586,7 @@ HierarchyStateSummary RunSession::state_summary() const {
 }
 
 void RunSession::traverse_coarse_step(double dt, int next_step,
-                                      double next_time, double initial_mass) {
+                                      double next_time) {
   using compiler::NodeOp;
   amrex::MultiFab &coarse_old = hierarchy_.old_state(0);
   amrex::MultiFab &coarse_new = hierarchy_.new_state(0);
@@ -544,13 +610,20 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
         throw std::runtime_error("advance node has no bound timestep");
       }
       double const level_dt = dt * *node.dt_scale;
-      advance_multifab_1d(operator_api_, hierarchy_.old_state(node.level),
-                          hierarchy_.new_state(node.level),
-                          hierarchy_.face_flux(node.level),
-                          node.level == 0 ? hierarchy_.coarse_dx()
-                                          : hierarchy_.coarse_dx() /
-                                                hierarchy_.refinement_ratio(),
-                          level_dt, velocity_);
+      auto const &old_state = hierarchy_.old_state(node.level);
+      auto &new_state = hierarchy_.new_state(node.level);
+      auto &face_flux = hierarchy_.face_flux(node.level);
+      amrex::MultiFab::Copy(new_state, old_state, 0, 0, old_state.nComp(), 0);
+      face_flux.setVal(0.0);
+      double const dx = node.level == 0 ? hierarchy_.coarse_dx()
+                                        : hierarchy_.coarse_dx() /
+                                              hierarchy_.refinement_ratio();
+      for (auto const &invocation : node.invocations) {
+        auto const parameters =
+            runtime_parameters(parameters_, invocation.instance_id);
+        invoke_operator_1d(invocation, old_state, new_state, face_flux, dx,
+                           level_dt, parameters.view());
+      }
       if (node.level == 0) {
         if (has_fine) {
           hierarchy_.flux_register()->add_coarse(hierarchy_.face_flux(0), dt);
@@ -592,9 +665,7 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
                       hierarchy_.refinement_ratio());
       break;
     case NodeOp::Diagnostics:
-      if (next_step % diagnostic_interval_ == 0) {
-        record_diagnostic(next_step, next_time, initial_mass, &coarse_new);
-      }
+      record_diagnostics(node.invocations, next_step, next_time, &coarse_new);
       break;
     case NodeOp::SteeringSafePoint:
       if (!node.safe_point) {
@@ -604,8 +675,8 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       break;
     case NodeOp::OptionalCheckpoint:
       if (checkpoint_requested_) {
-        checkpoint_manager_.write(next_step, next_time, initial_mass,
-                                  hierarchy_, coarse_new, checkpoint_payload());
+        checkpoint_manager_.write(next_step, next_time, hierarchy_, coarse_new,
+                                  checkpoint_payload());
         checkpoint_requested_ = false;
       }
       break;
@@ -616,15 +687,23 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
   }
 }
 
-RunOutcome RunSession::run(double stop_time, int start_step, double start_time,
-                           double initial_mass) {
+RunOutcome RunSession::run(double stop_time, int start_step,
+                           double start_time) {
   validate();
   if (stop_time <= 0.0) {
     throw std::invalid_argument("stop_time must be positive");
   }
-  auto const &api = component_api<pyquokka_advection_api_v1>(operator_api_);
-  if (api.dt_constraint == nullptr) {
-    throw std::invalid_argument("operator registered no timestep constraint");
+  std::map<std::string, compiler::InvocationBinding const *> operators;
+  for (auto const &node : plan_.bound_nodes) {
+    if (node.op == compiler::NodeOp::Advance) {
+      for (auto const &invocation : node.invocations) {
+        operators.emplace(invocation.instance_id, &invocation);
+      }
+    }
+  }
+  if (operators.empty()) {
+    throw std::invalid_argument(
+        "execution plan carries no operator invocation");
   }
 
   int step = start_step;
@@ -632,13 +711,20 @@ RunOutcome RunSession::run(double stop_time, int start_step, double start_time,
   double const epsilon =
       16.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, stop_time);
   while (time < stop_time - epsilon && !stop_requested_) {
-    double dt = api.dt_constraint(hierarchy_.coarse_dx(), velocity_, cfl_);
+    double dt = std::numeric_limits<double>::infinity();
+    for (auto const &[instance_id, invocation] : operators) {
+      auto const &api =
+          component_api<pyquokka_operator_api_v2>(invocation->api_address);
+      auto const parameters = runtime_parameters(parameters_, instance_id);
+      dt = std::min(dt, static_cast<double>(api.dt_constraint(
+                            hierarchy_.coarse_dx(), parameters.view())));
+    }
     if (!std::isfinite(dt) || dt <= 0.0) {
       throw std::runtime_error("operator produced an invalid timestep");
     }
     dt = std::min(dt, stop_time - time);
     dt_history_.push_back(dt);
-    traverse_coarse_step(dt, step + 1, time + dt, initial_mass);
+    traverse_coarse_step(dt, step + 1, time + dt);
     time += dt;
     ++step;
   }
@@ -651,9 +737,6 @@ RunOutcome RunSession::run(double stop_time, int start_step, double start_time,
       dt_history_,
       steering_log_,
       checkpoint_manager_.written_paths(),
-      periodic_sine_l1_error_1d(hierarchy_.old_state(0),
-                                hierarchy_.geometry(0).ProbLo(0),
-                                hierarchy_.coarse_dx(), time, velocity_),
   };
 }
 

@@ -63,25 +63,25 @@ std::string real_json(double value) {
   return stream.str();
 }
 
-std::string header_json(int coarse_step, double time, double initial_mass) {
+std::string header_json(int coarse_step, double time) {
   return "{\"checkpoint_safe_point\":\"AFTER_COARSE_STEP\","
          "\"coarse_step\":" +
          std::to_string(coarse_step) +
          ",\"flux_debt\":0,\"hierarchy_synchronized\":true,"
-         "\"initial_mass\":" +
-         real_json(initial_mass) +
-         ",\"mesh_epoch\":0,\"schema\":1,\"time\":" + real_json(time) + "}";
+         "\"mesh_epoch\":0,\"schema\":2,\"time\":" +
+         real_json(time) + "}";
 }
 
 std::string level_metadata(
+    int ghost_cells,
     std::optional<std::pair<int, int>> const &fine_bounds = std::nullopt) {
   std::string result = "{";
   if (fine_bounds) {
     result += "\"coarse_bounds\":[" + std::to_string(fine_bounds->first) + "," +
               std::to_string(fine_bounds->second) + "],";
   }
-  result +=
-      "\"format\":\"AMReX_VisMF\",\"ghost_cells\":1,\"time_slot\":\"old\"}";
+  result += "\"format\":\"AMReX_VisMF\",\"ghost_cells\":" +
+            std::to_string(ghost_cells) + ",\"time_slot\":\"old\"}";
   return result;
 }
 
@@ -166,12 +166,14 @@ RestartRecord inspect_impl(Path const &checkpoint,
 
 void verify_hierarchy_metadata(Path const &checkpoint,
                                AmrHierarchy const &hierarchy) {
-  require_equal("level 0 metadata", level_metadata(),
+  require_equal("level 0 metadata",
+                level_metadata(hierarchy.old_state(0).nGrow()),
                 read_text(checkpoint / "Level_0" / "metadata.json"));
   auto const fine_bounds = hierarchy.fine_coarse_bounds();
   Path const fine_metadata = checkpoint / "Level_1" / "metadata.json";
   if (fine_bounds) {
-    require_equal("level 1 metadata", level_metadata(fine_bounds),
+    require_equal("level 1 metadata",
+                  level_metadata(hierarchy.old_state(1).nGrow(), fine_bounds),
                   read_text(fine_metadata));
   } else if (std::filesystem::exists(fine_metadata)) {
     throw CheckpointMismatch(
@@ -197,9 +199,10 @@ CheckpointManager::CheckpointManager(std::filesystem::path output_directory,
   }
 }
 
-std::filesystem::path CheckpointManager::write(
-    int coarse_step, double time, double initial_mass, AmrHierarchy &hierarchy,
-    amrex::MultiFab const &coarse_state, CheckpointPayload const &payload) {
+std::filesystem::path
+CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
+                         amrex::MultiFab const &coarse_state,
+                         CheckpointPayload const &payload) {
   std::ostringstream name;
   name << "chk" << std::setw(5) << std::setfill('0') << coarse_step;
   Path const destination = output_directory_ / name.str();
@@ -218,14 +221,14 @@ std::filesystem::path CheckpointManager::write(
       std::filesystem::create_directories(output_directory_);
       std::filesystem::create_directory(destination);
       std::filesystem::create_directory(destination / "Level_0");
-      write_text(destination / "Level_0" / "metadata.json", level_metadata());
+      write_text(destination / "Level_0" / "metadata.json",
+                 level_metadata(hierarchy.old_state(0).nGrow()));
       if (auto const bounds = hierarchy.fine_coarse_bounds()) {
         std::filesystem::create_directory(destination / "Level_1");
         write_text(destination / "Level_1" / "metadata.json",
-                   level_metadata(bounds));
+                   level_metadata(hierarchy.old_state(1).nGrow(), bounds));
       }
-      write_text(destination / "Header.json",
-                 header_json(coarse_step, time, initial_mass));
+      write_text(destination / "Header.json", header_json(coarse_step, time));
       write_text(destination / "SoftwareManifest.json",
                  software_manifest_json_);
       write_text(destination / "SimulationPlan.json", simulation_plan_json_);
