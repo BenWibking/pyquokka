@@ -1,13 +1,10 @@
 // ABOUTME: Defines the _native pybind11 module: plan inspection, plugin loading, and kernels.
 // ABOUTME: Exposes the compiled plan forms, including bound nodes, as read-only Python objects.
 #include <AMReX_BC_TYPES.H>
-#include <AMReX_BoxIterator.H>
 #include <AMReX_FillPatchUtil.H>
 #include <AMReX_FluxRegister.H>
 #include <AMReX_Interpolater.H>
 #include <AMReX_MultiFab.H>
-#include <AMReX_MultiFabUtil.H>
-#include <AMReX_ParallelDescriptor.H>
 #include <AMReX_PhysBCFunct.H>
 
 #include <pybind11/numpy.h>
@@ -20,12 +17,11 @@
 #include "graph.hpp"
 #include "plugin_catalog.hpp"
 #include "amr_driver_bindings.hpp"
+#include "checkpoint_bindings.hpp"
 #include "execution_bindings.hpp"
 #include "native_kernels.hpp"
 
 #include <cstdint>
-#include <cstring>
-#include <cmath>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -51,28 +47,6 @@ make_face_flux_1d(amrex::MultiFab const& state) {
       state.boxArray(), amrex::IntVect::TheDimensionVector(0));
   return std::make_unique<amrex::MultiFab>(face_boxes,
                                            state.DistributionMap(), 1, 0);
-}
-
-amrex::Real local_composite_mass(
-    pyquokka_diagnostic_api_v1 const& api, amrex::MultiFab const& values,
-    amrex::iMultiFab const& included, amrex::Real cell_volume) {
-  amrex::Real result = 0.0;
-  for (amrex::MFIter iterator(values); iterator.isValid(); ++iterator) {
-    auto const valid_box = iterator.validbox();
-    pyquokka::RealCellReadView1D const values_view(
-        valid_box, values.const_array(iterator));
-    pyquokka::CellMaskReadView1D const included_view(
-        valid_box, included.const_array(iterator));
-    result += api.composite_mass(values_view, included_view, cell_volume);
-  }
-  return result;
-}
-
-std::uint64_t mix64(std::uint64_t value) noexcept {
-  value += 0x9e3779b97f4a7c15ULL;
-  value = (value ^ (value >> 30U)) * 0xbf58476d1ce4e5b9ULL;
-  value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
-  return value ^ (value >> 31U);
 }
 
 using pyquokka::compiler::CompileInput;
@@ -342,6 +316,7 @@ PYBIND11_MODULE(_native, module) {
   using namespace pybind11::literals;
   module.doc() = "PyQuokka native runtime and pyAMReX interoperability spike";
   bind_native_amr_driver(module);
+  bind_native_checkpoint(module);
   pyquokka::native::bind_native_kernels(module);
   pyquokka::native::bind_native_execution(module);
   auto native_contract_error =
@@ -491,105 +466,6 @@ PYBIND11_MODULE(_native, module) {
       },
       py::arg("api_address"), py::arg("dx"), py::arg("velocity"),
       py::arg("cfl"));
-  module.def(
-      "composite_mass_multifab_1d",
-      [](std::uintptr_t api_address, amrex::MultiFab const& state,
-         amrex::Real cell_volume) {
-        auto const& api =
-            pyquokka::native::component_api<pyquokka_diagnostic_api_v1>(api_address);
-        amrex::iMultiFab included(state.boxArray(), state.DistributionMap(), 1,
-                                  0);
-        included.setVal(1);
-        amrex::Real result =
-            local_composite_mass(api, state, included, cell_volume);
-        amrex::ParallelDescriptor::ReduceRealSum(result);
-        return result;
-      },
-      py::arg("api_address"), py::arg("state"), py::arg("cell_volume"));
-  module.def(
-      "composite_mass_two_levels_1d",
-      [](std::uintptr_t api_address, amrex::MultiFab const& coarse_state,
-         amrex::MultiFab const& fine_state,
-         amrex::Geometry const& coarse_geometry, int refinement_ratio,
-         amrex::Real coarse_cell_volume) {
-        if (refinement_ratio <= 0) {
-          throw py::value_error("refinement ratio must be positive");
-        }
-        auto const& api =
-            pyquokka::native::component_api<pyquokka_diagnostic_api_v1>(api_address);
-        auto coarse_included = amrex::makeFineMask(
-            coarse_state, fine_state.boxArray(),
-            amrex::IntVect(refinement_ratio), coarse_geometry.periodicity(), 1,
-            0);
-        amrex::iMultiFab fine_included(
-            fine_state.boxArray(), fine_state.DistributionMap(), 1, 0);
-        fine_included.setVal(1);
-        amrex::Real result = local_composite_mass(
-            api, coarse_state, coarse_included, coarse_cell_volume);
-        result += local_composite_mass(
-            api, fine_state, fine_included,
-            coarse_cell_volume / static_cast<amrex::Real>(refinement_ratio));
-        amrex::ParallelDescriptor::ReduceRealSum(result);
-        return result;
-      },
-      py::arg("api_address"), py::arg("coarse_state"),
-      py::arg("fine_state"), py::arg("coarse_geometry"),
-      py::arg("refinement_ratio"), py::arg("coarse_cell_volume"));
-  module.def(
-      "local_multifab_fingerprint_1d",
-      [](amrex::MultiFab const& state, int level) {
-        std::uint64_t sum = 0;
-        std::uint64_t xor_value = 0;
-        std::uint64_t cells = 0;
-        amrex::Gpu::streamSynchronize();
-        for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
-          auto const valid_box = iterator.validbox();
-          auto const values = state.const_array(iterator);
-          for (amrex::BoxIterator cell(valid_box); cell.ok(); ++cell) {
-            auto const& index = cell();
-            std::uint64_t bits = 0;
-            amrex::Real const value = values(index, 0);
-            static_assert(sizeof(bits) == sizeof(value));
-            std::memcpy(&bits, &value, sizeof(bits));
-            auto const key = mix64(
-                bits ^ mix64(static_cast<std::uint64_t>(index[0])) ^
-                mix64(static_cast<std::uint64_t>(level)));
-            sum += key;
-            xor_value ^= mix64(key + 0x517cc1b727220a95ULL);
-            ++cells;
-          }
-        }
-        return py::make_tuple(sum, xor_value, cells);
-      },
-      py::arg("state"), py::arg("level"));
-  module.def(
-      "periodic_sine_l1_error_1d",
-      [](amrex::MultiFab const& state, amrex::Real lower,
-         amrex::Real cell_width, amrex::Real time, amrex::Real velocity) {
-        amrex::Real error = 0.0;
-        amrex::Long cells = 0;
-        amrex::Gpu::streamSynchronize();
-        for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
-          auto const valid_box = iterator.validbox();
-          auto const values = state.const_array(iterator);
-          for (amrex::BoxIterator cell(valid_box); cell.ok(); ++cell) {
-            auto const& index = cell();
-            amrex::Real const x =
-                lower + (static_cast<amrex::Real>(index[0]) + 0.5) *
-                            cell_width;
-            amrex::Real const exact =
-                1.0 + 0.1 * std::sin(2.0 * std::acos(-1.0) *
-                                     (x - velocity * time));
-            error += std::abs(values(index, 0) - exact);
-            ++cells;
-          }
-        }
-        amrex::ParallelDescriptor::ReduceRealSum(error);
-        amrex::ParallelDescriptor::ReduceLongSum(cells);
-        return error / static_cast<amrex::Real>(cells);
-      },
-      py::arg("state"), py::arg("lower"), py::arg("cell_width"),
-      py::arg("time"), py::arg("velocity"));
   module.def(
       "advance_1d",
       [](std::uintptr_t api_address,

@@ -49,17 +49,20 @@ def test_native_amrcore_callbacks_allocate_and_initialize_both_levels(tmp_path) 
     compiled = simulation.compile()
     core = make_amr_core(simulation, compiled)
     assert type(core).__module__ == "pyquokka._native"
+    assert type(core._native_hierarchy).__module__ == "pyquokka._native"
+    assert not hasattr(core, "state_old")
+    assert not hasattr(core, "state_new")
     core.init_from_scratch(0.0)
     try:
         assert core.finest_level == 1
-        assert set(core.state_old) == {0, 1}
-        assert core.state_old[0].min(0) > 0.89
-        assert core.state_old[0].max(0) < 1.11
-        assert core.state_old[1].min(0) > 0.89
-        assert core.state_old[1].max(0) < 1.11
+        assert core.fine_coarse_bounds is not None
+        assert 0 <= core.fine_coarse_bounds[0] < core.fine_coarse_bounds[1] <= 64
+        assert core.level_min(0) > 0.89
+        assert core.level_max(0) < 1.11
+        assert core.level_min(1) > 0.89
+        assert core.level_max(1) < 1.11
     finally:
-        core.clear_level(1)
-        core.clear_level(0)
+        core.clear()
 
 
 def test_conservative_interpolation_preserves_cell_average_integral() -> None:

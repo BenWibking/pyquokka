@@ -167,45 +167,6 @@ class NativeComponent:
             _native.composite_mass_1d(self.api_pointer, data, mask, cell_volume)
         )
 
-    def composite_mass_multifab(self, state: Any, cell_volume: float) -> float:
-        if self.contract.kind is not ComponentKind.DIAGNOSTIC:
-            raise PluginError(
-                "composite_mass_multifab is only available on diagnostics"
-            )
-        from . import _native
-
-        return float(
-            _native.composite_mass_multifab_1d(
-                self.api_pointer, state, cell_volume
-            )
-        )
-
-    def composite_mass_two_levels(
-        self,
-        coarse_state: Any,
-        fine_state: Any,
-        coarse_geometry: Any,
-        refinement_ratio: int,
-        coarse_cell_volume: float,
-    ) -> float:
-        if self.contract.kind is not ComponentKind.DIAGNOSTIC:
-            raise PluginError(
-                "composite_mass_two_levels is only available on diagnostics"
-            )
-        from . import _native
-
-        return float(
-            _native.composite_mass_two_levels_1d(
-                self.api_pointer,
-                coarse_state,
-                fine_state,
-                coarse_geometry,
-                refinement_ratio,
-                coarse_cell_volume,
-            )
-        )
-
-
 @dataclass
 class LoadedPlugin:
     distribution: PluginDistribution

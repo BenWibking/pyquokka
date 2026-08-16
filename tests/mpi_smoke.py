@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import shutil
+import tempfile
 from pathlib import Path
 
 from mpi4py import MPI
@@ -9,8 +11,20 @@ from helpers import make_simulation
 
 def main() -> None:
     comm = MPI.COMM_WORLD
-    simulation = make_simulation(Path("mpi-smoke-output"), steering=False)
+    root = comm.bcast(
+        tempfile.mkdtemp(prefix="pyquokka-mpi-smoke-") if comm.rank == 0 else None,
+        root=0,
+    )
+    simulation = make_simulation(Path(root) / "source", steering=True)
     result = simulation.run(stop_time=0.1)
+    if len(result.checkpoints) != 1:
+        raise RuntimeError(
+            f"two-rank run produced unexpected checkpoints: {result.checkpoints}"
+        )
+    restarted = make_simulation(Path(root) / "restarted", steering=True)
+    restart_result = restarted.run(stop_time=0.1, restart=result.checkpoints[0])
+    if restart_result.state != result.state:
+        raise RuntimeError("two-rank checkpoint restart changed the AMR state")
     records = comm.allgather(
         (
             simulation.compile().plan_hash,
@@ -36,6 +50,9 @@ def main() -> None:
             f"state={records[0][1]}/{records[0][2]} "
             f"mass={records[0][3]:.17g}"
         )
+    comm.barrier()
+    if comm.rank == 0:
+        shutil.rmtree(root)
 
 
 if __name__ == "__main__":

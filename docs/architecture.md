@@ -46,26 +46,33 @@ package recomputes that tree hash whenever an independent plugin configures.
 
 ## State and execution
 
-The C++ `NativeAmrCore` owns one old and one new AMReX `MultiFab` per level.
+The C++ `AmrHierarchy` owns one old and one new AMReX `MultiFab` per level.
 Initial-condition callbacks receive callback-scoped, rank-local zero-copy
 NumPy views into those native allocations; tagging callbacks are similarly
 leased and cannot participate in timestep scheduling. Those distributed
 `MultiFab`s are the authoritative execution state.
 
-The C++ runtime owns timestep selection, execution-plan traversal, subcycling,
-FillPatch, flux-register accounting, reflux, average-down, diagnostic timing,
-steering-safe-point ordering, checkpoint ordering, state commits, and restart
-progression. Python steering and initialization functions are leaf callbacks;
-checkpoint metadata formatting and Python package discovery are adapters called
-at explicit native boundaries. A full level is never materialized as a NumPy
-array.
+The C++ `RunSession` owns timestep selection, execution-plan traversal,
+subcycling, FillPatch, flux-register accounting, reflux, average-down,
+diagnostics and their output history, steering command validation and replay,
+MPI consensus and reductions, checkpoint ordering, state commits, restart
+progression, and result construction. Native RAII also owns AMReX process
+lifetime when the caller has not already initialized it. Python steering and
+initialization functions are leaf callbacks; Python package discovery and
+provenance formatting are adapters called at explicit native seams. The native
+`CheckpointManager` owns directory creation, safe-point headers, hierarchy
+metadata, collective `VisMF` I/O, identity verification, and state-slot
+restoration. A full level is never materialized as a NumPy array.
 
-The native boundary is a typed host protocol. Python constructs one
-`ExecutionHost` per run carrying the state slots, geometries, parameter
-tables, timestep API, and the registered leaf callbacks; steering flags are
-shared C++ values on that host. State initialization and restart restoration
-run in Python before the executor starts, and the executor performs all AMReX
-data motion as direct C++ calls over host state.
+The native boundary is a typed session protocol. Python constructs one
+`RunSession` adapter per run carrying a reference to the native hierarchy,
+component parameters, native plugin APIs, identities, and registered leaf
+callbacks. The C++ hierarchy owns the level slots, geometries, face fluxes, and
+flux register. Python adapts initialization and steering callbacks and maps the
+native outcome to user-facing dataclasses, but it does not execute runtime
+policy, assemble or restore hierarchy state, or expose authoritative level
+slots. The session performs all AMReX data motion as direct C++ calls over that
+native hierarchy.
 
 The two-level executor retains coarse old/new data through both fine substeps,
 uses temporal interpolation for the second `FillPatch`, accumulates time-

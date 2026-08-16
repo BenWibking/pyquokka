@@ -1,20 +1,19 @@
-// ABOUTME: Defines the typed host interface between Python and the native executor.
-// ABOUTME: The executor traverses bound plan nodes over host state, calling only
-// ABOUTME: documented Python leaf callbacks through the host protocol.
+// ABOUTME: Adapts Python case objects and leaf callbacks to native RunSession.
+// ABOUTME: Runtime policy, histories, MPI collectives, and results remain
+// native.
 #include "execution_bindings.hpp"
 
-#include "graph.hpp"
-#include "native_kernels.hpp"
-
-#include <pyquokka/plugin_abi.hpp>
+#include "amr_hierarchy.hpp"
+#include "execution_runtime.hpp"
 
 #include <pybind11/stl.h>
 
-#include <algorithm>
-#include <cmath>
-#include <limits>
-#include <stdexcept>
+#include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace py = pybind11;
 
@@ -22,305 +21,421 @@ namespace pyquokka::native {
 
 namespace {
 
-double bound_velocity(py::dict const &parameters) {
-  return py::cast<double>(py::cast<py::sequence>(parameters["velocity"])[0]);
+compiler::Value value_from_python(py::handle value) {
+  if (value.is_none()) {
+    return nullptr;
+  }
+  if (py::isinstance<py::bool_>(value)) {
+    return py::cast<bool>(value);
+  }
+  if (py::isinstance<py::int_>(value)) {
+    return py::cast<std::int64_t>(value);
+  }
+  if (py::isinstance<py::float_>(value)) {
+    return py::cast<double>(value);
+  }
+  if (py::isinstance<py::str>(value)) {
+    return py::cast<std::string>(value);
+  }
+  if (py::isinstance<py::dict>(value)) {
+    compiler::Value::Object result;
+    for (auto const &[key, child] : py::reinterpret_borrow<py::dict>(value)) {
+      result.emplace(py::cast<std::string>(key), value_from_python(child));
+    }
+    return result;
+  }
+  if (py::isinstance<py::sequence>(value)) {
+    compiler::Value::Array result;
+    for (auto const &child : py::reinterpret_borrow<py::sequence>(value)) {
+      result.push_back(value_from_python(child));
+    }
+    return result;
+  }
+  throw py::type_error("runtime values must be JSON-compatible");
+}
+
+py::object value_to_python(compiler::Value const &value) {
+  return std::visit(
+      [](auto const &item) -> py::object {
+        using T = std::decay_t<decltype(item)>;
+        if constexpr (std::is_same_v<T, std::nullptr_t>) {
+          return py::none();
+        } else if constexpr (std::is_same_v<T, compiler::Value::Array>) {
+          py::list result;
+          for (auto const &child : item) {
+            result.append(value_to_python(child));
+          }
+          return std::move(result);
+        } else if constexpr (std::is_same_v<T, compiler::Value::Object>) {
+          py::dict result;
+          for (auto const &[key, child] : item) {
+            result[py::str(key)] = value_to_python(child);
+          }
+          return std::move(result);
+        } else {
+          return py::cast(item);
+        }
+      },
+      value.storage);
+}
+
+std::vector<runtime::ParameterBinding>
+parameter_bindings(py::dict const &components) {
+  std::vector<runtime::ParameterBinding> result;
+  for (auto const &[instance_key, instance_handle] : components) {
+    std::string const instance_id = py::cast<std::string>(instance_key);
+    py::object instance = py::reinterpret_borrow<py::object>(instance_handle);
+    py::dict values = py::cast<py::dict>(instance.attr("parameters"));
+    py::dict policies =
+        py::cast<py::dict>(instance.attr("contract").attr("parameters"));
+    for (auto const &[name_handle, value_handle] : values) {
+      std::string const name = py::cast<std::string>(name_handle);
+      py::object policy =
+          py::reinterpret_borrow<py::object>(policies[py::str(name)]);
+      py::object mutable_at = policy.attr("mutable_at");
+      compiler::Value native_value;
+      try {
+        native_value = value_from_python(value_handle);
+      } catch (py::type_error const &) {
+        if (mutable_at.is_none()) {
+          continue;
+        }
+        throw;
+      }
+      result.push_back(runtime::ParameterBinding{
+          instance_id,
+          name,
+          std::move(native_value),
+          mutable_at.is_none()
+              ? std::nullopt
+              : std::optional(py::cast<std::string>(mutable_at)),
+      });
+    }
+  }
+  return result;
+}
+
+py::dict diagnostic_to_python(runtime::DiagnosticRecord const &record) {
+  py::dict result;
+  result["coarse_step"] = record.coarse_step;
+  result["time"] = record.time;
+  result["mass"] = record.mass;
+  result["relative_mass_error"] = record.relative_mass_error;
+  return result;
+}
+
+py::dict steering_to_python(runtime::SteeringEvent const &event) {
+  py::dict result;
+  result["coarse_step"] = event.coarse_step;
+  result["time"] = event.time;
+  result["safe_point"] = event.safe_point;
+  switch (event.kind) {
+  case runtime::SteeringCommandKind::SetParameter:
+    result["command"] = "SetParameter";
+    result["component"] = event.component_id;
+    result["parameter"] = event.parameter;
+    result["old"] = value_to_python(event.old_value);
+    result["new"] = value_to_python(event.new_value);
+    break;
+  case runtime::SteeringCommandKind::SetDiagnosticInterval:
+    result["command"] = "SetDiagnosticInterval";
+    result["component"] = event.component_id;
+    result["old"] = value_to_python(event.old_value);
+    result["new"] = value_to_python(event.new_value);
+    break;
+  case runtime::SteeringCommandKind::RequestCheckpoint:
+    result["command"] = "RequestCheckpoint";
+    break;
+  case runtime::SteeringCommandKind::RequestStop:
+    result["command"] = "RequestStop";
+    break;
+  }
+  return result;
+}
+
+runtime::DiagnosticRecord diagnostic_from_python(py::handle value) {
+  py::dict record = py::cast<py::dict>(value);
+  return {
+      py::cast<int>(record["coarse_step"]),
+      py::cast<double>(record["time"]),
+      py::cast<double>(record["mass"]),
+      py::cast<double>(record["relative_mass_error"]),
+  };
+}
+
+runtime::SteeringEvent steering_from_python(py::handle value) {
+  py::dict event = py::cast<py::dict>(value);
+  std::string const command = py::cast<std::string>(event["command"]);
+  runtime::SteeringEvent result;
+  result.coarse_step = py::cast<int>(event["coarse_step"]);
+  result.time = py::cast<double>(event["time"]);
+  result.safe_point = py::cast<std::string>(event["safe_point"]);
+  if (command == "SetParameter") {
+    result.kind = runtime::SteeringCommandKind::SetParameter;
+    result.component_id = py::cast<std::string>(event["component"]);
+    result.parameter = py::cast<std::string>(event["parameter"]);
+    result.old_value = value_from_python(event["old"]);
+    result.new_value = value_from_python(event["new"]);
+  } else if (command == "SetDiagnosticInterval") {
+    result.kind = runtime::SteeringCommandKind::SetDiagnosticInterval;
+    result.component_id = py::cast<std::string>(event["component"]);
+    result.parameter = "every";
+    result.old_value = value_from_python(event["old"]);
+    result.new_value = value_from_python(event["new"]);
+  } else if (command == "RequestCheckpoint") {
+    result.kind = runtime::SteeringCommandKind::RequestCheckpoint;
+  } else if (command == "RequestStop") {
+    result.kind = runtime::SteeringCommandKind::RequestStop;
+  } else {
+    throw py::value_error("checkpoint contains an unknown steering command");
+  }
+  return result;
+}
+
+py::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
+  py::dict result;
+  result["cells"] = summary.cells;
+  result["local_cells"] = summary.local_cells;
+  result["fingerprint"] = summary.fingerprint;
+  return result;
 }
 
 } // namespace
 
-// The complete, typed protocol between the Python runtime and the native
-// executor. Python constructs the host once per run with named arguments;
-// the executor reads state slots and geometry directly as AMReX C++ types,
-// mutates the steering flags in place, and invokes the registered leaf
-// callbacks for diagnostics, steering, checkpoints, and summaries.
-class ExecutionHost {
+class PythonRunSession {
 public:
-  ExecutionHost(pyquokka::compiler::ExecutionPlan const &plan,
-                py::dict state_old, py::dict state_new, py::dict face_flux,
-                py::object flux_register, py::list geometries,
-                py::list periodicities, double coarse_dx, int ratio,
-                std::uintptr_t operator_api,
-                py::dict operator_parameters, py::dict diagnostic_parameters,
-                py::list dt_history, py::object record_diagnostic,
-                py::object steering_commands, py::object apply_command,
-                py::object checkpoint, py::object state_summary)
-      : plan_(plan), state_old_(std::move(state_old)),
-        state_new_(std::move(state_new)), face_flux_(std::move(face_flux)),
-        flux_register_(std::move(flux_register)),
-        geometries_(std::move(geometries)),
-        periodicities_(std::move(periodicities)), coarse_dx_(coarse_dx),
-        ratio_(ratio), operator_api_(operator_api),
-        operator_parameters_(std::move(operator_parameters)),
-        diagnostic_parameters_(std::move(diagnostic_parameters)),
-        dt_history_(std::move(dt_history)),
-        record_diagnostic_(std::move(record_diagnostic)),
-        steering_commands_(std::move(steering_commands)),
-        apply_command_(std::move(apply_command)),
-        checkpoint_(std::move(checkpoint)),
-        state_summary_(std::move(state_summary)) {
-    if (plan.bound_nodes.empty()) {
-      throw py::value_error("execution plan carries no bound nodes");
-    }
-    if (!(coarse_dx > 0.0)) {
-      throw py::value_error("coarse cell width must be positive");
-    }
-    if (ratio < 1) {
-      throw py::value_error("refinement ratio must be positive");
-    }
-    if (operator_api == 0) {
-      throw py::value_error("operator registered a null component API");
-    }
-    int levels = 0;
-    for (auto const &node : plan.bound_nodes) {
-      levels = std::max(levels, node.level + 1);
-    }
-    if (geometries_.size() != levels || periodicities_.size() != levels) {
-      throw py::value_error("host must carry one geometry per plan level");
-    }
+  PythonRunSession(compiler::ExecutionPlan const &plan, py::object amr_core,
+                   std::uintptr_t operator_api, std::uintptr_t diagnostic_api,
+                   py::object operator_instance, py::object diagnostic_instance,
+                   py::dict components, py::tuple steering_handlers,
+                   std::string output_directory,
+                   std::string software_manifest_json,
+                   std::string simulation_plan_json, std::string plan_hash)
+      : amr_core_(std::move(amr_core)), components_(std::move(components)),
+        steering_handlers_(std::move(steering_handlers)),
+        operator_instance_id_(
+            py::cast<std::string>(operator_instance.attr("instance_id"))),
+        diagnostic_instance_id_(
+            py::cast<std::string>(diagnostic_instance.attr("instance_id"))) {
     auto steering = py::module_::import("pyquokka.steering");
-    safe_point_ = steering.attr("SafePoint");
-    status_ = steering.attr("Status");
+    safe_point_type_ = steering.attr("SafePoint");
+    status_type_ = steering.attr("Status");
+    set_parameter_type_ = steering.attr("SetParameter");
+    set_diagnostic_interval_type_ = steering.attr("SetDiagnosticInterval");
+    request_checkpoint_type_ = steering.attr("RequestCheckpoint");
+    request_stop_type_ = steering.attr("RequestStop");
+
+    runtime::RunCallbacks callbacks;
+    callbacks.steering_commands = [this](int step, double time,
+                                         std::string_view safe_point) {
+      return steering_commands(step, time, safe_point);
+    };
+    session_ = std::make_unique<runtime::RunSession>(
+        plan,
+        py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
+        operator_api, diagnostic_api, operator_instance_id_,
+        diagnostic_instance_id_, parameter_bindings(components_),
+        std::move(output_directory), std::move(software_manifest_json),
+        std::move(simulation_plan_json), std::move(plan_hash),
+        std::move(callbacks));
   }
 
-  bool checkpoint_requested = false;
-  bool stop_requested = false;
+  double initialize() { return session_->initialize(); }
 
-  // Executor state. Public to this translation unit's traversal helpers;
-  // pybind exposes only the steering flags above.
-  pyquokka::compiler::ExecutionPlan const &plan_;
-  py::dict state_old_;
-  py::dict state_new_;
-  py::dict face_flux_;
-  py::object flux_register_;
-  py::list geometries_;
-  py::list periodicities_;
-  double coarse_dx_;
-  int ratio_;
-  std::uintptr_t operator_api_;
-  py::dict operator_parameters_;
-  py::dict diagnostic_parameters_;
-  py::list dt_history_;
-  py::object record_diagnostic_;
-  py::object steering_commands_;
-  py::object apply_command_;
-  py::object checkpoint_;
-  py::object state_summary_;
-  py::object safe_point_;
-  py::object status_;
+  py::tuple restore(std::string const &path) {
+    runtime::RestartRecord const record = session_->restore_fields(path);
+    py::object json = py::module_::import("json");
+    py::dict header =
+        py::cast<py::dict>(json.attr("loads")(record.header_json));
+    py::list diagnostics =
+        py::cast<py::list>(json.attr("loads")(record.diagnostics_json));
+    std::vector<runtime::DiagnosticRecord> native_diagnostics;
+    native_diagnostics.reserve(diagnostics.size());
+    for (py::handle item : diagnostics) {
+      native_diagnostics.push_back(diagnostic_from_python(item));
+    }
+    std::vector<runtime::SteeringEvent> native_steering;
+    for (std::string const &line : split_lines(record.steering_log_jsonl)) {
+      if (!line.empty()) {
+        native_steering.push_back(
+            steering_from_python(json.attr("loads")(line)));
+      }
+    }
+    session_->load_restart_history(std::move(native_diagnostics),
+                                   std::move(native_steering));
+    sync_parameters();
+    return py::make_tuple(py::cast<int>(header["coarse_step"]),
+                          py::cast<double>(header["time"]),
+                          py::cast<double>(header["initial_mass"]));
+  }
+
+  py::dict run(double stop_time, int start_step, double start_time,
+               double initial_mass) {
+    auto const outcome =
+        session_->run(stop_time, start_step, start_time, initial_mass);
+    sync_parameters();
+    return outcome_to_python(outcome);
+  }
+
+  bool checkpoint_requested() const { return session_->checkpoint_requested(); }
+  void set_checkpoint_requested(bool value) {
+    session_->set_checkpoint_requested(value);
+  }
+  bool stop_requested() const { return session_->stop_requested(); }
+  void set_stop_requested(bool value) { session_->set_stop_requested(value); }
+
+private:
+  static std::vector<std::string> split_lines(std::string const &value) {
+    std::vector<std::string> result;
+    std::size_t start = 0;
+    while (start <= value.size()) {
+      auto const end = value.find('\n', start);
+      result.push_back(value.substr(start, end - start));
+      if (end == std::string::npos) {
+        break;
+      }
+      start = end + 1;
+    }
+    return result;
+  }
+
+  std::vector<runtime::SteeringCommand>
+  steering_commands(int step, double time, std::string_view safe_point_name) {
+    py::object safe_point = safe_point_type_(std::string(safe_point_name));
+    py::object status = status_type_(step, time, safe_point);
+    std::vector<runtime::SteeringCommand> result;
+    for (py::handle registration_handle : steering_handlers_) {
+      py::object registration =
+          py::reinterpret_borrow<py::object>(registration_handle);
+      py::object registered_safe_point = registration.attr("safe_point");
+      if (!registered_safe_point.equal(safe_point)) {
+        continue;
+      }
+      py::object returned = registration.attr("callback")(status);
+      if (returned.is_none()) {
+        continue;
+      }
+      for (py::handle command :
+           py::reinterpret_borrow<py::sequence>(returned)) {
+        result.push_back(command_from_python(command));
+      }
+    }
+    return result;
+  }
+
+  runtime::SteeringCommand command_from_python(py::handle handle) const {
+    py::object command = py::reinterpret_borrow<py::object>(handle);
+    if (py::isinstance(command, set_parameter_type_)) {
+      return {
+          runtime::SteeringCommandKind::SetParameter,
+          py::cast<std::string>(command.attr("component").attr("instance_id")),
+          py::cast<std::string>(command.attr("name")),
+          value_from_python(command.attr("value"))};
+    }
+    if (py::isinstance(command, set_diagnostic_interval_type_)) {
+      return {
+          runtime::SteeringCommandKind::SetDiagnosticInterval,
+          py::cast<std::string>(command.attr("diagnostic").attr("instance_id")),
+          "every", value_from_python(command.attr("every"))};
+    }
+    if (py::isinstance(command, request_checkpoint_type_)) {
+      return {runtime::SteeringCommandKind::RequestCheckpoint};
+    }
+    if (py::isinstance(command, request_stop_type_)) {
+      return {runtime::SteeringCommandKind::RequestStop};
+    }
+    throw py::type_error("unsupported steering command");
+  }
+
+  void sync_parameters() {
+    for (auto const &[instance_key, instance_handle] : components_) {
+      std::string const instance_id = py::cast<std::string>(instance_key);
+      py::object instance = py::reinterpret_borrow<py::object>(instance_handle);
+      py::dict values = py::cast<py::dict>(instance.attr("parameters"));
+      for (auto const &[name_handle, ignored] : values) {
+        (void)ignored;
+        std::string const name = py::cast<std::string>(name_handle);
+        try {
+          values[py::str(name)] =
+              value_to_python(session_->parameter(instance_id, name));
+        } catch (std::out_of_range const &) {
+        }
+      }
+    }
+  }
+
+  static py::dict outcome_to_python(runtime::RunOutcome const &outcome) {
+    py::dict result;
+    result["final_time"] = outcome.final_time;
+    result["coarse_steps"] = outcome.coarse_steps;
+    py::dict state;
+    state["coarse"] = level_summary_to_python(outcome.state.coarse);
+    state["fine"] =
+        outcome.state.fine
+            ? py::object(level_summary_to_python(*outcome.state.fine))
+            : py::none();
+    state["fine_coarse_bounds"] =
+        outcome.state.fine_coarse_bounds
+            ? py::object(
+                  py::make_tuple(outcome.state.fine_coarse_bounds->first,
+                                 outcome.state.fine_coarse_bounds->second))
+            : py::none();
+    result["state"] = std::move(state);
+    py::list diagnostics;
+    for (auto const &record : outcome.diagnostics) {
+      diagnostics.append(diagnostic_to_python(record));
+    }
+    result["diagnostics"] = std::move(diagnostics);
+    result["dt_history"] = outcome.dt_history;
+    py::list steering;
+    for (auto const &event : outcome.steering_log) {
+      steering.append(steering_to_python(event));
+    }
+    result["steering_log"] = std::move(steering);
+    py::list checkpoints;
+    for (auto const &path : outcome.checkpoints) {
+      checkpoints.append(path.string());
+    }
+    result["checkpoints"] = std::move(checkpoints);
+    result["reference_l1_error"] = outcome.reference_l1_error;
+    return result;
+  }
+
+  py::object amr_core_;
+  py::dict components_;
+  py::tuple steering_handlers_;
+  std::string operator_instance_id_;
+  std::string diagnostic_instance_id_;
+  py::object safe_point_type_;
+  py::object status_type_;
+  py::object set_parameter_type_;
+  py::object set_diagnostic_interval_type_;
+  py::object request_checkpoint_type_;
+  py::object request_stop_type_;
+  std::unique_ptr<runtime::RunSession> session_;
 };
 
-namespace {
-
-bool has_fine_level(ExecutionHost const &host) {
-  return !host.flux_register_.is_none();
-}
-
-amrex::MultiFab &level_state(py::dict const &states, py::object const &key) {
-  return py::cast<amrex::MultiFab &>(states[key]);
-}
-
-amrex::Geometry &level_geometry(ExecutionHost const &host, int level) {
-  return py::cast<amrex::Geometry &>(host.geometries_[level]);
-}
-
-// One full traversal of the bound plan: data motion and kernels for the coarse
-// step, then diagnostics, steering, checkpoint, and the state commit. All AMReX
-// operations run as direct C++ calls over host state.
-void traverse_coarse_step(ExecutionHost &host, double dt, int next_step,
-                          double next_time, double initial_mass) {
-  using pyquokka::compiler::NodeOp;
-  auto const level_key = [](int level) { return py::int_(level); };
-  amrex::MultiFab &coarse_old =
-      level_state(host.state_old_, level_key(0));
-  amrex::MultiFab &coarse_new =
-      level_state(host.state_new_, level_key(0));
-  double const velocity = bound_velocity(host.operator_parameters_);
-
-  for (auto const &node : host.plan_.bound_nodes) {
-    switch (node.op) {
-    case NodeOp::BeginCoarseStep:
-      break;
-    case NodeOp::ZeroFluxRegister:
-      if (has_fine_level(host)) {
-        py::cast<FluxRegister1D &>(host.flux_register_).reset();
-      }
-      break;
-    case NodeOp::FillGhosts: {
-      amrex::MultiFab &state =
-          level_state(host.state_old_, level_key(node.level));
-      state.FillBoundary(
-          level_geometry(host, node.level).periodicity());
-      break;
-    }
-    case NodeOp::Advance: {
-      if (!node.dt_scale) {
-        throw std::runtime_error("advance node has no bound timestep");
-      }
-      amrex::MultiFab &old_state =
-          level_state(host.state_old_, level_key(node.level));
-      amrex::MultiFab &next_state =
-          level_state(host.state_new_, level_key(node.level));
-      amrex::MultiFab &flux =
-          level_state(host.face_flux_, level_key(node.level));
-      double const level_dt = dt * *node.dt_scale;
-      advance_multifab_1d(host.operator_api_, old_state, next_state, flux,
-                          node.level == 0
-                              ? host.coarse_dx_
-                              : host.coarse_dx_ / host.ratio_,
-                          level_dt, velocity);
-      if (node.level == 0) {
-        if (has_fine_level(host)) {
-          py::cast<FluxRegister1D &>(host.flux_register_)
-              .add_coarse(flux, dt);
-        }
-      } else {
-        py::cast<FluxRegister1D &>(host.flux_register_).add_fine(flux,
-                                                                 level_dt);
-      }
-      break;
-    }
-    case NodeOp::FillPatch: {
-      if (node.level != 1 || !has_fine_level(host)) {
-        throw std::runtime_error(
-            "fill patch requires the fine level of a two-level plan");
-      }
-      amrex::MultiFab &fine_old =
-          level_state(host.state_old_, level_key(node.level));
-      double const fill_time =
-          (node.time_offset ? *node.time_offset : 0.0) * dt;
-      fill_patch_two_levels_1d(fine_old, fill_time, coarse_old, 0.0,
-                               coarse_new, dt, fill_time,
-                               level_geometry(host, 0),
-                               level_geometry(host, node.level),
-                               host.ratio_);
-      break;
-    }
-    case NodeOp::CommitFineSubstep: {
-      py::object const key = level_key(node.level);
-      py::object previous_old = host.state_old_[key];
-      host.state_old_[key] = host.state_new_[key];
-      host.state_new_[key] = previous_old;
-      break;
-    }
-    case NodeOp::Reflux:
-      py::cast<FluxRegister1D &>(host.flux_register_)
-          .reflux(coarse_new, level_geometry(host, 0));
-      break;
-    case NodeOp::AverageDown:
-      if (!has_fine_level(host)) {
-        throw std::runtime_error("average down requires a fine level");
-      }
-      average_down_1d(level_state(host.state_old_, level_key(1)), coarse_new,
-                      level_geometry(host, 1), level_geometry(host, 0),
-                      host.ratio_);
-      break;
-    case NodeOp::Diagnostics: {
-      int const interval =
-          py::cast<int>(host.diagnostic_parameters_["every"]);
-      if (next_step % interval == 0) {
-        host.record_diagnostic_(py::arg("step") = next_step,
-                                py::arg("time") = next_time,
-                                py::arg("initial_mass") = initial_mass,
-                                py::arg("coarse_state") =
-                                    host.state_new_[level_key(0)]);
-      }
-      break;
-    }
-    case NodeOp::SteeringSafePoint: {
-      if (!node.safe_point) {
-        throw std::runtime_error("steering node has no safe point");
-      }
-      py::object safe_point = host.safe_point_(*node.safe_point);
-      py::object status =
-          host.status_(next_step, next_time, safe_point);
-      for (py::handle command : host.steering_commands_(status)) {
-        host.apply_command_(command, status);
-      }
-      break;
-    }
-    case NodeOp::OptionalCheckpoint:
-      if (host.checkpoint_requested) {
-        host.checkpoint_(next_step, next_time, initial_mass,
-                         py::arg("coarse_state") =
-                             host.state_new_[level_key(0)]);
-      }
-      break;
-    case NodeOp::CommitCoarseStep: {
-      py::object const key = level_key(node.level);
-      py::object previous_old = host.state_old_[key];
-      host.state_old_[key] = host.state_new_[key];
-      host.state_new_[key] = previous_old;
-      break;
-    }
-    }
-  }
-}
-
-} // namespace
-
-py::dict run_execution(ExecutionHost &host, double stop_time, int start_step,
-                       double start_time, double initial_mass) {
-  if (stop_time <= 0.0)
-    throw py::value_error("stop_time must be positive");
-
-  auto const &api = *reinterpret_cast<pyquokka_advection_api_v1 const *>(
-      host.operator_api_);
-  if (api.api_version != 1 || api.dt_constraint == nullptr) {
-    throw py::value_error("operator registered an incompatible component API");
-  }
-
-  int step = start_step;
-  double time = start_time;
-  double const epsilon =
-      16.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, stop_time);
-
-  while (time < stop_time - epsilon && !host.stop_requested) {
-    double const velocity = bound_velocity(host.operator_parameters_);
-    double const cfl = py::cast<double>(host.operator_parameters_["cfl"]);
-    double dt = api.dt_constraint(host.coarse_dx_, velocity, cfl);
-    if (!std::isfinite(dt) || dt <= 0.0) {
-      throw py::value_error("operator produced an invalid timestep");
-    }
-    dt = std::min(dt, stop_time - time);
-    host.dt_history_.append(dt);
-    traverse_coarse_step(host, dt, step + 1, time + dt, initial_mass);
-    time += dt;
-    ++step;
-  }
-
-  py::dict outcome;
-  outcome["final_time"] = time;
-  outcome["coarse_steps"] = step;
-  outcome["state"] = host.state_summary_();
-  return outcome;
-}
-
 void bind_native_execution(py::module_ &module) {
-  py::class_<ExecutionHost>(module, "ExecutionHost")
-      .def(py::init<pyquokka::compiler::ExecutionPlan const &, py::dict,
-                    py::dict, py::dict, py::object, py::list, py::list, double,
-                    int, std::uintptr_t, py::dict, py::dict, py::list,
-                    py::object, py::object, py::object, py::object,
-                    py::object>(),
-           py::arg("plan"), py::arg("state_old"), py::arg("state_new"),
-           py::arg("face_flux"), py::arg("flux_register"),
-           py::arg("geometries"), py::arg("periodicities"),
-           py::arg("coarse_dx"), py::arg("ratio"), py::arg("operator_api"),
-           py::arg("operator_parameters"), py::arg("diagnostic_parameters"),
-           py::arg("dt_history"), py::arg("record_diagnostic"),
-           py::arg("steering_commands"), py::arg("apply_command"),
-           py::arg("checkpoint"), py::arg("state_summary"))
-      .def_readwrite("checkpoint_requested",
-                     &ExecutionHost::checkpoint_requested)
-      .def_readwrite("stop_requested", &ExecutionHost::stop_requested);
-  module.def("run_execution",
-             [](ExecutionHost &host, double stop_time, int start_step,
-                double start_time, double initial_mass) {
-               return run_execution(host, stop_time, start_step, start_time,
-                                    initial_mass);
-             },
-             py::arg("host"), py::arg("stop_time"), py::arg("start_step"),
-             py::arg("start_time"), py::arg("initial_mass"));
+  py::class_<PythonRunSession>(module, "RunSession")
+      .def(py::init<compiler::ExecutionPlan const &, py::object, std::uintptr_t,
+                    std::uintptr_t, py::object, py::object, py::dict, py::tuple,
+                    std::string, std::string, std::string, std::string>(),
+           py::arg("plan"), py::arg("amr_core"), py::arg("operator_api"),
+           py::arg("diagnostic_api"), py::arg("operator_instance"),
+           py::arg("diagnostic_instance"), py::arg("components"),
+           py::arg("steering_handlers"), py::arg("output_directory"),
+           py::arg("software_manifest_json"), py::arg("simulation_plan_json"),
+           py::arg("plan_hash"))
+      .def("initialize", &PythonRunSession::initialize)
+      .def("restore", &PythonRunSession::restore, py::arg("path"))
+      .def("run", &PythonRunSession::run, py::arg("stop_time"),
+           py::arg("start_step"), py::arg("start_time"),
+           py::arg("initial_mass"))
+      .def_property("checkpoint_requested",
+                    &PythonRunSession::checkpoint_requested,
+                    &PythonRunSession::set_checkpoint_requested)
+      .def_property("stop_requested", &PythonRunSession::stop_requested,
+                    &PythonRunSession::set_stop_requested);
 }
 
 } // namespace pyquokka::native

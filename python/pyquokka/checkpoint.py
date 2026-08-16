@@ -53,67 +53,14 @@ def software_manifest(
     }
 
 
-def _write_json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def write_checkpoint(
-    path: str | Path,
-    *,
+def checkpoint_identity(
     simulation: "Simulation",
     compiled: "CompiledSimulation",
-    coarse_step: int,
-    time: float,
-    initial_mass: float,
-    fine_coarse_bounds: tuple[int, int] | None,
-    diagnostics: list[dict[str, Any]],
-    steering_log: list[dict[str, Any]],
-) -> Path:
-    destination = Path(path)
-    destination.mkdir(parents=True, exist_ok=False)
-    level_zero = destination / "Level_0"
-    level_zero.mkdir()
-    _write_json(
-        level_zero / "metadata.json",
-        {"ghost_cells": 1, "time_slot": "old", "format": "AMReX_VisMF"},
+) -> tuple[str, str]:
+    return (
+        canonical_json(software_manifest(simulation, compiled)),
+        canonical_json(compiled.resolved_plan.canonical()),
     )
-    if fine_coarse_bounds is not None:
-        level_one = destination / "Level_1"
-        level_one.mkdir()
-        _write_json(
-            level_one / "metadata.json",
-            {
-                "coarse_bounds": list(fine_coarse_bounds),
-                "ghost_cells": 1,
-                "time_slot": "old",
-                "format": "AMReX_VisMF",
-            },
-        )
-    _write_json(
-        destination / "Header.json",
-        {
-            "schema": 1,
-            "checkpoint_safe_point": "AFTER_COARSE_STEP",
-            "coarse_step": coarse_step,
-            "time": time,
-            "initial_mass": initial_mass,
-            "mesh_epoch": 0,
-            "hierarchy_synchronized": True,
-            "flux_debt": 0,
-        },
-    )
-    _write_json(destination / "SoftwareManifest.json", software_manifest(simulation, compiled))
-    _write_json(destination / "SimulationPlan.json", compiled.resolved_plan.canonical())
-    _write_json(destination / "Diagnostics.json", diagnostics)
-    with (destination / "SteeringLog.jsonl").open("w", encoding="utf-8") as stream:
-        for event in steering_log:
-            stream.write(canonical_json(event) + "\n")
-    return destination
-
-
-def _compare(expected: Any, actual: Any, path: str, mismatches: list[str]) -> None:
-    if expected != actual:
-        mismatches.append(f"{path}: checkpoint={actual!r}, current={expected!r}")
 
 
 def verify_checkpoint(
@@ -124,47 +71,36 @@ def verify_checkpoint(
     plugin_manager: PluginManager | None = None,
 ) -> dict[str, Any]:
     checkpoint = Path(path)
-    manifest_path = checkpoint / "SoftwareManifest.json"
-    if not manifest_path.is_file():
-        raise CheckpointMismatchError(f"checkpoint has no {manifest_path.name}")
-    recorded = json.loads(manifest_path.read_text(encoding="utf-8"))
-    identity = sdk_identity()
-    plugins = plugin_manager or (compiled.plugin_manager if compiled else PluginManager())
-    current_plugins = plugins.software_records()
-    mismatches: list[str] = []
-    _compare(identity["sdk_build_id"], recorded.get("sdk_build_id"), "sdk_build_id", mismatches)
-    _compare(
-        identity["header_sha256"],
-        recorded.get("sdk_header_sha256"),
-        "sdk_header_sha256",
-        mismatches,
-    )
-    _compare(
-        sha256_file(runtime_library_path()),
-        recorded.get("runtime_dso_sha256"),
-        "runtime_dso_sha256",
-        mismatches,
-    )
-    _compare(current_plugins, recorded.get("plugins"), "plugins", mismatches)
     if simulation is not None and compiled is not None:
-        _compare(
-            compiled.plan_hash,
-            recorded.get("simulation_plan_sha256"),
-            "simulation_plan_sha256",
-            mismatches,
+        from . import _native
+
+        manifest_json, plan_json = checkpoint_identity(simulation, compiled)
+        try:
+            _native.inspect_checkpoint(str(checkpoint), manifest_json, plan_json)
+        except _native.NativeCheckpointMismatchError as exc:
+            raise CheckpointMismatchError(str(exc)) from exc
+        return json.loads(
+            (checkpoint / "SoftwareManifest.json").read_text(encoding="utf-8")
         )
-        _compare(
-            simulation_script_sha256(simulation, compiled),
-            recorded.get("simulation_script_sha256"),
-            "simulation_script_sha256",
-            mismatches,
+
+    manifest_path = checkpoint / "SoftwareManifest.json"
+    identity = sdk_identity()
+    plugins = plugin_manager or (
+        compiled.plugin_manager if compiled else PluginManager()
+    )
+    from . import _native
+
+    try:
+        _native.verify_checkpoint_identity(
+            str(checkpoint),
+            identity["sdk_build_id"],
+            identity["header_sha256"],
+            sha256_file(runtime_library_path()),
+            canonical_json(plugins.software_records()),
         )
-    if mismatches:
-        raise CheckpointMismatchError(
-            "checkpoint identity mismatch; field data were not read:\n  - "
-            + "\n  - ".join(mismatches)
-        )
-    return recorded
+    except _native.NativeCheckpointMismatchError as exc:
+        raise CheckpointMismatchError(str(exc)) from exc
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
 
 
 def load_checkpoint(
@@ -174,8 +110,14 @@ def load_checkpoint(
     compiled: "CompiledSimulation",
 ) -> dict[str, Any]:
     checkpoint = Path(path)
-    verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
-    header = json.loads((checkpoint / "Header.json").read_text(encoding="utf-8"))
+    from . import _native
+
+    manifest_json, plan_json = checkpoint_identity(simulation, compiled)
+    try:
+        record = _native.inspect_checkpoint(str(checkpoint), manifest_json, plan_json)
+    except _native.NativeCheckpointMismatchError as exc:
+        raise CheckpointMismatchError(str(exc)) from exc
+    header = json.loads(record["header_json"])
     fine_bounds: tuple[int, int] | None = None
     fine_metadata = checkpoint / "Level_1" / "metadata.json"
     if fine_metadata.is_file():
@@ -185,15 +127,10 @@ def load_checkpoint(
         fine_bounds = tuple(int(item) for item in metadata["coarse_bounds"])
     steering_log = [
         json.loads(line)
-        for line in (checkpoint / "SteeringLog.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in record["steering_log_jsonl"].splitlines()
         if line.strip()
     ]
-    diagnostics_path = checkpoint / "Diagnostics.json"
-    diagnostics = (
-        json.loads(diagnostics_path.read_text(encoding="utf-8"))
-        if diagnostics_path.is_file()
-        else []
-    )
+    diagnostics = json.loads(record["diagnostics_json"])
     return {
         "header": header,
         "fine_bounds": fine_bounds,

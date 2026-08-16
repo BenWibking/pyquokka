@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+import pyquokka as qk
 
 from pyquokka.checkpoint import verify_checkpoint
 from pyquokka.errors import CheckpointMismatchError
@@ -51,47 +52,47 @@ def test_checkpoint_plugin_hash_mismatch_is_rejected_before_state_read(
         )
 
 
-def test_native_execution_host_validates_protocol_arguments(tmp_path: Path) -> None:
+def test_checkpoint_hierarchy_mismatch_is_rejected_before_state_read(
+    tmp_path: Path,
+) -> None:
+    simulation = make_simulation(tmp_path / "source", steering=True)
+    checkpoint = simulation.run(stop_time=0.06).checkpoints[0]
+    metadata_path = checkpoint / "Level_1" / "metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["coarse_bounds"][0] += 1
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    restarted = make_simulation(tmp_path / "restarted", steering=True)
+    with pytest.raises(CheckpointMismatchError, match="field data were not read"):
+        restarted.run(stop_time=0.1, restart=checkpoint)
+
+
+def test_existing_checkpoint_is_not_overwritten(tmp_path: Path) -> None:
+    output = tmp_path / "run"
+    make_simulation(output, steering=True).run(stop_time=0.06)
+    with pytest.raises(FileExistsError, match="checkpoint already exists"):
+        make_simulation(output, steering=True).run(stop_time=0.06)
+
+
+def test_native_run_session_applies_stop_command(tmp_path: Path) -> None:
+    simulation = make_simulation(tmp_path / "stopped", steering=False)
+
+    @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def stop_after_two_steps(status):
+        return [qk.RequestStop()] if status.coarse_step == 2 else []
+
+    result = simulation.run(stop_time=0.1)
+    assert result.coarse_steps == 2
+    assert result.final_time < 0.1
+    assert [event["command"] for event in result.steering_log] == ["RequestStop"]
+
+
+def test_native_surface_exposes_run_session_not_execution_host(tmp_path: Path) -> None:
     from pyquokka import _native
 
-    compiled = make_simulation(tmp_path, max_level=0).compile()
-
-    def make_host(**overrides):
-        arguments = {
-            "plan": compiled.execution_plan,
-            "state_old": {},
-            "state_new": {},
-            "face_flux": {},
-            "flux_register": None,
-            "geometries": [object()],
-            "periodicities": [object()],
-            "coarse_dx": 1.0 / 64,
-            "ratio": 2,
-            "operator_api": 1,
-            "operator_parameters": {"velocity": (1.0,), "cfl": 0.8},
-            "diagnostic_parameters": {"every": 1},
-            "dt_history": [],
-            "record_diagnostic": lambda **kwargs: None,
-            "steering_commands": lambda status: [],
-            "apply_command": lambda command, status: None,
-            "checkpoint": lambda *args, **kwargs: None,
-            "state_summary": lambda: None,
-        }
-        arguments.update(overrides)
-        return _native.ExecutionHost(**arguments)
-
-    host = make_host()
-    assert host.checkpoint_requested is False
-    assert host.stop_requested is False
-    host.checkpoint_requested = True
-    assert host.checkpoint_requested is True
-
-    with pytest.raises(ValueError, match="component API"):
-        make_host(operator_api=0)
-    with pytest.raises(ValueError, match="coarse"):
-        make_host(coarse_dx=0.0)
-    with pytest.raises(ValueError, match="refinement ratio"):
-        make_host(ratio=0)
+    make_simulation(tmp_path, max_level=0).compile()
+    assert hasattr(_native, "RunSession")
+    assert not hasattr(_native, "ExecutionHost")
 
 
 def test_single_level_one_period_is_first_order(tmp_path: Path) -> None:
