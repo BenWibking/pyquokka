@@ -1,3 +1,5 @@
+# ABOUTME: Builds the PyQuokka SDK: runtime library, plugin SDK target, and _native module.
+# ABOUTME: Generates the canonical SDK build identity from the public header tree hash.
 cmake_minimum_required(VERSION 3.25)
 project(PyQuokkaSDK VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -41,7 +43,12 @@ configure_file(
 
 add_library(pyquokka_runtime SHARED
   src/compiler/graph.cpp
+  src/runtime/amr_execution.cpp
+  src/runtime/amr_hierarchy.cpp
+  src/runtime/checkpoint.cpp
+  src/runtime/execution_runtime.cpp
   src/runtime/plugin_catalog.cpp
+  src/runtime/runtime_environment.cpp
   src/runtime/runtime.cpp)
 add_library(PyQuokka::RuntimeABI ALIAS pyquokka_runtime)
 target_compile_features(pyquokka_runtime PUBLIC cxx_std_20)
@@ -66,6 +73,7 @@ target_link_libraries(pyquokka_plugin_sdk INTERFACE pyquokka_runtime AMReX::amre
 
 pybind11_add_module(_native MODULE
   src/python/amr_driver_bindings.cpp
+  src/python/checkpoint_bindings.cpp
   src/python/execution_bindings.cpp
   src/python/pyquokka_module.cpp)
 target_compile_features(_native PRIVATE cxx_std_20)
@@ -104,6 +112,20 @@ install(FILES
 install(EXPORT PyQuokkaSDKTargets
   NAMESPACE PyQuokka::
   DESTINATION pyquokka/_sdk/lib/cmake/PyQuokkaSDK)
+
+enable_testing()
+add_executable(pyquokka_execution_runtime_test EXCLUDE_FROM_ALL
+  tests/cpp/test_execution_runtime.cpp)
+target_compile_features(pyquokka_execution_runtime_test PRIVATE cxx_std_20)
+target_include_directories(pyquokka_execution_runtime_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${_generated_include}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
+target_link_libraries(pyquokka_execution_runtime_test PRIVATE
+  pyquokka_runtime AMReX::amrex_1d)
+add_test(NAME execution-runtime-native
+  COMMAND pyquokka_execution_runtime_test)
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/sdk_identity.json"
   "${PYQUOKKA_SDK_IDENTITY_JSON}\n")

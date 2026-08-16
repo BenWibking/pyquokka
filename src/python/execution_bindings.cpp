@@ -1,257 +1,319 @@
+// ABOUTME: Adapts Python case objects and leaf callbacks to native RunSession.
+// ABOUTME: Runtime policy, histories, MPI collectives, and results remain
+// native.
 #include "execution_bindings.hpp"
 
-#include "graph.hpp"
-
-#include <pyquokka/plugin_abi.hpp>
+#include "amr_hierarchy.hpp"
+#include "execution_runtime.hpp"
 
 #include <pybind11/stl.h>
 
-#include <cmath>
-#include <limits>
+#include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace py = pybind11;
 
+namespace pyquokka::native {
+
 namespace {
 
-double tuple_item(py::handle object, char const *attribute, int index) {
-  return py::cast<double>(py::cast<py::tuple>(object.attr(attribute))[index]);
+compiler::Value value_from_python(py::handle value) {
+  if (value.is_none()) {
+    return nullptr;
+  }
+  if (py::isinstance<py::bool_>(value)) {
+    return py::cast<bool>(value);
+  }
+  if (py::isinstance<py::int_>(value)) {
+    return py::cast<std::int64_t>(value);
+  }
+  if (py::isinstance<py::float_>(value)) {
+    return py::cast<double>(value);
+  }
+  if (py::isinstance<py::str>(value)) {
+    return py::cast<std::string>(value);
+  }
+  if (py::isinstance<py::dict>(value)) {
+    compiler::Value::Object result;
+    for (auto const &[key, child] : py::reinterpret_borrow<py::dict>(value)) {
+      result.emplace(py::cast<std::string>(key), value_from_python(child));
+    }
+    return result;
+  }
+  if (py::isinstance<py::sequence>(value)) {
+    compiler::Value::Array result;
+    for (auto const &child : py::reinterpret_borrow<py::sequence>(value)) {
+      result.push_back(value_from_python(child));
+    }
+    return result;
+  }
+  throw py::type_error("runtime values must be JSON-compatible");
 }
 
-py::object execute_coarse_step(py::object runtime, double dt) {
-  auto simulation = runtime.attr("simulation");
-  auto domain = simulation.attr("domain");
-  auto amr = simulation.attr("amr");
-  auto const cell_counts = py::cast<py::tuple>(domain.attr("cells_tuple")(1));
-  int const cells = py::cast<int>(cell_counts[0]);
-  double const length =
-      tuple_item(domain, "upper", 0) - tuple_item(domain, "lower", 0);
-  double const coarse_dx = length / static_cast<double>(cells);
-  auto operator_parameters =
-      py::cast<py::dict>(runtime.attr("operator").attr("parameters"));
-  double const velocity = py::cast<double>(
-      py::cast<py::sequence>(operator_parameters["velocity"])[0]);
-  auto core = runtime.attr("_amr_core");
-  auto state_old = py::cast<py::dict>(core.attr("state_old"));
-  auto state_new = py::cast<py::dict>(core.attr("state_new"));
-  py::object coarse_old = state_old[py::int_(0)];
-  py::object coarse_new = state_new[py::int_(0)];
-  int const ratio = py::cast<int>(amr.attr("refinement_ratio"));
-  double const fine_dx = coarse_dx / static_cast<double>(ratio);
-  double fine_time = 0.0;
-  auto face_flux = py::cast<py::dict>(runtime.attr("_face_flux"));
-  py::object flux_register = runtime.attr("_flux_register");
-  py::object native = py::module_::import("pyquokka._native");
-  auto const &plan = py::cast<pyquokka::compiler::ExecutionPlan const &>(
-      runtime.attr("compiled").attr("execution_plan"));
-
-  for (auto const &node : plan.nodes) {
-    if (node.kind == "ZeroFluxRegister") {
-      flux_register.attr("reset")();
-    } else if (node.kind == "FillGhosts" && node.level == 0) {
-      coarse_old.attr("fill_boundary")(
-          core.attr("geom")(0).attr("periodicity")());
-    } else if (node.kind == "Advance" && node.level == 0) {
-      runtime.attr("operator")
-          .attr("native")
-          .attr("advance_multifab")(coarse_old, coarse_new,
-                                    face_flux[py::int_(0)], coarse_dx, dt,
-                                    velocity);
-      if (!flux_register.is_none()) {
-        flux_register.attr("add_coarse")(face_flux[py::int_(0)], dt);
-      }
-    } else if (node.kind == "FillPatch" && node.level == 1) {
-      py::object fine_old = state_old[py::int_(1)];
-      double const fill_time =
-          node.time == std::optional<std::string>("t+dt/2") ? 0.5 * dt : 0.0;
-      native.attr("fill_patch_two_levels_1d")(
-          fine_old, fill_time, coarse_old, 0.0, coarse_new, dt, fine_time,
-          core.attr("geom")(0), core.attr("geom")(1), ratio);
-    } else if (node.kind == "Advance" && node.level == 1) {
-      py::object fine_old = state_old[py::int_(1)];
-      py::object fine_new = state_new[py::int_(1)];
-      double const fine_dt =
-          node.dt == std::optional<std::string>("dt/2") ? dt / ratio : dt;
-      runtime.attr("operator")
-          .attr("native")
-          .attr("advance_multifab")(fine_old, fine_new, face_flux[py::int_(1)],
-                                    fine_dx, fine_dt, velocity);
-      flux_register.attr("add_fine")(face_flux[py::int_(1)], fine_dt);
-    } else if (node.kind == "CommitFineSubstep") {
-      py::object previous_old = state_old[py::int_(1)];
-      state_old[py::int_(1)] = state_new[py::int_(1)];
-      state_new[py::int_(1)] = previous_old;
-      fine_time =
-          node.time == std::optional<std::string>("t+dt/2") ? 0.5 * dt : dt;
-    } else if (node.kind == "Reflux") {
-      flux_register.attr("reflux")(coarse_new, core.attr("geom")(0));
-    } else if (node.kind == "AverageDown") {
-      native.attr("average_down_1d")(state_old[py::int_(1)], coarse_new,
-                                     core.attr("geom")(1), core.attr("geom")(0),
-                                     ratio);
-    }
-  }
-  return coarse_new;
+py::object value_to_python(compiler::Value const &value) {
+  return std::visit(
+      [](auto const &item) -> py::object {
+        using T = std::decay_t<decltype(item)>;
+        if constexpr (std::is_same_v<T, std::nullptr_t>) {
+          return py::none();
+        } else if constexpr (std::is_same_v<T, compiler::Value::Array>) {
+          py::list result;
+          for (auto const &child : item) {
+            result.append(value_to_python(child));
+          }
+          return std::move(result);
+        } else if constexpr (std::is_same_v<T, compiler::Value::Object>) {
+          py::dict result;
+          for (auto const &[key, child] : item) {
+            result[py::str(key)] = value_to_python(child);
+          }
+          return std::move(result);
+        } else {
+          return py::cast(item);
+        }
+      },
+      value.storage);
 }
 
-py::object run_execution(py::object runtime, double stop_time,
-                         py::object restart) {
-  if (stop_time <= 0.0)
-    throw py::value_error("stop_time must be positive");
-
-  auto checkpoint = py::module_::import("pyquokka.checkpoint");
-  auto steering = py::module_::import("pyquokka.steering");
-  auto runtime_module = py::module_::import("pyquokka.runtime");
-  auto pathlib = py::module_::import("pathlib");
-  py::object simulation = runtime.attr("simulation");
-  py::object compiled = runtime.attr("compiled");
-  py::object operator_instance = runtime.attr("operator");
-  py::object diagnostic = runtime.attr("diagnostic");
-  py::dict components = py::cast<py::dict>(runtime.attr("components"));
-
-  int step = 0;
-  double time = 0.0;
-  double initial_mass = 0.0;
-  if (restart.is_none()) {
-    runtime.attr("_initialize_state")();
-    initial_mass = py::cast<double>(runtime.attr("_mass")());
-    runtime.attr("_record_diagnostic")(py::arg("step") = step,
-                                       py::arg("time") = time,
-                                       py::arg("initial_mass") = initial_mass);
-  } else {
-    py::dict restored = py::cast<py::dict>(checkpoint.attr("load_checkpoint")(
-        restart, py::arg("simulation") = simulation,
-        py::arg("compiled") = compiled));
-    py::dict header = py::cast<py::dict>(restored["header"]);
-    step = py::cast<int>(header["coarse_step"]);
-    time = py::cast<double>(header["time"]);
-    initial_mass = py::cast<double>(header["initial_mass"]);
-    runtime.attr("steering_log") = py::list(restored["steering_log"]);
-    runtime.attr("diagnostics") = py::list(restored["diagnostics"]);
-    runtime.attr("_replay_steering")();
-    runtime.attr("_create_amrex_hierarchy")();
-    py::object restored_bounds =
-        py::reinterpret_borrow<py::object>(restored["fine_bounds"]);
-    py::object current_bounds = runtime.attr("_fine_coarse_bounds");
-    if (!restored_bounds.equal(current_bounds)) {
-      throw std::runtime_error(
-          "checkpoint fine hierarchy does not match the compiled hierarchy");
-    }
-    py::dict states =
-        py::cast<py::dict>(runtime.attr("_amr_core").attr("state_old"));
-    for (auto item : states) {
-      py::object level = py::reinterpret_borrow<py::object>(item.first);
-      py::object path = pathlib.attr("Path")(restart).attr("__truediv__")(
-          "Level_" + std::to_string(py::cast<int>(level)));
-      path = path.attr("__truediv__")("CellState_old");
-      runtime.attr("_amr_module")
-          .attr("VisMF")
-          .attr("Read")(py::str(path), item.second);
-      runtime.attr("_amr_core").attr("state_new")[level] =
-          py::reinterpret_borrow<py::object>(item.second).attr("copy")();
-    }
+py::dict diagnostic_to_python(runtime::DiagnosticRecord const &record) {
+  py::dict result;
+  result["coarse_step"] = record.coarse_step;
+  result["time"] = record.time;
+  result["instance_id"] = record.instance_id;
+  py::dict values;
+  for (auto const &[name, value] : record.values) {
+    values[py::str(name)] = value;
   }
+  result["values"] = std::move(values);
+  return result;
+}
 
-  auto domain = simulation.attr("domain");
-  auto cells_tuple = py::cast<py::tuple>(domain.attr("cells_tuple")(1));
-  int const cells = py::cast<int>(cells_tuple[0]);
-  double const lower = tuple_item(domain, "lower", 0);
-  double const length = tuple_item(domain, "upper", 0) - lower;
-  double const dx = length / static_cast<double>(cells);
-  double const epsilon =
-      16.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, stop_time);
-  auto const &plan = py::cast<pyquokka::compiler::ExecutionPlan const &>(
-      compiled.attr("execution_plan"));
-  auto api_pointer = py::cast<std::uintptr_t>(
-      operator_instance.attr("native").attr("api_pointer"));
-  auto const &operator_api =
-      *reinterpret_cast<pyquokka_advection_api_v1 const *>(api_pointer);
-  if (operator_api.api_version != 1 || operator_api.dt_constraint == nullptr) {
-    throw std::runtime_error(
-        "operator registered an incompatible timestep API");
+py::dict steering_to_python(runtime::SteeringEvent const &event) {
+  py::dict result;
+  result["coarse_step"] = event.coarse_step;
+  result["time"] = event.time;
+  result["safe_point"] = event.safe_point;
+  switch (event.kind) {
+  case runtime::SteeringCommandKind::SetParameter:
+    result["command"] = "SetParameter";
+    result["component"] = event.component_id;
+    result["parameter"] = event.parameter;
+    result["old"] = value_to_python(event.old_value);
+    result["new"] = value_to_python(event.new_value);
+    break;
+  case runtime::SteeringCommandKind::SetDiagnosticInterval:
+    result["command"] = "SetDiagnosticInterval";
+    result["component"] = event.component_id;
+    result["old"] = value_to_python(event.old_value);
+    result["new"] = value_to_python(event.new_value);
+    break;
+  case runtime::SteeringCommandKind::RequestCheckpoint:
+    result["command"] = "RequestCheckpoint";
+    break;
+  case runtime::SteeringCommandKind::RequestStop:
+    result["command"] = "RequestStop";
+    break;
   }
+  return result;
+}
 
-  while (time < stop_time - epsilon &&
-         !py::cast<bool>(runtime.attr("_stop_requested"))) {
-    py::dict parameters =
-        py::cast<py::dict>(operator_instance.attr("parameters"));
-    double const velocity =
-        py::cast<double>(py::cast<py::sequence>(parameters["velocity"])[0]);
-    double const cfl = py::cast<double>(parameters["cfl"]);
-    double dt = operator_api.dt_constraint(dx, velocity, cfl);
-    if (!std::isfinite(dt) || dt <= 0.0) {
-      throw py::value_error("operator produced an invalid timestep");
-    }
-    dt = std::min(dt, stop_time - time);
-    runtime.attr("dt_history").attr("append")(dt);
-    py::object coarse_pending = execute_coarse_step(runtime, dt);
-    time += dt;
-    ++step;
-
-    for (auto const &node : plan.nodes) {
-      if (node.kind == "Diagnostics") {
-        int const interval = py::cast<int>(
-            py::cast<py::dict>(diagnostic.attr("parameters"))["every"]);
-        if (step % interval == 0) {
-          runtime.attr("_record_diagnostic")(
-              py::arg("step") = step, py::arg("time") = time,
-              py::arg("initial_mass") = initial_mass,
-              py::arg("coarse_state") = coarse_pending);
-        }
-      } else if (node.kind == "SteeringSafePoint") {
-        auto metadata = node.metadata.find("safe_point");
-        if (metadata == node.metadata.end()) {
-          throw std::runtime_error("steering node has no safe point");
-        }
-        auto const *safe_point_name =
-            std::get_if<std::string>(&metadata->second.storage);
-        if (safe_point_name == nullptr) {
-          throw std::runtime_error("steering safe point is not a string");
-        }
-        py::object safe_point = steering.attr("SafePoint")(*safe_point_name);
-        py::object status = steering.attr("Status")(step, time, safe_point);
-        for (py::handle command : runtime.attr("_commands")(status)) {
-          runtime.attr("_apply_command")(command, status);
-        }
-      } else if (node.kind == "OptionalCheckpoint" &&
-                 py::cast<bool>(runtime.attr("_checkpoint_requested"))) {
-        runtime.attr("_checkpoint")(step, time, initial_mass,
-                                    py::arg("coarse_state") = coarse_pending);
-      } else if (node.kind == "CommitCoarseStep") {
-        py::dict old_states =
-            py::cast<py::dict>(runtime.attr("_amr_core").attr("state_old"));
-        py::dict new_states =
-            py::cast<py::dict>(runtime.attr("_amr_core").attr("state_new"));
-        py::object previous_old = old_states[py::int_(0)];
-        old_states[py::int_(0)] = new_states[py::int_(0)];
-        new_states[py::int_(0)] = previous_old;
-      }
-    }
-  }
-
-  py::object state = runtime.attr("_state_summary")();
-  py::dict parameters =
-      py::cast<py::dict>(operator_instance.attr("parameters"));
-  double const velocity =
-      py::cast<double>(py::cast<py::sequence>(parameters["velocity"])[0]);
-  py::object native = py::module_::import("pyquokka._native");
-  double const reference_l1_error =
-      py::cast<double>(native.attr("periodic_sine_l1_error_1d")(
-          runtime.attr("_amr_core").attr("state_old")[py::int_(0)], lower, dx,
-          time, velocity));
-  return runtime_module.attr("RunResult")(
-      py::arg("final_time") = time, py::arg("coarse_steps") = step,
-      py::arg("state") = state,
-      py::arg("diagnostics") = runtime.attr("diagnostics"),
-      py::arg("dt_history") = runtime.attr("dt_history"),
-      py::arg("steering_log") = runtime.attr("steering_log"),
-      py::arg("checkpoints") = runtime.attr("checkpoints"),
-      py::arg("reference_l1_error") = reference_l1_error);
+py::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
+  py::dict result;
+  result["cells"] = summary.cells;
+  result["local_cells"] = summary.local_cells;
+  result["fingerprint"] = summary.fingerprint;
+  return result;
 }
 
 } // namespace
 
+class PythonRunSession {
+public:
+  PythonRunSession(compiler::ExecutionPlan const &plan, py::object amr_core,
+                   py::dict components, py::tuple steering_handlers,
+                   std::string output_directory,
+                   std::string software_manifest_json,
+                   std::string simulation_plan_json, std::string plan_hash)
+      : amr_core_(std::move(amr_core)), components_(std::move(components)),
+        steering_handlers_(std::move(steering_handlers)) {
+    auto steering = py::module_::import("pyquokka.steering");
+    safe_point_type_ = steering.attr("SafePoint");
+    status_type_ = steering.attr("Status");
+    set_parameter_type_ = steering.attr("SetParameter");
+    set_diagnostic_interval_type_ = steering.attr("SetDiagnosticInterval");
+    request_checkpoint_type_ = steering.attr("RequestCheckpoint");
+    request_stop_type_ = steering.attr("RequestStop");
+
+    runtime::RunCallbacks callbacks;
+    callbacks.steering_commands = [this](int step, double time,
+                                         std::string_view safe_point) {
+      return steering_commands(step, time, safe_point);
+    };
+    session_ = std::make_unique<runtime::RunSession>(
+        plan,
+        py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
+        std::move(output_directory), std::move(software_manifest_json),
+        std::move(simulation_plan_json), std::move(plan_hash),
+        std::move(callbacks));
+  }
+
+  void initialize() { session_->initialize(); }
+
+  py::tuple restore(std::string const &path) {
+    auto const [step, time] = session_->restore(path);
+    sync_parameters();
+    return py::make_tuple(step, time);
+  }
+
+  py::dict run(double stop_time, int start_step, double start_time) {
+    auto const outcome = session_->run(stop_time, start_step, start_time);
+    sync_parameters();
+    return outcome_to_python(outcome);
+  }
+
+  bool checkpoint_requested() const { return session_->checkpoint_requested(); }
+  void set_checkpoint_requested(bool value) {
+    session_->set_checkpoint_requested(value);
+  }
+  bool stop_requested() const { return session_->stop_requested(); }
+  void set_stop_requested(bool value) { session_->set_stop_requested(value); }
+
+private:
+  std::vector<runtime::SteeringCommand>
+  steering_commands(int step, double time, std::string_view safe_point_name) {
+    py::object safe_point = safe_point_type_(std::string(safe_point_name));
+    py::object status = status_type_(step, time, safe_point);
+    std::vector<runtime::SteeringCommand> result;
+    for (py::handle registration_handle : steering_handlers_) {
+      py::object registration =
+          py::reinterpret_borrow<py::object>(registration_handle);
+      py::object registered_safe_point = registration.attr("safe_point");
+      if (!registered_safe_point.equal(safe_point)) {
+        continue;
+      }
+      py::object returned = registration.attr("callback")(status);
+      if (returned.is_none()) {
+        continue;
+      }
+      for (py::handle command :
+           py::reinterpret_borrow<py::sequence>(returned)) {
+        result.push_back(command_from_python(command));
+      }
+    }
+    return result;
+  }
+
+  runtime::SteeringCommand command_from_python(py::handle handle) const {
+    py::object command = py::reinterpret_borrow<py::object>(handle);
+    if (py::isinstance(command, set_parameter_type_)) {
+      return {
+          runtime::SteeringCommandKind::SetParameter,
+          py::cast<std::string>(command.attr("component").attr("instance_id")),
+          py::cast<std::string>(command.attr("name")),
+          value_from_python(command.attr("value"))};
+    }
+    if (py::isinstance(command, set_diagnostic_interval_type_)) {
+      return {
+          runtime::SteeringCommandKind::SetDiagnosticInterval,
+          py::cast<std::string>(command.attr("diagnostic").attr("instance_id")),
+          "every", value_from_python(command.attr("every"))};
+    }
+    if (py::isinstance(command, request_checkpoint_type_)) {
+      return {runtime::SteeringCommandKind::RequestCheckpoint};
+    }
+    if (py::isinstance(command, request_stop_type_)) {
+      return {runtime::SteeringCommandKind::RequestStop};
+    }
+    throw py::type_error("unsupported steering command");
+  }
+
+  void sync_parameters() {
+    for (auto const &[instance_key, instance_handle] : components_) {
+      std::string const instance_id = py::cast<std::string>(instance_key);
+      py::object instance = py::reinterpret_borrow<py::object>(instance_handle);
+      py::dict values = py::cast<py::dict>(instance.attr("parameters"));
+      for (auto const &[name_handle, ignored] : values) {
+        (void)ignored;
+        std::string const name = py::cast<std::string>(name_handle);
+        try {
+          values[py::str(name)] =
+              value_to_python(session_->parameter(instance_id, name));
+        } catch (std::out_of_range const &) {
+        }
+      }
+    }
+  }
+
+  static py::dict outcome_to_python(runtime::RunOutcome const &outcome) {
+    py::dict result;
+    result["final_time"] = outcome.final_time;
+    result["coarse_steps"] = outcome.coarse_steps;
+    py::dict state;
+    state["coarse"] = level_summary_to_python(outcome.state.coarse);
+    state["fine"] =
+        outcome.state.fine
+            ? py::object(level_summary_to_python(*outcome.state.fine))
+            : py::none();
+    state["fine_coarse_bounds"] =
+        outcome.state.fine_coarse_bounds
+            ? py::object(
+                  py::make_tuple(outcome.state.fine_coarse_bounds->first,
+                                 outcome.state.fine_coarse_bounds->second))
+            : py::none();
+    result["state"] = std::move(state);
+    py::list diagnostics;
+    for (auto const &record : outcome.diagnostics) {
+      diagnostics.append(diagnostic_to_python(record));
+    }
+    result["diagnostics"] = std::move(diagnostics);
+    result["dt_history"] = outcome.dt_history;
+    py::list steering;
+    for (auto const &event : outcome.steering_log) {
+      steering.append(steering_to_python(event));
+    }
+    result["steering_log"] = std::move(steering);
+    py::list checkpoints;
+    for (auto const &path : outcome.checkpoints) {
+      checkpoints.append(path.string());
+    }
+    result["checkpoints"] = std::move(checkpoints);
+    return result;
+  }
+
+  py::object amr_core_;
+  py::dict components_;
+  py::tuple steering_handlers_;
+  py::object safe_point_type_;
+  py::object status_type_;
+  py::object set_parameter_type_;
+  py::object set_diagnostic_interval_type_;
+  py::object request_checkpoint_type_;
+  py::object request_stop_type_;
+  std::unique_ptr<runtime::RunSession> session_;
+};
+
 void bind_native_execution(py::module_ &module) {
-  module.def("run_execution", &run_execution, py::arg("runtime"),
-             py::arg("stop_time"), py::arg("restart") = py::none());
+  py::class_<PythonRunSession>(module, "RunSession")
+      .def(py::init<compiler::ExecutionPlan const &, py::object, py::dict,
+                    py::tuple, std::string, std::string, std::string,
+                    std::string>(),
+           py::arg("plan"), py::arg("amr_core"), py::arg("components"),
+           py::arg("steering_handlers"), py::arg("output_directory"),
+           py::arg("software_manifest_json"), py::arg("simulation_plan_json"),
+           py::arg("plan_hash"))
+      .def("initialize", &PythonRunSession::initialize)
+      .def("restore", &PythonRunSession::restore, py::arg("path"))
+      .def("run", &PythonRunSession::run, py::arg("stop_time"),
+           py::arg("start_step"), py::arg("start_time"))
+      .def_property("checkpoint_requested",
+                    &PythonRunSession::checkpoint_requested,
+                    &PythonRunSession::set_checkpoint_requested)
+      .def_property("stop_requested", &PythonRunSession::stop_requested,
+                    &PythonRunSession::set_stop_requested);
 }
+
+} // namespace pyquokka::native

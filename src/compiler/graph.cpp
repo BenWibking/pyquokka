@@ -1,3 +1,6 @@
+// ABOUTME: Implements the deterministic native graph compiler passes.
+// ABOUTME: Binds integrator nodes to typed opcodes with numeric time and
+// timestep scales.
 #include "graph.hpp"
 
 #include <openssl/evp.h>
@@ -5,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <limits>
 #include <set>
@@ -83,6 +87,61 @@ bool contains(std::vector<std::string> const &values,
   return std::find(values.begin(), values.end(), candidate) != values.end();
 }
 
+Value parameter_value(ComponentInstance const &instance,
+                      std::string const &name) {
+  auto const supplied = instance.supplied_parameters.find(name);
+  if (supplied != instance.supplied_parameters.end()) {
+    return supplied->second;
+  }
+  auto const policy = instance.contract.parameters.find(name);
+  if (policy == instance.contract.parameters.end()) {
+    throw ContractFailure(instance.instance_id + " has no parameter " + name);
+  }
+  return policy->second.default_value;
+}
+
+bool value_matches_kind(Value const &value, std::string const &kind) {
+  if (kind == "null") {
+    return std::holds_alternative<std::nullptr_t>(value.storage);
+  }
+  if (kind == "int") {
+    return std::holds_alternative<std::int64_t>(value.storage);
+  }
+  if (kind == "real") {
+    return std::holds_alternative<double>(value.storage) ||
+           std::holds_alternative<std::int64_t>(value.storage);
+  }
+  if (kind == "real_vector") {
+    auto const *items = std::get_if<Value::Array>(&value.storage);
+    return items != nullptr &&
+           std::all_of(items->begin(), items->end(), [](Value const &item) {
+             return std::holds_alternative<double>(item.storage) ||
+                    std::holds_alternative<std::int64_t>(item.storage);
+           });
+  }
+  if (kind == "semantic") {
+    return std::holds_alternative<std::string>(value.storage);
+  }
+  return false;
+}
+
+std::string resolve_resource(ComponentInstance const &instance,
+                             std::string const &resource) {
+  std::size_t const marker = resource.find('$');
+  if (marker == std::string::npos) {
+    return resource;
+  }
+  std::string const prefix = resource.substr(0, marker);
+  std::string const parameter = resource.substr(marker + 1);
+  auto const value = parameter_value(instance, parameter);
+  auto const *semantic = std::get_if<std::string>(&value.storage);
+  if (semantic == nullptr || semantic->empty()) {
+    throw ContractFailure(instance.instance_id + "." + parameter +
+                          " must resolve to a semantic ID");
+  }
+  return prefix + *semantic;
+}
+
 std::vector<StorageBinding>
 plan_storage(std::vector<ComponentInstance> const &instances,
              std::map<std::string, FieldSchema> const &fields) {
@@ -91,10 +150,13 @@ plan_storage(std::vector<ComponentInstance> const &instances,
   for (auto const &[semantic_id, field] : fields) {
     int footprint = 0;
     std::string reason = "no stencil consumers";
-    bool creates_next = false;
     for (auto const &instance : instances) {
       for (auto const &task : instance.contract.tasks) {
-        if (contains(task.reads, semantic_id)) {
+        bool const reads_field = std::any_of(
+            task.reads.begin(), task.reads.end(), [&](std::string const &read) {
+              return resolve_resource(instance, read) == semantic_id;
+            });
+        if (reads_field) {
           int const width = std::max(std::abs(task.footprint_lower),
                                      std::abs(task.footprint_upper));
           if (width > footprint) {
@@ -104,8 +166,6 @@ plan_storage(std::vector<ComponentInstance> const &instances,
                      std::to_string(task.footprint_upper) + "]";
           }
         }
-        creates_next =
-            creates_next || contains(task.creates, "next:" + semantic_id);
       }
     }
     auto const group =
@@ -117,10 +177,7 @@ plan_storage(std::vector<ComponentInstance> const &instances,
         field.centering == "cell" && field.persistence == "checkpointed"
             ? "cell_state"
             : field.centering + "_" + field.persistence,
-        offset, field.components,
-        creates_next ? std::vector<std::string>{"old", "new"}
-                     : std::vector<std::string>{"old"},
-        footprint, reason});
+        offset, field.components, footprint, reason});
   }
   return result;
 }
@@ -176,11 +233,20 @@ void validate_dependencies(std::vector<Node> const &nodes,
     throw GraphFailure(
         "checkpoints are only legal at synchronized coarse-step boundaries");
   }
+  bool const operator_contributes =
+      std::any_of(instances.begin(), instances.end(), [](auto const &instance) {
+        return instance.contract.kind == "operator" &&
+               std::any_of(instance.contract.tasks.begin(),
+                           instance.contract.tasks.end(), [](auto const &task) {
+                             return !task.contributes.empty();
+                           });
+      });
   int flux_debt = 0;
   for (auto const &node : nodes) {
     if (node.kind == "ZeroFluxRegister") {
       flux_debt = 0;
-    } else if (node.kind == "Advance" && !node.contributes.empty()) {
+    } else if (has_fine_level && node.kind == "Advance" &&
+               operator_contributes) {
       ++flux_debt;
     } else if (node.kind == "Reflux") {
       if (flux_debt == 0) {
@@ -209,6 +275,183 @@ void validate_dependencies(std::vector<Node> const &nodes,
 }
 
 } // namespace
+
+const char *node_op_name(NodeOp op) {
+  switch (op) {
+  case NodeOp::BeginCoarseStep:
+    return "BeginCoarseStep";
+  case NodeOp::ZeroFluxRegister:
+    return "ZeroFluxRegister";
+  case NodeOp::FillGhosts:
+    return "FillGhosts";
+  case NodeOp::Advance:
+    return "Advance";
+  case NodeOp::FillPatch:
+    return "FillPatch";
+  case NodeOp::CommitFineSubstep:
+    return "CommitFineSubstep";
+  case NodeOp::Reflux:
+    return "Reflux";
+  case NodeOp::AverageDown:
+    return "AverageDown";
+  case NodeOp::Diagnostics:
+    return "Diagnostics";
+  case NodeOp::SteeringSafePoint:
+    return "SteeringSafePoint";
+  case NodeOp::OptionalCheckpoint:
+    return "OptionalCheckpoint";
+  case NodeOp::CommitCoarseStep:
+    return "CommitCoarseStep";
+  }
+  return "unknown";
+}
+
+ResourceBinding bind_resource(ComponentInstance const &instance,
+                              std::string const &name,
+                              std::vector<StorageBinding> const &storage,
+                              bool face_flux) {
+  std::string semantic_id = resolve_resource(instance, name);
+  for (std::string_view const prefix :
+       {std::string_view("next:"), std::string_view("flux:")}) {
+    if (semantic_id.starts_with(prefix)) {
+      semantic_id.erase(0, prefix.size());
+      break;
+    }
+  }
+  auto const found = std::find_if(storage.begin(), storage.end(),
+                                  [&](StorageBinding const &candidate) {
+                                    return candidate.semantic_id == semantic_id;
+                                  });
+  if (found == storage.end()) {
+    throw GraphFailure("cannot bind runtime resource " + name);
+  }
+  return ResourceBinding{semantic_id, face_flux ? "face_flux" : found->bundle,
+                         found->component_offset, found->components,
+                         found->ghost_cells};
+}
+
+std::vector<InvocationBinding>
+bind_invocations(std::string_view kind,
+                 std::vector<ComponentInstance> const &instances,
+                 std::vector<StorageBinding> const &storage) {
+  std::vector<InvocationBinding> result;
+  for (auto const &instance : instances) {
+    if (instance.role != kind) {
+      continue;
+    }
+    for (auto const &task : instance.contract.tasks) {
+      InvocationBinding invocation;
+      invocation.instance_id = instance.instance_id;
+      invocation.task_id = task.id;
+      invocation.api_address = instance.api_address;
+      for (auto const &resource : task.reads) {
+        invocation.reads.push_back(
+            bind_resource(instance, resource, storage, false));
+      }
+      for (auto const &resource : task.creates) {
+        invocation.creates.push_back(
+            bind_resource(instance, resource, storage, false));
+      }
+      for (auto const &resource : task.contributes) {
+        invocation.contributes.push_back(
+            bind_resource(instance, resource, storage, true));
+      }
+      result.push_back(std::move(invocation));
+    }
+  }
+  return result;
+}
+
+std::vector<BoundNode>
+bind_nodes(std::vector<Node> const &nodes,
+           std::vector<ComponentInstance> const &instances,
+           std::vector<StorageBinding> const &storage) {
+  std::vector<BoundNode> result;
+  result.reserve(nodes.size());
+  for (auto const &node : nodes) {
+    BoundNode bound;
+    if (node.kind == "BeginCoarseStep") {
+      bound.op = NodeOp::BeginCoarseStep;
+    } else if (node.kind == "ZeroFluxRegister") {
+      bound.op = NodeOp::ZeroFluxRegister;
+    } else if (node.kind == "FillGhosts") {
+      bound.op = NodeOp::FillGhosts;
+    } else if (node.kind == "Advance") {
+      bound.op = NodeOp::Advance;
+      bound.invocations = bind_invocations("operator", instances, storage);
+    } else if (node.kind == "FillPatch") {
+      bound.op = NodeOp::FillPatch;
+    } else if (node.kind == "CommitFineSubstep") {
+      bound.op = NodeOp::CommitFineSubstep;
+    } else if (node.kind == "Reflux") {
+      bound.op = NodeOp::Reflux;
+    } else if (node.kind == "AverageDown") {
+      bound.op = NodeOp::AverageDown;
+    } else if (node.kind == "Diagnostics") {
+      bound.op = NodeOp::Diagnostics;
+      bound.invocations = bind_invocations("diagnostic", instances, storage);
+    } else if (node.kind == "SteeringSafePoint") {
+      bound.op = NodeOp::SteeringSafePoint;
+    } else if (node.kind == "OptionalCheckpoint") {
+      bound.op = NodeOp::OptionalCheckpoint;
+    } else if (node.kind == "CommitCoarseStep") {
+      bound.op = NodeOp::CommitCoarseStep;
+    } else {
+      throw GraphFailure("execution plan cannot bind node kind " + node.kind);
+    }
+    bound.level = node.level.value_or(0);
+    if (node.time) {
+      if (*node.time == "t") {
+        bound.time_offset = 0.0;
+      } else if (*node.time == "t+dt/2") {
+        bound.time_offset = 0.5;
+      } else if (*node.time == "t+dt") {
+        bound.time_offset = 1.0;
+      } else {
+        throw GraphFailure("execution plan cannot bind time point " +
+                           *node.time);
+      }
+    }
+    if (node.dt) {
+      if (*node.dt == "dt") {
+        bound.dt_scale = 1.0;
+      } else if (node.dt->starts_with("dt/")) {
+        int divisor = 0;
+        auto const [end, error] = std::from_chars(
+            node.dt->data() + 3, node.dt->data() + node.dt->size(), divisor);
+        if (error != std::errc{} || end != node.dt->data() + node.dt->size() ||
+            divisor <= 0) {
+          throw GraphFailure("execution plan cannot bind timestep " + *node.dt);
+        }
+        bound.dt_scale = 1.0 / static_cast<double>(divisor);
+      } else {
+        throw GraphFailure("execution plan cannot bind timestep " + *node.dt);
+      }
+    }
+    auto const interpolation =
+        node.metadata.find("coarse_temporal_interpolation");
+    if (interpolation != node.metadata.end()) {
+      auto const *flag = std::get_if<bool>(&interpolation->second.storage);
+      if (flag == nullptr) {
+        throw GraphFailure("coarse temporal interpolation is not a flag");
+      }
+      bound.coarse_temporal_interpolation = *flag;
+    }
+    if (bound.op == NodeOp::SteeringSafePoint) {
+      auto const found = node.metadata.find("safe_point");
+      if (found == node.metadata.end()) {
+        throw GraphFailure("steering safe point node has no safe point");
+      }
+      auto const *name = std::get_if<std::string>(&found->second.storage);
+      if (name == nullptr) {
+        throw GraphFailure("steering safe point is not a string");
+      }
+      bound.safe_point = *name;
+    }
+    result.push_back(bound);
+  }
+  return result;
+}
 
 std::string canonical_json(Value const &value) {
   return std::visit(
@@ -245,6 +488,213 @@ std::string canonical_json(Value const &value) {
       },
       value.storage);
 }
+
+namespace {
+
+class JsonParser {
+public:
+  explicit JsonParser(std::string_view input) : input_(input) {}
+
+  Value parse() {
+    Value result = value();
+    whitespace();
+    if (position_ != input_.size()) {
+      fail("trailing content");
+    }
+    return result;
+  }
+
+private:
+  [[noreturn]] void fail(std::string_view message) const {
+    throw GraphFailure("invalid JSON at byte " + std::to_string(position_) +
+                       ": " + std::string(message));
+  }
+
+  void whitespace() {
+    while (position_ < input_.size() &&
+           (input_[position_] == ' ' || input_[position_] == '\n' ||
+            input_[position_] == '\r' || input_[position_] == '\t')) {
+      ++position_;
+    }
+  }
+
+  bool take(char character) {
+    whitespace();
+    if (position_ < input_.size() && input_[position_] == character) {
+      ++position_;
+      return true;
+    }
+    return false;
+  }
+
+  Value value() {
+    whitespace();
+    if (position_ >= input_.size()) {
+      fail("expected value");
+    }
+    switch (input_[position_]) {
+    case 'n':
+      literal("null");
+      return nullptr;
+    case 't':
+      literal("true");
+      return true;
+    case 'f':
+      literal("false");
+      return false;
+    case '"':
+      return string();
+    case '[':
+      return array();
+    case '{':
+      return object();
+    default:
+      return number();
+    }
+  }
+
+  void literal(std::string_view expected) {
+    if (input_.substr(position_, expected.size()) != expected) {
+      fail("invalid literal");
+    }
+    position_ += expected.size();
+  }
+
+  std::string string() {
+    if (!take('"')) {
+      fail("expected string");
+    }
+    std::string result;
+    while (position_ < input_.size()) {
+      char character = input_[position_++];
+      if (character == '"') {
+        return result;
+      }
+      if (character != '\\') {
+        result += character;
+        continue;
+      }
+      if (position_ >= input_.size()) {
+        fail("truncated escape");
+      }
+      char const escaped = input_[position_++];
+      switch (escaped) {
+      case '"':
+      case '\\':
+      case '/':
+        result += escaped;
+        break;
+      case 'b':
+        result += '\b';
+        break;
+      case 'f':
+        result += '\f';
+        break;
+      case 'n':
+        result += '\n';
+        break;
+      case 'r':
+        result += '\r';
+        break;
+      case 't':
+        result += '\t';
+        break;
+      case 'u': {
+        if (position_ + 4 > input_.size()) {
+          fail("truncated unicode escape");
+        }
+        unsigned int code = 0;
+        for (int digit = 0; digit < 4; ++digit) {
+          char const hex = input_[position_++];
+          code <<= 4U;
+          if (hex >= '0' && hex <= '9')
+            code += static_cast<unsigned int>(hex - '0');
+          else if (hex >= 'a' && hex <= 'f')
+            code += static_cast<unsigned int>(hex - 'a' + 10);
+          else if (hex >= 'A' && hex <= 'F')
+            code += static_cast<unsigned int>(hex - 'A' + 10);
+          else
+            fail("invalid unicode escape");
+        }
+        if (code > 0x7fU) {
+          fail("non-ASCII unicode escape is unsupported");
+        }
+        result += static_cast<char>(code);
+        break;
+      }
+      default:
+        fail("invalid escape");
+      }
+    }
+    fail("unterminated string");
+  }
+
+  Value array() {
+    take('[');
+    Value::Array result;
+    if (take(']'))
+      return result;
+    do {
+      result.push_back(value());
+    } while (take(','));
+    if (!take(']'))
+      fail("expected array terminator");
+    return result;
+  }
+
+  Value object() {
+    take('{');
+    Value::Object result;
+    if (take('}'))
+      return result;
+    do {
+      whitespace();
+      if (position_ >= input_.size() || input_[position_] != '"')
+        fail("expected object key");
+      auto key = string();
+      if (!take(':'))
+        fail("expected key separator");
+      if (!result.emplace(std::move(key), value()).second)
+        fail("duplicate object key");
+    } while (take(','));
+    if (!take('}'))
+      fail("expected object terminator");
+    return result;
+  }
+
+  Value number() {
+    whitespace();
+    std::size_t const begin = position_;
+    while (position_ < input_.size() &&
+           std::string_view("-+0123456789.eE").find(input_[position_]) !=
+               std::string_view::npos) {
+      ++position_;
+    }
+    if (position_ == begin)
+      fail("expected number");
+    auto const token = input_.substr(begin, position_ - begin);
+    if (token.find_first_of(".eE") == std::string_view::npos) {
+      std::int64_t integer = 0;
+      auto const [end, error] =
+          std::from_chars(token.data(), token.data() + token.size(), integer);
+      if (error == std::errc{} && end == token.data() + token.size())
+        return integer;
+    }
+    std::string const owned(token);
+    char *end = nullptr;
+    double const real = std::strtod(owned.c_str(), &end);
+    if (end != owned.c_str() + owned.size() || !std::isfinite(real))
+      fail("invalid number");
+    return real;
+  }
+
+  std::string_view input_;
+  std::size_t position_ = 0;
+};
+
+} // namespace
+
+Value parse_json(std::string_view json) { return JsonParser(json).parse(); }
 
 std::string sha256_hex(std::string const &value) {
   auto *context = EVP_MD_CTX_new();
@@ -285,13 +735,73 @@ Value Node::canonical() const {
 }
 
 Value StorageBinding::canonical() const {
+  return Value::Object{
+      {"bundle", bundle},         {"component_offset", component_offset},
+      {"components", components}, {"ghost_cells", ghost_cells},
+      {"reason", reason},         {"semantic_id", semantic_id}};
+}
+
+Value MeshConfiguration::canonical() const {
+  return Value::Object{
+      {"base_cells", base_cells},       {"lower", lower},
+      {"max_grid_size", max_grid_size}, {"max_level", max_level},
+      {"periodic", periodic},           {"refinement_ratio", refinement_ratio},
+      {"subcycling", subcycling},       {"upper", upper}};
+}
+
+Value RuntimeParameterBinding::canonical() const {
+  Value::Object result{{"instance_id", instance_id},
+                       {"kind", kind},
+                       {"name", name},
+                       {"value", value}};
+  result["mutable_at"] = mutable_at ? Value(*mutable_at) : Value(nullptr);
+  return result;
+}
+
+Value ResourceBinding::canonical() const {
   return Value::Object{{"bundle", bundle},
                        {"component_offset", component_offset},
                        {"components", components},
                        {"ghost_cells", ghost_cells},
-                       {"reason", reason},
-                       {"semantic_id", semantic_id},
-                       {"time_slots", strings(time_slots)}};
+                       {"semantic_id", semantic_id}};
+}
+
+Value InvocationBinding::canonical() const {
+  auto resources = [](std::vector<ResourceBinding> const &bindings) {
+    Value::Array result;
+    for (auto const &binding : bindings) {
+      result.push_back(binding.canonical());
+    }
+    return result;
+  };
+  return Value::Object{{"contributes", resources(contributes)},
+                       {"creates", resources(creates)},
+                       {"instance_id", instance_id},
+                       {"task_id", task_id},
+                       {"reads", resources(reads)}};
+}
+
+Value BoundNode::canonical() const {
+  Value::Array invocation_values;
+  for (auto const &invocation : invocations) {
+    invocation_values.push_back(invocation.canonical());
+  }
+  Value::Object result{{"invocations", std::move(invocation_values)},
+                       {"level", level},
+                       {"op", std::string(node_op_name(op))}};
+  if (time_offset) {
+    result["time_offset"] = *time_offset;
+  }
+  if (dt_scale) {
+    result["dt_scale"] = *dt_scale;
+  }
+  if (coarse_temporal_interpolation) {
+    result["coarse_temporal_interpolation"] = true;
+  }
+  if (safe_point) {
+    result["safe_point"] = *safe_point;
+  }
+  return result;
 }
 
 Value ResolvedPlan::canonical() const {
@@ -310,6 +820,7 @@ Value ResolvedPlan::canonical() const {
   return Value::Object{{"components", std::move(component_values)},
                        {"dimension", dimension},
                        {"fields", std::move(field_values)},
+                       {"mesh", mesh.canonical()},
                        {"mesh_epoch", mesh_epoch},
                        {"nodes", std::move(node_values)},
                        {"plugin_artifacts", std::move(artifacts)},
@@ -325,28 +836,40 @@ Value ExecutionPlan::canonical() const {
   Value::Array storage_values;
   for (auto const &binding : storage)
     storage_values.push_back(binding.canonical());
-  Value::Array scratch_values;
-  for (auto const &item : scratch)
-    scratch_values.emplace_back(item);
-  Value::Array node_values;
-  for (auto const &node : nodes)
-    node_values.push_back(node.canonical());
+  Value::Array parameter_values;
+  for (auto const &parameter : parameters)
+    parameter_values.push_back(parameter.canonical());
+  Value::Array bound_node_values;
+  for (auto const &node : bound_nodes)
+    bound_node_values.push_back(node.canonical());
   return Value::Object{{"mesh_epoch", mesh_epoch},
-                       {"nodes", std::move(node_values)},
-                       {"resolved_plan_sha256", resolved.sha256()},
-                       {"scratch", std::move(scratch_values)},
+                       {"bound_nodes", std::move(bound_node_values)},
+                       {"mesh", mesh.canonical()},
+                       {"parameters", std::move(parameter_values)},
                        {"storage", std::move(storage_values)}};
 }
+
+std::string ExecutionPlan::sha256() const {
+  return sha256_hex(canonical_json(canonical()));
+}
+
+std::string CompiledPlan::plan_hash() const { return execution_plan.sha256(); }
 
 CompiledPlan compile(CompileInput const &input) {
   if (input.dimension != 1) {
     throw ContractFailure("the prototype is fixed to AMREX_SPACEDIM=1");
+  }
+  if (!(input.mesh.upper > input.mesh.lower) || input.mesh.base_cells <= 0 ||
+      input.mesh.max_grid_size <= 0 || input.mesh.max_level < 0 ||
+      input.mesh.refinement_ratio <= 0) {
+    throw ContractFailure("compiled mesh configuration is invalid");
   }
   std::map<std::string, SemanticDescriptor> semantics;
   std::map<std::string, FieldSchema> fields;
   std::map<std::string, std::vector<std::string>> owners;
   std::map<std::string, std::vector<std::string>> providers;
   int integrators = 0;
+  int operators = 0;
 
   for (auto const &instance : input.components) {
     if (instance.contract.kind != instance.role) {
@@ -354,10 +877,17 @@ CompiledPlan compile(CompileInput const &input) {
                             instance.contract.kind + ", not " + instance.role);
     }
     integrators += instance.role == "integrator" ? 1 : 0;
-    for (auto const &[name, unused] : instance.supplied_parameters) {
-      if (!instance.contract.parameters.contains(name)) {
+    operators += instance.role == "operator" ? 1 : 0;
+    for (auto const &[name, value] : instance.supplied_parameters) {
+      auto const policy = instance.contract.parameters.find(name);
+      if (policy == instance.contract.parameters.end()) {
         throw ContractFailure("unknown parameters for " +
                               instance.contract.component_id + ": " + name);
+      }
+      if (!value_matches_kind(value, policy->second.kind)) {
+        throw ContractFailure(instance.instance_id + "." + name +
+                              " does not match declared kind " +
+                              policy->second.kind);
       }
     }
     for (auto const &descriptor : instance.contract.semantics) {
@@ -369,6 +899,19 @@ CompiledPlan compile(CompileInput const &input) {
       semantics[descriptor.id] = descriptor;
     }
     for (auto const &field : instance.contract.fields) {
+      if (field.scalar_type != "float64" || field.centering != "cell" ||
+          field.persistence != "checkpointed") {
+        throw ContractFailure(
+            "the native runtime currently supports checkpointed float64 "
+            "cell fields only: " +
+            field.semantic_id);
+      }
+      if (field.checkpoint_policy != "always" ||
+          field.transfer_policy != "conservative_cell_average") {
+        throw ContractFailure(
+            "the native runtime does not implement field policy for " +
+            field.semantic_id);
+      }
       auto const found = fields.find(field.semantic_id);
       if (found != fields.end() && found->second != field) {
         throw ContractFailure("incompatible field schemas registered for " +
@@ -392,6 +935,9 @@ CompiledPlan compile(CompileInput const &input) {
         "a simulation requires exactly one integrator; found " +
         std::to_string(integrators));
   }
+  if (operators == 0) {
+    throw ContractFailure("a simulation requires at least one operator");
+  }
   for (auto const &[semantic_id, candidates] : owners) {
     if (candidates.size() != 1) {
       std::string joined;
@@ -405,16 +951,35 @@ CompiledPlan compile(CompileInput const &input) {
     }
   }
   for (auto const &instance : input.components) {
+    if (instance.contract.kind == "operator" &&
+        instance.contract.tasks.empty()) {
+      throw ContractFailure("operator " + instance.instance_id +
+                            " must declare at least one level task");
+    }
+    if (instance.contract.kind == "diagnostic" &&
+        instance.contract.tasks.size() != 1) {
+      throw ContractFailure("diagnostic " + instance.instance_id +
+                            " must declare exactly one hierarchy task");
+    }
     for (auto const &required : instance.contract.requirements) {
-      auto const found = providers.find(required);
+      auto const resolved_required = resolve_resource(instance, required);
+      auto const found = providers.find(resolved_required);
       auto const count = found == providers.end() ? 0 : found->second.size();
       if (count != 1) {
-        throw ContractFailure(instance.instance_id + " requires " + required +
-                              ", but found " + std::to_string(count) +
-                              " providers");
+        throw ContractFailure(instance.instance_id + " requires " +
+                              resolved_required + ", but found " +
+                              std::to_string(count) + " providers");
       }
     }
     for (auto const &task : instance.contract.tasks) {
+      if (instance.contract.kind == "operator" && task.scope != "level") {
+        throw ContractFailure("operator task " + task.id +
+                              " must have level scope");
+      }
+      if (instance.contract.kind == "diagnostic" && task.scope != "hierarchy") {
+        throw ContractFailure("diagnostic task " + task.id +
+                              " must have hierarchy scope");
+      }
       for (auto const &created : task.creates) {
         if (!contains(instance.contract.create_authority, created)) {
           throw ContractFailure("task " + task.id + " exceeds " +
@@ -463,6 +1028,7 @@ CompiledPlan compile(CompileInput const &input) {
 
   Value::Array semantic_components;
   std::vector<Value::Object> component_records;
+  std::vector<RuntimeParameterBinding> runtime_parameters;
   for (auto const &instance : input.components) {
     Value::Object parameters;
     for (auto const &[name, policy] : instance.contract.parameters) {
@@ -470,6 +1036,23 @@ CompiledPlan compile(CompileInput const &input) {
     }
     for (auto const &[name, value] : instance.supplied_parameters) {
       parameters[name] = value;
+    }
+    for (auto const &[name, policy] : instance.contract.parameters) {
+      auto const value = parameter_value(instance, name);
+      if (!value_matches_kind(value, policy.kind)) {
+        throw ContractFailure(instance.instance_id + "." + name +
+                              " does not match declared kind " + policy.kind);
+      }
+      if (policy.kind == "semantic") {
+        auto const &semantic = std::get<std::string>(value.storage);
+        if (!fields.contains(semantic)) {
+          throw ContractFailure(instance.instance_id + "." + name +
+                                " references unknown field " + semantic);
+        }
+      } else if (policy.kind != "null") {
+        runtime_parameters.push_back({instance.instance_id, name, policy.kind,
+                                      value, policy.mutable_at});
+      }
     }
     component_records.push_back(
         {{"component_id", instance.contract.component_id},
@@ -534,18 +1117,16 @@ CompiledPlan compile(CompileInput const &input) {
   }
   ResolvedPlan resolved{input.dimension,
                         0,
+                        input.mesh,
                         std::move(component_records),
                         std::move(field_records),
                         input.integrator_nodes,
                         std::move(safe_points),
                         input.plugin_artifacts};
-  std::vector<Value::Object> scratch{{{"centering", "face"},
-                                      {"components", 1},
-                                      {"id", "AdvectionFaceFlux"},
-                                      {"lifetime", "operator_launch"},
-                                      {"pool_slots", 1}}};
-  ExecutionPlan execution{0, resolved, std::move(storage), std::move(scratch),
-                          input.integrator_nodes};
+  ExecutionPlan execution{0, input.mesh, std::move(storage),
+                          std::move(runtime_parameters)};
+  execution.bound_nodes =
+      bind_nodes(input.integrator_nodes, input.components, execution.storage);
   return CompiledPlan{SemanticGraph{std::move(semantic)}, std::move(resolved),
                       std::move(execution)};
 }

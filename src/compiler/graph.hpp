@@ -1,3 +1,6 @@
+// ABOUTME: Declares the native graph compiler's value model, contracts, and
+// plan types. ABOUTME: Bound nodes carry the typed execution-time resolution of
+// integrator nodes.
 #pragma once
 
 #include <cstdint>
@@ -5,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -83,6 +87,7 @@ struct FieldSchema {
 };
 
 struct ParameterPolicy {
+  std::string kind;
   Value default_value;
   std::optional<std::string> mutable_at;
 };
@@ -107,6 +112,7 @@ struct ComponentInstance {
   std::string role;
   ComponentContract contract;
   Value::Object supplied_parameters;
+  std::uintptr_t api_address = 0;
 };
 
 struct Node {
@@ -125,23 +131,102 @@ struct Node {
   Value canonical() const;
 };
 
+enum class NodeOp {
+  BeginCoarseStep,
+  ZeroFluxRegister,
+  FillGhosts,
+  Advance,
+  FillPatch,
+  CommitFineSubstep,
+  Reflux,
+  AverageDown,
+  Diagnostics,
+  SteeringSafePoint,
+  OptionalCheckpoint,
+  CommitCoarseStep,
+};
+
+const char *node_op_name(NodeOp op);
+struct StorageBinding;
+
+// The execution-time resolution of an integrator node: a typed opcode, a
+// concrete level, and numeric time/timestep bindings in units of the coarse
+// step, so executors never re-parse symbolic strings.
+struct ResourceBinding {
+  std::string semantic_id;
+  std::string bundle;
+  int component_offset = 0;
+  int components = 0;
+  int ghost_cells = 0;
+
+  Value canonical() const;
+};
+
+struct InvocationBinding {
+  std::string instance_id;
+  std::string task_id;
+  std::uintptr_t api_address = 0;
+  std::vector<ResourceBinding> reads;
+  std::vector<ResourceBinding> creates;
+  std::vector<ResourceBinding> contributes;
+
+  Value canonical() const;
+};
+
+struct BoundNode {
+  NodeOp op;
+  int level = 0;
+  std::optional<double> time_offset;
+  std::optional<double> dt_scale;
+  bool coarse_temporal_interpolation = false;
+  std::optional<std::string> safe_point;
+  std::vector<InvocationBinding> invocations;
+
+  Value canonical() const;
+};
+
+std::vector<BoundNode>
+bind_nodes(std::vector<Node> const &nodes,
+           std::vector<ComponentInstance> const &instances,
+           std::vector<StorageBinding> const &storage);
+
 struct StorageBinding {
   std::string semantic_id;
   std::string bundle;
   int component_offset = 0;
   int components = 0;
-  std::vector<std::string> time_slots;
   int ghost_cells = 0;
   std::string reason;
 
   Value canonical() const;
 };
 
+struct MeshConfiguration {
+  double lower = 0.0;
+  double upper = 1.0;
+  int base_cells = 0;
+  int max_grid_size = 0;
+  int max_level = 0;
+  int refinement_ratio = 1;
+  bool subcycling = true;
+  bool periodic = false;
+
+  Value canonical() const;
+};
+
+struct RuntimeParameterBinding {
+  std::string instance_id;
+  std::string name;
+  std::string kind;
+  Value value;
+  std::optional<std::string> mutable_at;
+
+  Value canonical() const;
+};
+
 struct CompileInput {
   int dimension = 1;
-  int max_level = 0;
-  int refinement_ratio = 2;
-  bool subcycling = true;
+  MeshConfiguration mesh;
   std::vector<ComponentInstance> components;
   std::map<std::string, std::string> initial_conditions;
   std::optional<std::string> refinement_policy;
@@ -153,6 +238,7 @@ struct CompileInput {
 struct ResolvedPlan {
   int dimension = 1;
   int mesh_epoch = 0;
+  MeshConfiguration mesh;
   std::vector<Value::Object> components;
   std::vector<Value::Object> fields;
   std::vector<Node> nodes;
@@ -170,12 +256,13 @@ struct SemanticGraph {
 
 struct ExecutionPlan {
   int mesh_epoch = 0;
-  ResolvedPlan resolved;
+  MeshConfiguration mesh;
   std::vector<StorageBinding> storage;
-  std::vector<Value::Object> scratch;
-  std::vector<Node> nodes;
+  std::vector<RuntimeParameterBinding> parameters;
+  std::vector<BoundNode> bound_nodes;
 
   Value canonical() const;
+  std::string sha256() const;
 };
 
 struct CompiledPlan {
@@ -183,10 +270,11 @@ struct CompiledPlan {
   ResolvedPlan resolved_plan;
   ExecutionPlan execution_plan;
 
-  std::string plan_hash() const { return resolved_plan.sha256(); }
+  std::string plan_hash() const;
 };
 
 std::string canonical_json(Value const &value);
+Value parse_json(std::string_view json);
 std::string sha256_hex(std::string const &value);
 CompiledPlan compile(CompileInput const &input);
 

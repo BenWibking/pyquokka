@@ -41,6 +41,7 @@ class TaskContract:
 
 @dataclass(frozen=True)
 class ParameterPolicy:
+    kind: str
     default: Any
     mutable_at: str | None
 
@@ -69,6 +70,7 @@ class ComponentContract:
         authority = raw.get("authority", {})
         parameters = {
             str(name): ParameterPolicy(
+                kind=str(definition["kind"]),
                 default=definition.get("default"),
                 mutable_at=(
                     str(definition["mutable_at"])
@@ -100,4 +102,3 @@ class ComponentContract:
                 for name, value in raw.get("exposed_fields", {}).items()
             },
         )
-

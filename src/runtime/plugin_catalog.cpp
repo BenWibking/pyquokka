@@ -106,8 +106,28 @@ compiler::Value parameter_default(pyquokka_parameter_v2 const &value) {
     }
     return result;
   }
+  case PYQUOKKA_PARAMETER_SEMANTIC_V2:
+    return value.default_semantic == nullptr
+               ? compiler::Value(nullptr)
+               : compiler::Value(value.default_semantic);
   }
   throw std::runtime_error("plugin parameter has an invalid default kind");
+}
+
+std::string parameter_kind(pyquokka_parameter_kind_v2 kind) {
+  switch (kind) {
+  case PYQUOKKA_PARAMETER_NULL_V2:
+    return "null";
+  case PYQUOKKA_PARAMETER_INT_V2:
+    return "int";
+  case PYQUOKKA_PARAMETER_REAL_V2:
+    return "real";
+  case PYQUOKKA_PARAMETER_REAL_VECTOR_V2:
+    return "real_vector";
+  case PYQUOKKA_PARAMETER_SEMANTIC_V2:
+    return "semantic";
+  }
+  throw std::runtime_error("plugin parameter has an invalid kind");
 }
 
 compiler::ComponentContract
@@ -125,13 +145,13 @@ copy_contract(pyquokka_component_v2 const &component) {
   }
   result.component_id = component.component_id;
   switch (component.kind) {
-  case PYQUOKKA_COMPONENT_OPERATOR_V1:
+  case PYQUOKKA_COMPONENT_OPERATOR_V2:
     result.kind = "operator";
     break;
-  case PYQUOKKA_COMPONENT_INTEGRATOR_V1:
+  case PYQUOKKA_COMPONENT_INTEGRATOR_V2:
     result.kind = "integrator";
     break;
-  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V1:
+  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V2:
     result.kind = "diagnostic";
     break;
   default:
@@ -185,7 +205,7 @@ copy_contract(pyquokka_component_v2 const &component) {
     auto const &item = source.parameters[index];
     result.parameters.emplace(
         item.name, compiler::ParameterPolicy{
-                       parameter_default(item),
+                       parameter_kind(item.kind), parameter_default(item),
                        item.mutable_at == nullptr
                            ? std::nullopt
                            : std::optional<std::string>(item.mutable_at)});
@@ -250,7 +270,7 @@ int accept_component(void *raw_context,
 }
 
 compiler::Node resolved_node(pyquokka_graph_node_v2 const &source,
-                             std::int64_t index, bool has_fine_level) {
+                             std::int64_t index) {
   compiler::Node node;
   node.index = index;
   if (source.level >= 0)
@@ -277,74 +297,44 @@ compiler::Node resolved_node(pyquokka_graph_node_v2 const &source,
   switch (source.kind) {
   case PYQUOKKA_NODE_BEGIN_COARSE_STEP_V2:
     node.kind = "BeginCoarseStep";
-    node.produces = {"CoarseStepOpen"};
     break;
   case PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V2:
     node.kind = "ZeroFluxRegister";
-    node.produces = {"FluxDebt[L0/L1]=0"};
     break;
   case PYQUOKKA_NODE_FILL_GHOSTS_V2:
     node.kind = "FillGhosts";
-    node.reads = {"U[L0,old]"};
-    node.produces = {"GhostValidity[U,L0,old,1]"};
     break;
   case PYQUOKKA_NODE_ADVANCE_V2: {
     node.kind = "Advance";
-    auto const level = source.level;
-    node.reads = {"U[L" + std::to_string(level) + ",old]",
-                  "GhostValidity[U,L" + std::to_string(level) + ",old,1]"};
-    node.creates = {"U[L" + std::to_string(level) + ",new]"};
-    if (has_fine_level)
-      node.contributes = {"FluxDebt[L0/L1]"};
     break;
   }
   case PYQUOKKA_NODE_FILL_PATCH_V2:
     node.kind = "FillPatch";
-    node.reads = {"U[L1,old]", "U[L0,old]"};
     if (source.coarse_temporal_interpolation != 0) {
-      node.reads.push_back("U[L0,new]");
       node.metadata["coarse_temporal_interpolation"] = true;
     }
-    node.produces = {"GhostValidity[U,L1,old,1]"};
     break;
   case PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V2:
     node.kind = "CommitFineSubstep";
-    node.reads = {"U[L1,new]"};
-    node.produces = {"U[L1,old]"};
     break;
   case PYQUOKKA_NODE_REFLUX_V2:
     node.kind = "Reflux";
-    node.reads = {"FluxDebt[L0/L1]", "U[L0,new]"};
-    node.produces = {"FluxDebt[L0/L1]=0", "U[L0,new,refluxed]"};
     break;
   case PYQUOKKA_NODE_AVERAGE_DOWN_V2:
     node.kind = "AverageDown";
-    node.reads = {"U[L1,old]", "U[L0,new,refluxed]"};
-    node.produces = {"SynchronizedAMRHierarchy"};
     break;
   case PYQUOKKA_NODE_DIAGNOSTICS_V2:
     node.kind = "Diagnostics";
-    if (has_fine_level) {
-      node.requirements = {"SynchronizedAMRHierarchy"};
-    } else {
-      node.produces = {"SynchronizedAMRHierarchy"};
-    }
     break;
   case PYQUOKKA_NODE_STEERING_SAFE_POINT_V2:
     node.kind = "SteeringSafePoint";
-    node.requirements = {"SynchronizedAMRHierarchy"};
     node.metadata["safe_point"] = "AFTER_COARSE_STEP";
     break;
   case PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V2:
     node.kind = "OptionalCheckpoint";
-    node.requirements = {"SynchronizedAMRHierarchy"};
-    if (has_fine_level)
-      node.requirements.push_back("FluxDebt[L0/L1]=0");
     break;
   case PYQUOKKA_NODE_COMMIT_COARSE_STEP_V2:
     node.kind = "CommitCoarseStep";
-    node.reads = {has_fine_level ? "U[L0,new,refluxed]" : "U[L0,new]"};
-    node.produces = {"U[L0,old]", "CoarseStepClosed"};
     break;
   default:
     throw std::runtime_error("integrator emitted an invalid node kind");
@@ -444,10 +434,9 @@ std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
   }
   std::vector<compiler::Node> result;
   result.reserve(logical.size());
-  bool const has_fine_level = max_level > 0;
   for (std::size_t index = 0; index < logical.size(); ++index) {
-    result.push_back(resolved_node(
-        logical[index], static_cast<std::int64_t>(index), has_fine_level));
+    result.push_back(
+        resolved_node(logical[index], static_cast<std::int64_t>(index)));
   }
   return result;
 }

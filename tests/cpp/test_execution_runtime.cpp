@@ -1,0 +1,503 @@
+// ABOUTME: Tests native hierarchy ownership without Python or pybind11.
+// ABOUTME: Covers AMR data motion, time slots, validation, and run outcomes.
+#include "amr_hierarchy.hpp"
+#include "checkpoint.hpp"
+#include "execution_runtime.hpp"
+
+#include <pyquokka/plugin_abi.hpp>
+
+#include <AMReX.H>
+#include <AMReX_Gpu.H>
+#include <AMReX_GpuLaunch.H>
+#include <AMReX_MultiFab.H>
+#include <AMReX_ParallelDescriptor.H>
+#include <AMReX_Reduce.H>
+#include <AMReX_TagBox.H>
+
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace {
+
+amrex::Real timestep(pyquokka_cell_read_span_1d_v2 reads,
+                     pyquokka_task_context_1d_v2 context,
+                     pyquokka_runtime_parameters_v2 parameters) {
+  if (reads.size != 1 || !reads.data[0].view.ok() ||
+      context.task_id == nullptr ||
+      std::string_view(context.task_id) != "advance" || context.level < 0 ||
+      context.time < 0.0 || context.lower_bound != 0.0 ||
+      context.upper_bound != 1.0 || context.periodic != 1) {
+    return -1.0;
+  }
+  for (std::size_t index = 0; index < parameters.size; ++index) {
+    if (std::string_view(parameters.data[index].name) == "cfl") {
+      return context.dx * parameters.data[index].real;
+    }
+  }
+  return -1.0;
+}
+
+int advance(pyquokka_cell_read_span_1d_v2 reads,
+            pyquokka_cell_write_span_1d_v2 creates,
+            pyquokka_face_flux_span_1d_v2 contributes,
+            pyquokka_task_context_1d_v2 context,
+            pyquokka_runtime_parameters_v2 parameters) {
+  if (reads.size != 1 || creates.size != 1 || contributes.size != 1) {
+    return 1;
+  }
+  auto const &old_state = reads.data[0].view;
+  auto const &next_state = creates.data[0].view;
+  auto const &face_flux = contributes.data[0].view;
+  amrex::Real velocity = 0.0;
+  for (std::size_t index = 0; index < parameters.size; ++index) {
+    if (std::string_view(parameters.data[index].name) == "velocity") {
+      velocity = parameters.data[index].real_vector.data[0];
+    }
+  }
+  auto const old = old_state.array();
+  auto const next = next_state.array();
+  auto const flux = face_flux.array();
+  auto const valid = next_state.region();
+  auto const faces = face_flux.region();
+  amrex::ParallelFor(faces, [=](int i, int j, int k) noexcept {
+    flux(i, j, k) = velocity * old(i - 1, j, k);
+  });
+  amrex::Real const scale = context.dt / context.dx;
+  amrex::ParallelFor(valid, [=](int i, int j, int k) noexcept {
+    next(i, j, k) = old(i, j, k) - scale * (flux(i + 1, j, k) - flux(i, j, k));
+  });
+  amrex::Gpu::streamSynchronize();
+  return 0;
+}
+
+pyquokka_operator_api_v2 const test_operator{sizeof(pyquokka_operator_api_v2),
+                                             2, &timestep, &advance};
+
+int diagnostic_initialize(pyquokka_runtime_parameters_v2,
+                          amrex::Real *accumulator, std::size_t size) {
+  if (accumulator == nullptr || size != 1) {
+    return 1;
+  }
+  accumulator[0] = 0.0;
+  return 0;
+}
+
+int diagnostic_accumulate(pyquokka_cell_read_span_1d_v2 reads,
+                          pyquokka::CellMaskReadView1D const &included,
+                          amrex::Real cell_volume,
+                          pyquokka_runtime_parameters_v2,
+                          amrex::Real *accumulator, std::size_t size) {
+  if (reads.size != 1 || accumulator == nullptr || size != 1) {
+    return 1;
+  }
+  auto const &values = reads.data[0].view;
+  auto const data = values.array();
+  auto const mask = included.array();
+  amrex::Reducer<amrex::ReduceOpSum, amrex::Real> reducer;
+  using Reduction = decltype(reducer)::Result_t;
+  reducer.eval(values.region(),
+               [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept -> Reduction {
+                 return {mask(i, j, k) != 0 ? data(i, j, k) : 0.0};
+               });
+  accumulator[0] += amrex::get<0>(reducer.getResult()) * cell_volume;
+  return 0;
+}
+
+int diagnostic_combine(amrex::Real *accumulator, amrex::Real const *other,
+                       std::size_t size) {
+  if (accumulator == nullptr || other == nullptr || size != 1) {
+    return 1;
+  }
+  accumulator[0] += other[0];
+  return 0;
+}
+
+int diagnostic_initialize_state(pyquokka_runtime_parameters_v2, void *state,
+                                std::size_t size) {
+  if (state == nullptr || size != sizeof(amrex::Real)) {
+    return 1;
+  }
+  *static_cast<amrex::Real *>(state) = 0.0;
+  return 0;
+}
+
+int diagnostic_finalize(amrex::Real const *accumulator, std::size_t size,
+                        pyquokka_runtime_parameters_v2, void *state,
+                        std::size_t state_size, amrex::Real *results,
+                        std::size_t result_count) {
+  if (accumulator == nullptr || size != 1 || state == nullptr ||
+      state_size != sizeof(amrex::Real) || results == nullptr ||
+      result_count != 2) {
+    return 1;
+  }
+  auto &evaluations = *static_cast<amrex::Real *>(state);
+  evaluations += 1.0;
+  results[0] = accumulator[0];
+  results[1] = evaluations;
+  return 0;
+}
+
+constexpr char const *diagnostic_results[] = {"mass", "evaluations"};
+pyquokka_diagnostic_api_v2 const test_diagnostic{
+    sizeof(pyquokka_diagnostic_api_v2),
+    2,
+    {2, diagnostic_results},
+    1,
+    sizeof(amrex::Real),
+    &diagnostic_initialize,
+    &diagnostic_accumulate,
+    &diagnostic_combine,
+    &diagnostic_initialize_state,
+    &diagnostic_finalize};
+
+pyquokka::compiler::InvocationBinding operator_invocation(
+    std::uintptr_t api = reinterpret_cast<std::uintptr_t>(&test_operator)) {
+  return {"operator",
+          "advance",
+          api,
+          {{"scalar", "cell_state", 0, 1, 1}},
+          {{"scalar", "cell_state", 0, 1, 0}},
+          {{"flux", "face_flux", 0, 1, 0}}};
+}
+
+pyquokka::compiler::InvocationBinding diagnostic_invocation() {
+  return {"diagnostic",
+          "diagnostic",
+          reinterpret_cast<std::uintptr_t>(&test_diagnostic),
+          {{"scalar", "cell_state", 0, 1, 0}},
+          {},
+          {}};
+}
+
+pyquokka::runtime::AmrHierarchy make_hierarchy() {
+  pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+  callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                            amrex::MultiFab &state) { state.setVal(1.0); };
+  callbacks.tag_cells = [](int level, amrex::Geometry const &,
+                           amrex::TagBoxArray &tags) {
+    if (level == 0) {
+      tags.setVal(amrex::TagBox::SET,
+                  amrex::Box(amrex::IntVect(16), amrex::IntVect(47)), 0);
+    }
+  };
+  return pyquokka::runtime::AmrHierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{0.0, 1.0, 64, 1, 2, 2, 1, true},
+      std::move(callbacks));
+}
+
+pyquokka::runtime::AmrHierarchy make_periodic_sine_hierarchy(int cells) {
+  pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+  callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &geometry,
+                            amrex::MultiFab &state) {
+    amrex::Real const lower = geometry.ProbLo(0);
+    amrex::Real const dx = geometry.CellSize(0);
+    amrex::Real const two_pi = 2.0 * std::acos(-1.0);
+    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+      auto const valid = iterator.validbox();
+      auto const values = state.array(iterator);
+      amrex::ParallelFor(valid, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                     int k) noexcept {
+        amrex::Real const x = lower + (static_cast<amrex::Real>(i) + 0.5) * dx;
+        values(i, j, k) = 1.0 + 0.1 * std::sin(two_pi * x);
+      });
+    }
+    amrex::Gpu::streamSynchronize();
+  };
+  return pyquokka::runtime::AmrHierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{0.0, 1.0, cells, 0, 1, 1, 1, true},
+      std::move(callbacks));
+}
+
+pyquokka::runtime::RunSession
+make_session(pyquokka::runtime::AmrHierarchy &hierarchy,
+             std::filesystem::path const &checkpoint_root,
+             std::uintptr_t operator_api =
+                 reinterpret_cast<std::uintptr_t>(&test_operator)) {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  static pyquokka::compiler::ExecutionPlan plan;
+  plan.bound_nodes = {
+      BoundNode{NodeOp::BeginCoarseStep, -1},
+      BoundNode{NodeOp::ZeroFluxRegister, 0},
+      BoundNode{NodeOp::FillGhosts, 0},
+      BoundNode{NodeOp::Advance,
+                0,
+                std::nullopt,
+                1.0,
+                false,
+                std::nullopt,
+                {operator_invocation(operator_api)}},
+      BoundNode{NodeOp::FillPatch, 1, 0.0},
+      BoundNode{NodeOp::Advance,
+                1,
+                std::nullopt,
+                0.5,
+                false,
+                std::nullopt,
+                {operator_invocation(operator_api)}},
+      BoundNode{NodeOp::CommitFineSubstep, 1},
+      BoundNode{NodeOp::FillPatch, 1, 0.5},
+      BoundNode{NodeOp::Advance,
+                1,
+                std::nullopt,
+                0.5,
+                false,
+                std::nullopt,
+                {operator_invocation(operator_api)}},
+      BoundNode{NodeOp::CommitFineSubstep, 1},
+      BoundNode{NodeOp::Reflux, 0},
+      BoundNode{NodeOp::AverageDown, 0},
+      BoundNode{NodeOp::Diagnostics,
+                -1,
+                std::nullopt,
+                std::nullopt,
+                false,
+                std::nullopt,
+                {diagnostic_invocation()}},
+      BoundNode{NodeOp::SteeringSafePoint, -1, std::nullopt, std::nullopt,
+                false, std::string("AFTER_COARSE_STEP")},
+      BoundNode{NodeOp::OptionalCheckpoint, -1},
+      BoundNode{NodeOp::CommitCoarseStep, 0},
+  };
+
+  pyquokka::compiler::Value::Array velocity{1.0};
+  plan.parameters = {
+      {"operator", "velocity", "real_vector", std::move(velocity),
+       std::nullopt},
+      {"operator", "cfl", "real", 0.8, std::string("AFTER_COARSE_STEP")},
+      {"diagnostic", "every", "int", 1, std::string("AFTER_COARSE_STEP")},
+  };
+  pyquokka::runtime::RunCallbacks callbacks;
+  callbacks.steering_commands = [](int step, double, std::string_view) {
+    if (step == 1) {
+      return std::vector<pyquokka::runtime::SteeringCommand>{
+          {pyquokka::runtime::SteeringCommandKind::SetParameter, "operator",
+           "cfl", 0.4},
+          {pyquokka::runtime::SteeringCommandKind::RequestCheckpoint},
+      };
+    }
+    return std::vector<pyquokka::runtime::SteeringCommand>{};
+  };
+  return pyquokka::runtime::RunSession(plan, hierarchy, checkpoint_root,
+                                       "{\"identity\":1}", "{\"plan\":1}",
+                                       "plan-hash", std::move(callbacks));
+}
+
+pyquokka::runtime::RunSession
+make_single_level_session(pyquokka::runtime::AmrHierarchy &hierarchy,
+                          std::filesystem::path const &output_directory) {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  static pyquokka::compiler::ExecutionPlan plan;
+  plan.bound_nodes = {
+      BoundNode{NodeOp::BeginCoarseStep, -1},
+      BoundNode{NodeOp::FillGhosts, 0},
+      BoundNode{NodeOp::Advance,
+                0,
+                std::nullopt,
+                1.0,
+                false,
+                std::nullopt,
+                {operator_invocation()}},
+      BoundNode{NodeOp::Diagnostics,
+                -1,
+                std::nullopt,
+                std::nullopt,
+                false,
+                std::nullopt,
+                {diagnostic_invocation()}},
+      BoundNode{NodeOp::CommitCoarseStep, 0},
+  };
+  pyquokka::compiler::Value::Array velocity{1.0};
+  plan.parameters = {
+      {"operator", "velocity", "real_vector", std::move(velocity),
+       std::nullopt},
+      {"operator", "cfl", "real", 0.8, std::nullopt},
+      {"diagnostic", "every", "int", 1, std::nullopt},
+  };
+  pyquokka::runtime::RunCallbacks callbacks;
+  callbacks.steering_commands = [](int, double, std::string_view) {
+    return std::vector<pyquokka::runtime::SteeringCommand>{};
+  };
+  return pyquokka::runtime::RunSession(
+      plan, hierarchy, output_directory, "{\"identity\":1}", "{\"plan\":1}",
+      "single-level-plan-hash", std::move(callbacks));
+}
+
+amrex::Real periodic_sine_l1_error(amrex::MultiFab const &state,
+                                   amrex::Geometry const &geometry) {
+  amrex::Real error = 0.0;
+  amrex::Long cells = 0;
+  amrex::Real const lower = geometry.ProbLo(0);
+  amrex::Real const dx = geometry.CellSize(0);
+  amrex::Real const two_pi = 2.0 * std::acos(-1.0);
+  for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+    auto const valid = iterator.validbox();
+    auto const values = state.const_array(iterator);
+    amrex::Reducer<amrex::ReduceOpSum, amrex::Real> reducer;
+    using Reduction = decltype(reducer)::Result_t;
+    reducer.eval(
+        valid, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept -> Reduction {
+          amrex::Real const x =
+              lower + (static_cast<amrex::Real>(i) + 0.5) * dx;
+          amrex::Real const exact = 1.0 + 0.1 * std::sin(two_pi * x);
+          return {std::abs(values(i, j, k) - exact)};
+        });
+    error += amrex::get<0>(reducer.getResult());
+    cells += valid.numPts();
+  }
+  amrex::ParallelDescriptor::ReduceRealSum(error);
+  amrex::ParallelDescriptor::ReduceLongSum(cells);
+  return error / static_cast<amrex::Real>(cells);
+}
+
+amrex::Real run_periodic_sine(std::filesystem::path const &output_directory,
+                              int cells) {
+  auto hierarchy = make_periodic_sine_hierarchy(cells);
+  hierarchy.initialize_from_scratch(0.0);
+  auto session = make_single_level_session(hierarchy, output_directory);
+  session.initialize();
+  auto const outcome = session.run(1.0, 0, 0.0);
+  if (std::abs(outcome.final_time - 1.0) > 1.0e-14) {
+    throw std::runtime_error("periodic sine test did not reach one period");
+  }
+  amrex::Real const error =
+      periodic_sine_l1_error(hierarchy.old_state(0), hierarchy.geometry(0));
+  hierarchy.clear();
+  return error;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  char argument0[] = "pyquokka_execution_runtime_test";
+  char argument1[] = "amrex.verbose=0";
+  char argument2[] = "tiny_profiler.enabled=0";
+  char argument3[] = "amr.max_grid_size=32";
+  char argument4[] = "amr.blocking_factor=1";
+  char argument5[] = "amr.n_error_buf=0";
+  char *arguments[] = {argument0, argument1, argument2, argument3,
+                       argument4, argument5, nullptr};
+  argc = 6;
+  argv = arguments;
+  amrex::Initialize(argc, argv);
+  {
+    auto hierarchy = make_hierarchy();
+    hierarchy.initialize_from_scratch(0.0);
+    assert(hierarchy.level_count() == 2);
+    assert(hierarchy.flux_register() != nullptr);
+    assert((hierarchy.fine_coarse_bounds() == std::pair{16, 48}));
+    assert(hierarchy.old_state(0).min(0) == 1.0);
+    assert(hierarchy.old_state(1).max(0) == 1.0);
+    assert(hierarchy.old_state(0).nComp() == 2);
+
+    auto *initial_old = &hierarchy.old_state(0);
+    auto *initial_new = &hierarchy.new_state(0);
+    assert(initial_old != initial_new);
+    hierarchy.swap_time_slots(0);
+    assert(&hierarchy.old_state(0) == initial_new);
+    assert(&hierarchy.new_state(0) == initial_old);
+    hierarchy.swap_time_slots(0);
+
+    auto const nonce =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    auto const checkpoint_root =
+        std::filesystem::temp_directory_path() /
+        ("pyquokka-native-checkpoint-" + std::to_string(nonce));
+    auto session = make_session(hierarchy, checkpoint_root);
+    session.initialize();
+    auto const outcome = session.run(0.0125, 0, 0.0);
+    assert(outcome.final_time == 0.0125);
+    assert(outcome.coarse_steps == 1);
+    assert(outcome.checkpoints.size() == 1);
+    assert(std::filesystem::is_regular_file(outcome.checkpoints[0] / "Level_0" /
+                                            "CellState_old_H"));
+    assert(std::filesystem::is_regular_file(outcome.checkpoints[0] / "Level_1" /
+                                            "CellState_old_H"));
+    assert(std::filesystem::is_regular_file(outcome.checkpoints[0] /
+                                            "DiagnosticState.json"));
+    assert(outcome.dt_history.size() == 1);
+    assert(outcome.diagnostics.size() == 2);
+    assert(outcome.diagnostics.back().values.at("evaluations") == 2.0);
+    assert(outcome.steering_log.size() == 2);
+    assert(std::get<double>(session.parameter("operator", "cfl").storage) ==
+           0.4);
+    assert(hierarchy.old_state(0).min(0) == 1.0);
+    assert(hierarchy.old_state(1).max(0) == 1.0);
+    assert(hierarchy.old_state(0).min(1) == 1.0);
+    assert(hierarchy.old_state(1).max(1) == 1.0);
+
+    hierarchy.old_state(0).setVal(9.0);
+    hierarchy.old_state(1).setVal(9.0);
+    auto const restored = session.restore(outcome.checkpoints[0]);
+    assert(restored.first == 1);
+    assert(hierarchy.old_state(0).min(0) == 1.0);
+    assert(hierarchy.old_state(1).max(0) == 1.0);
+    assert(hierarchy.old_state(0).min(1) == 1.0);
+    assert(hierarchy.old_state(1).max(1) == 1.0);
+
+    auto const continued =
+        session.run(0.01875, restored.first, restored.second);
+    assert(continued.coarse_steps == 2);
+    assert(continued.diagnostics.size() == 3);
+    assert(continued.diagnostics.back().values.at("evaluations") == 3.0);
+
+    bool collision_rejected = false;
+    try {
+      pyquokka::runtime::CheckpointManager checkpoint_manager(
+          checkpoint_root, "{\"identity\":1}", "{\"plan\":1}");
+      checkpoint_manager.write(1, 0.0125, hierarchy, hierarchy.old_state(0),
+                               {"[]", "{}", ""});
+    } catch (pyquokka::runtime::CheckpointExists const &) {
+      collision_rejected = true;
+    }
+    assert(collision_rejected);
+
+    {
+      std::ofstream manifest(outcome.checkpoints[0] / "SoftwareManifest.json",
+                             std::ios::trunc);
+      manifest << "{\"identity\":0}\n";
+    }
+    hierarchy.old_state(0).setVal(7.0);
+    bool identity_rejected = false;
+    try {
+      pyquokka::runtime::CheckpointManager::restore(
+          outcome.checkpoints[0], hierarchy, "{\"identity\":1}",
+          "{\"plan\":1}");
+    } catch (pyquokka::runtime::CheckpointMismatch const &) {
+      identity_rejected = true;
+    }
+    assert(identity_rejected);
+    assert(hierarchy.old_state(0).min(0) == 7.0);
+
+    bool rejected = false;
+    try {
+      auto invalid = make_session(hierarchy, checkpoint_root, 0);
+    } catch (std::invalid_argument const &) {
+      rejected = true;
+    }
+    assert(rejected);
+    hierarchy.clear();
+    std::filesystem::remove_all(checkpoint_root);
+
+    amrex::Real const coarse_error =
+        run_periodic_sine(checkpoint_root / "convergence-64", 64);
+    amrex::Real const fine_error =
+        run_periodic_sine(checkpoint_root / "convergence-128", 128);
+    amrex::Real const convergence_ratio = coarse_error / fine_error;
+    if (!(coarse_error < 0.01 && convergence_ratio > 1.7 &&
+          convergence_ratio < 2.3)) {
+      throw std::runtime_error("single-level advection is not first-order");
+    }
+    std::filesystem::remove_all(checkpoint_root);
+  }
+  amrex::Finalize();
+}
