@@ -20,7 +20,6 @@ def inspect_compiled(compiled: CompiledSimulation, stage: str) -> str:
                 [
                     f"Field {binding.semantic_id}",
                     f"  storage: {binding.bundle} component {binding.component_offset}",
-                    f"  time slots: {', '.join(binding.time_slots)}",
                     f"  allocated ghosts: {binding.ghost_cells}",
                     f"  reason: {binding.reason}",
                 ]
@@ -49,4 +48,4 @@ def inspect_compiled(compiled: CompiledSimulation, stage: str) -> str:
 
 
 def canonical_plan_json(compiled: CompiledSimulation) -> str:
-    return canonical_json(compiled.resolved_plan.canonical())
+    return canonical_json(compiled.execution_plan.canonical())

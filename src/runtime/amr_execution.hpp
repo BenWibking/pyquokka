@@ -11,8 +11,10 @@
 
 #include <pyquokka/plugin_abi.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <stdexcept>
 
 namespace pyquokka::runtime {
@@ -32,8 +34,13 @@ template <typename Api> Api const &component_api(std::uintptr_t address) {
 void invoke_operator_1d(compiler::InvocationBinding const &invocation,
                         amrex::MultiFab const &old_state,
                         amrex::MultiFab &next_state, amrex::MultiFab &face_flux,
-                        amrex::Real dx, amrex::Real dt,
+                        pyquokka_task_context_1d_v2 context,
                         pyquokka_runtime_parameters_v2 parameters);
+
+amrex::Real operator_timestep_1d(compiler::InvocationBinding const &invocation,
+                                 amrex::MultiFab const &state,
+                                 pyquokka_task_context_1d_v2 context,
+                                 pyquokka_runtime_parameters_v2 parameters);
 
 void fill_patch_two_levels_1d(
     amrex::MultiFab &fine_state, amrex::Real time, amrex::MultiFab &coarse_old,
@@ -52,7 +59,8 @@ std::map<std::string, amrex::Real> evaluate_diagnostic_1d(
     compiler::InvocationBinding const &invocation,
     amrex::MultiFab const &coarse_state, amrex::MultiFab const *fine_state,
     amrex::Geometry const &coarse_geometry, int refinement_ratio,
-    amrex::Real coarse_cell_volume, pyquokka_runtime_parameters_v2 parameters);
+    amrex::Real coarse_cell_volume, pyquokka_runtime_parameters_v2 parameters,
+    std::span<std::byte> diagnostic_state);
 
 class FluxRegister1D {
 public:

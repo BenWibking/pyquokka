@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import numpy as np
 import pytest
 
 from mpi4py import MPI  # Initialize MPI before AMReX so AMReX does not own it.
 import amrex.space1d as amr
 
-from pyquokka import _native
-from pyquokka.amr_driver import conservative_interpolate_1d, make_amr_core
+from pyquokka.amr_driver import make_amr_core
 
 from .helpers import make_simulation
 
@@ -31,23 +29,10 @@ def initialized_amrex():
 
 
 @pytest.mark.amrex
-def test_cross_extension_multifab_reference_is_zero_copy() -> None:
-    box = amr.Box(amr.IntVect(0), amr.IntVect(7))
-    boxes = amr.BoxArray(box)
-    mapping = amr.DistributionMapping(boxes)
-    multifab = amr.MultiFab(boxes, mapping, 1, 1)
-    multifab.set_val(0.0)
-    returned = _native.round_trip_multifab(multifab, 17.0)
-    assert returned is multifab
-    assert multifab.min(0) == 17.0
-    assert multifab.max(0) == 17.0
-
-
-@pytest.mark.amrex
 def test_native_amrcore_callbacks_allocate_and_initialize_both_levels(tmp_path) -> None:
     simulation = make_simulation(tmp_path)
     compiled = simulation.compile()
-    core = make_amr_core(simulation, compiled)
+    core = make_amr_core(compiled)
     assert type(core).__module__ == "pyquokka._native"
     assert type(core._native_hierarchy).__module__ == "pyquokka._native"
     assert not hasattr(core, "state_old")
@@ -63,10 +48,3 @@ def test_native_amrcore_callbacks_allocate_and_initialize_both_levels(tmp_path) 
         assert core.level_max(1) < 1.11
     finally:
         core.clear()
-
-
-def test_conservative_interpolation_preserves_cell_average_integral() -> None:
-    coarse = np.array([1.0, 2.0, 4.0])
-    fine = conservative_interpolate_1d(coarse, ratio=2)
-    assert fine.tolist() == [1.0, 1.0, 2.0, 2.0, 4.0, 4.0]
-    assert fine.sum() / 2.0 == coarse.sum()

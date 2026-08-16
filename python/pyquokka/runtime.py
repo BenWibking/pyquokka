@@ -53,13 +53,13 @@ class ExecutionRuntime:
         from . import _native
 
         self._environment = _native.RuntimeEnvironment(
-            self.simulation.amr.max_grid_size
+            self.compiled.execution_plan.mesh.max_grid_size
         )
 
     def _create_amrex_hierarchy(self) -> None:
         from .amr_driver import make_amr_core
 
-        self._amr_core = make_amr_core(self.simulation, self.compiled)
+        self._amr_core = make_amr_core(self.compiled)
         self._amr_core.init_from_scratch(0.0)
 
     def _make_session(self):

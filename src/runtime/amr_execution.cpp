@@ -12,7 +12,13 @@
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_PhysBCFunct.H>
 
+#include <limits>
 #include <string>
+#include <type_traits>
+
+#ifdef AMREX_USE_MPI
+#include <AMReX_ccse-mpi.H>
+#endif
 
 namespace {
 
@@ -27,13 +33,12 @@ void require_binding(pyquokka::compiler::ResourceBinding const &binding,
   }
 }
 
-std::vector<amrex::Real>
-local_diagnostic(pyquokka_diagnostic_api_v2 const &api,
-                 pyquokka::compiler::InvocationBinding const &invocation,
-                 amrex::MultiFab const &values,
-                 amrex::iMultiFab const &included, amrex::Real cell_volume,
-                 pyquokka_runtime_parameters_v2 parameters) {
-  std::vector<amrex::Real> result(api.result_names.size, 0.0);
+void accumulate_local_diagnostic(
+    pyquokka_diagnostic_api_v2 const &api,
+    pyquokka::compiler::InvocationBinding const &invocation,
+    amrex::MultiFab const &values, amrex::iMultiFab const &included,
+    amrex::Real cell_volume, pyquokka_runtime_parameters_v2 parameters,
+    std::vector<amrex::Real> &accumulator) {
   for (amrex::MFIter iterator(values); iterator.isValid(); ++iterator) {
     auto const valid_box = iterator.validbox();
     std::vector<pyquokka_named_cell_read_view_1d_v2> reads;
@@ -49,30 +54,67 @@ local_diagnostic(pyquokka_diagnostic_api_v2 const &api,
     }
     pyquokka::CellMaskReadView1D const included_view(
         valid_box, included.const_array(iterator));
-    std::vector<amrex::Real> local(result.size(), 0.0);
     int const status =
-        api.reduce({reads.size(), reads.data()}, included_view, cell_volume,
-                   parameters, local.data(), local.size());
+        api.accumulate({reads.size(), reads.data()}, included_view, cell_volume,
+                       parameters, accumulator.data(), accumulator.size());
     if (status != 0) {
       throw std::runtime_error(
-          "native diagnostic reduction failed with status " +
+          "native diagnostic accumulation failed with status " +
           std::to_string(status));
     }
-    for (std::size_t index = 0; index < result.size(); ++index) {
-      result[index] += local[index];
-    }
   }
-  return result;
 }
 
 } // namespace
 
 namespace pyquokka::runtime {
 
+amrex::Real operator_timestep_1d(compiler::InvocationBinding const &invocation,
+                                 amrex::MultiFab const &state,
+                                 pyquokka_task_context_1d_v2 context,
+                                 pyquokka_runtime_parameters_v2 parameters) {
+  auto const &api =
+      component_api<pyquokka_operator_api_v2>(invocation.api_address);
+  if (api.dt_constraint == nullptr) {
+    throw std::invalid_argument("operator registered no timestep function");
+  }
+  amrex::Real constraint = std::numeric_limits<amrex::Real>::infinity();
+  auto evaluate = [&](amrex::MFIter const *iterator) {
+    std::vector<pyquokka_named_cell_read_view_1d_v2> reads;
+    if (iterator != nullptr) {
+      auto const valid_box = iterator->validbox();
+      for (auto const &binding : invocation.reads) {
+        require_binding(binding, state);
+        if (state.nGrow() < binding.ghost_cells) {
+          throw std::invalid_argument("operator read exceeds allocated ghosts");
+        }
+        reads.push_back(
+            {binding.semantic_id.c_str(),
+             pyquokka::RealCellReadView1D(
+                 amrex::grow(valid_box, binding.ghost_cells),
+                 state.const_array(*iterator, binding.component_offset),
+                 binding.components)});
+      }
+    }
+    constraint =
+        std::min(constraint, api.dt_constraint({reads.size(), reads.data()},
+                                               context, parameters));
+  };
+  if (invocation.reads.empty()) {
+    evaluate(nullptr);
+  } else {
+    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+      evaluate(&iterator);
+    }
+  }
+  amrex::ParallelDescriptor::ReduceRealMin(constraint);
+  return constraint;
+}
+
 void invoke_operator_1d(compiler::InvocationBinding const &invocation,
                         amrex::MultiFab const &old_state,
                         amrex::MultiFab &next_state, amrex::MultiFab &face_flux,
-                        amrex::Real dx, amrex::Real dt,
+                        pyquokka_task_context_1d_v2 context,
                         pyquokka_runtime_parameters_v2 parameters) {
   if (old_state.nComp() != next_state.nComp() ||
       old_state.nComp() != face_flux.nComp() ||
@@ -124,7 +166,7 @@ void invoke_operator_1d(compiler::InvocationBinding const &invocation,
     }
     int const status = api.advance(
         {reads.size(), reads.data()}, {creates.size(), creates.data()},
-        {contributes.size(), contributes.data()}, dx, dt, parameters);
+        {contributes.size(), contributes.data()}, context, parameters);
     if (status != 0) {
       throw std::runtime_error("native MultiFab advance failed with status " +
                                std::to_string(status));
@@ -177,20 +219,27 @@ std::map<std::string, amrex::Real> evaluate_diagnostic_1d(
     compiler::InvocationBinding const &invocation,
     amrex::MultiFab const &coarse_state, amrex::MultiFab const *fine_state,
     amrex::Geometry const &coarse_geometry, int refinement_ratio,
-    amrex::Real coarse_cell_volume, pyquokka_runtime_parameters_v2 parameters) {
+    amrex::Real coarse_cell_volume, pyquokka_runtime_parameters_v2 parameters,
+    std::span<std::byte> diagnostic_state) {
   auto const &api =
       component_api<pyquokka_diagnostic_api_v2>(invocation.api_address);
-  if (api.reduce == nullptr || api.result_names.size == 0 ||
-      api.result_names.data == nullptr) {
+  if (api.accumulator_size == 0 || api.initialize_accumulator == nullptr ||
+      api.accumulate == nullptr || api.combine == nullptr ||
+      api.finalize == nullptr || api.result_names.size == 0 ||
+      api.result_names.data == nullptr ||
+      diagnostic_state.size() != api.state_size) {
     throw std::invalid_argument("diagnostic registered an incomplete API");
   }
-  std::vector<amrex::Real> result(api.result_names.size, 0.0);
+  std::vector<amrex::Real> local(api.accumulator_size);
+  if (api.initialize_accumulator(parameters, local.data(), local.size()) != 0) {
+    throw std::runtime_error("diagnostic accumulator initialization failed");
+  }
   if (fine_state == nullptr) {
     amrex::iMultiFab included(coarse_state.boxArray(),
                               coarse_state.DistributionMap(), 1, 0);
     included.setVal(1);
-    result = local_diagnostic(api, invocation, coarse_state, included,
-                              coarse_cell_volume, parameters);
+    accumulate_local_diagnostic(api, invocation, coarse_state, included,
+                                coarse_cell_volume, parameters, local);
   } else {
     if (refinement_ratio <= 0) {
       throw std::invalid_argument("refinement ratio must be positive");
@@ -201,19 +250,48 @@ std::map<std::string, amrex::Real> evaluate_diagnostic_1d(
     amrex::iMultiFab fine_included(fine_state->boxArray(),
                                    fine_state->DistributionMap(), 1, 0);
     fine_included.setVal(1);
-    result = local_diagnostic(api, invocation, coarse_state, coarse_included,
-                              coarse_cell_volume, parameters);
-    auto const fine_result = local_diagnostic(
-        api, invocation, *fine_state, fine_included,
-        coarse_cell_volume / static_cast<amrex::Real>(refinement_ratio),
-        parameters);
-    for (std::size_t index = 0; index < result.size(); ++index) {
-      result[index] += fine_result[index];
+    accumulate_local_diagnostic(api, invocation, coarse_state, coarse_included,
+                                coarse_cell_volume, parameters, local);
+    accumulate_local_diagnostic(api, invocation, *fine_state, fine_included,
+                                coarse_cell_volume /
+                                    static_cast<amrex::Real>(refinement_ratio),
+                                parameters, local);
+  }
+
+  std::vector<amrex::Real> accumulator(api.accumulator_size);
+  if (api.initialize_accumulator(parameters, accumulator.data(),
+                                 accumulator.size()) != 0) {
+    throw std::runtime_error("diagnostic accumulator initialization failed");
+  }
+#ifdef AMREX_USE_MPI
+  int const ranks = amrex::ParallelDescriptor::NProcs();
+  std::vector<amrex::Real> gathered(local.size() *
+                                    static_cast<std::size_t>(ranks));
+  static_assert(std::is_same_v<amrex::Real, double>);
+  MPI_Allgather(local.data(), static_cast<int>(local.size()), MPI_DOUBLE,
+                gathered.data(), static_cast<int>(local.size()), MPI_DOUBLE,
+                amrex::ParallelDescriptor::Communicator());
+  for (int rank = 0; rank < ranks; ++rank) {
+    auto const *other =
+        gathered.data() + static_cast<std::size_t>(rank) * local.size();
+    if (api.combine(accumulator.data(), other, accumulator.size()) != 0) {
+      throw std::runtime_error("diagnostic accumulator combination failed");
     }
+  }
+#else
+  if (api.combine(accumulator.data(), local.data(), accumulator.size()) != 0) {
+    throw std::runtime_error("diagnostic accumulator combination failed");
+  }
+#endif
+
+  std::vector<amrex::Real> result(api.result_names.size, 0.0);
+  if (api.finalize(accumulator.data(), accumulator.size(), parameters,
+                   diagnostic_state.data(), diagnostic_state.size(),
+                   result.data(), result.size()) != 0) {
+    throw std::runtime_error("diagnostic finalization failed");
   }
   std::map<std::string, amrex::Real> named;
   for (std::size_t index = 0; index < result.size(); ++index) {
-    amrex::ParallelDescriptor::ReduceRealSum(result[index]);
     if (api.result_names.data[index] == nullptr ||
         !named.emplace(api.result_names.data[index], result[index]).second) {
       throw std::invalid_argument("diagnostic result names must be unique");

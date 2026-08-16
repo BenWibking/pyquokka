@@ -59,7 +59,7 @@ def checkpoint_identity(
 ) -> tuple[str, str]:
     return (
         canonical_json(software_manifest(simulation, compiled)),
-        canonical_json(compiled.resolved_plan.canonical()),
+        canonical_json(compiled.execution_plan.canonical()),
     )
 
 
@@ -131,9 +131,11 @@ def load_checkpoint(
         if line.strip()
     ]
     diagnostics = json.loads(record["diagnostics_json"])
+    diagnostic_state = json.loads(record["diagnostic_state_json"])
     return {
         "header": header,
         "fine_bounds": fine_bounds,
         "steering_log": steering_log,
         "diagnostics": diagnostics,
+        "diagnostic_state": diagnostic_state,
     }

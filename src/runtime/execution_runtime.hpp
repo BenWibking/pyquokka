@@ -9,6 +9,7 @@
 
 #include <AMReX_REAL.H>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -43,13 +44,6 @@ struct SteeringEvent {
   std::string parameter;
   compiler::Value old_value;
   compiler::Value new_value;
-};
-
-struct ParameterBinding {
-  std::string component_id;
-  std::string name;
-  compiler::Value value;
-  std::optional<std::string> mutable_at;
 };
 
 struct DiagnosticRecord {
@@ -89,16 +83,13 @@ struct RunOutcome {
 class RunSession {
 public:
   RunSession(compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
-             std::vector<ParameterBinding> parameters,
              std::filesystem::path output_directory,
              std::string software_manifest_json,
              std::string simulation_plan_json, std::string plan_hash,
              RunCallbacks callbacks);
 
   void initialize();
-  RestartRecord restore_fields(std::filesystem::path const &checkpoint);
-  void load_restart_history(std::vector<DiagnosticRecord> diagnostics,
-                            std::vector<SteeringEvent> steering_log);
+  std::pair<int, double> restore(std::filesystem::path const &checkpoint);
   RunOutcome run(double stop_time, int start_step, double start_time);
 
   [[nodiscard]] bool checkpoint_requested() const noexcept;
@@ -121,17 +112,21 @@ private:
       std::vector<compiler::InvocationBinding> const &invocations, int step,
       double time, amrex::MultiFab const *coarse_override = nullptr);
   [[nodiscard]] int diagnostic_interval(std::string const &instance_id) const;
+  void initialize_diagnostic_states();
+  void load_restart_history(std::vector<DiagnosticRecord> diagnostics,
+                            std::vector<SteeringEvent> steering_log);
   CheckpointPayload checkpoint_payload() const;
   HierarchyStateSummary state_summary() const;
 
   compiler::ExecutionPlan const &plan_;
   AmrHierarchy &hierarchy_;
-  std::map<ParameterKey, ParameterBinding> parameters_;
+  std::map<ParameterKey, compiler::RuntimeParameterBinding> parameters_;
   std::filesystem::path output_directory_;
   CheckpointManager checkpoint_manager_;
   std::string plan_hash_;
   RunCallbacks callbacks_;
   std::vector<DiagnosticRecord> diagnostics_;
+  std::map<std::string, std::vector<std::byte>> diagnostic_states_;
   std::vector<double> dt_history_;
   std::vector<SteeringEvent> steering_log_;
   bool checkpoint_requested_ = false;

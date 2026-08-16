@@ -9,15 +9,14 @@ lowers that request through three deterministic forms:
    ownership, capabilities, parameters, and callback registrations.
 2. The resolved graph contains versioned logical resources and coarse-grained
    operators such as `FillPatch`, `Advance`, `Reflux`, and `AverageDown`.
-3. The execution plan binds fields to packed bundles, old/new time slots,
-   inferred ghost widths, scratch lifetimes, native API tables, and a mesh
-   epoch. The compiler also emits a bound form of every integrator node: a
-   typed opcode, a concrete level, and numeric time/timestep bindings in
-   units of the coarse step. Advance and diagnostic nodes additionally carry
-   compiler-resolved component invocations with semantic read, create, and
-   contribute slices. Unbindable nodes and resources are rejected at compile
-   time. The executor maps those slices to live state, builds generic named
-   parameter tables, and then traverses only the bound representation.
+3. The execution plan is the authoritative runtime input. It contains the
+   mesh, packed field slices and inferred ghost widths, typed parameter values,
+   and a bound form of every integrator node: a typed opcode, concrete level,
+   numeric time/timestep bindings, component and task identity, API table, and
+   semantic read/create/contribute slices. Unbindable resources, unsupported
+   field policies, and ill-typed parameters are rejected at compile time. The
+   executor traverses only this representation; descriptive resolved-graph
+   records do not affect execution or plan identity.
 
 The upwind stencil is not represented inside the graph. It exists once, in the
 advection DSO. The integrator DSO is the sole source of the recursive schedule,
@@ -35,11 +34,16 @@ runtime. Integrators emit typed graph-node records through a builder callback;
 they do not return JSON or another compiler-source representation.
 Numerical entries in that table receive strongly typed resolved views carrying
 an AMReX `Box` and `Array4`, grouped by semantic ID according to the compiled
-invocation. Operators return through declared create/contribute views, and
-diagnostics emit plugin-named scalar results; the runtime assigns no physical
-meaning to either. Plugin kernels never receive NumPy data pointers or
-unrestricted packed state. The DSO also contains a read-only, delimited
-manifest in a dedicated binary section.
+invocation. Operator callbacks also receive task identity, level, time,
+timestep, cell size, physical bounds, and periodicity. Timestep callbacks see
+their declared state reads, and the runtime takes the minimum constraint over
+all boxes, levels, tasks, components, and MPI ranks. Operators return through
+declared create/contribute views. Diagnostic plugins define their accumulator,
+combine operation, finalization, result names, and opaque restart state; the
+runtime only schedules evaluations and persists their bytes and generic result
+history. Plugin kernels never receive NumPy data pointers or unrestricted
+packed state. The DSO also contains a read-only, delimited manifest in a
+dedicated binary section.
 The loader scans the bytes and verifies the exact SDK build ID before calling
 the platform loader, then checks the DSO hash across MPI ranks.
 
@@ -58,9 +62,10 @@ distributed `MultiFab`s are the authoritative execution state.
 
 The C++ `RunSession` owns timestep selection, execution-plan traversal,
 subcycling, FillPatch, flux-register accounting, reflux, average-down,
-diagnostics and their output history, steering command validation and replay,
-MPI consensus and reductions, checkpoint ordering, state commits, restart
-progression, and result construction. Native RAII also owns AMReX process
+diagnostic scheduling and output history, steering command validation and
+replay, MPI consensus, checkpoint ordering, state commits, native restart
+decoding, progression, and result construction. Diagnostic reduction algebra
+and state remain plugin-owned. Native RAII also owns AMReX process
 lifetime when the caller has not already initialized it. Python steering and
 initialization functions are leaf callbacks; Python package discovery and
 provenance formatting are adapters called at explicit native seams. The native
@@ -87,14 +92,21 @@ and averages fine cell averages over covered coarse cells.
 ## Provenance
 
 Checkpoints are legal only after reflux and average-down. Each checkpoint
-contains native AMReX `VisMF` data, the canonical resolved plan, the complete
-steering log, and exact hashes for the SDK, runtime, script, plan, and every
-plugin DSO. Verification compares software, plan, and script identities before
-any field data are read.
+contains native AMReX `VisMF` data, the canonical execution plan, generic
+diagnostic history, opaque per-diagnostic state, the complete steering log,
+and exact hashes for the SDK, runtime, script, plan, and every plugin DSO.
+Verification compares software, plan, and script identities before any field
+data are read. Checkpoint schema 3 is intentionally incompatible with earlier
+prototype checkpoints.
 
 ## Deliberate prototype limits
 
 The implementation remains one-dimensional, CPU-only, double precision, and
-fixed-hierarchy. Production GPU launch, dynamic regridding, implicit solves,
+fixed-hierarchy. It intentionally supports one packed checkpointed cell-state
+bundle with old/new slots and conservative cell-average transfer; the compiler
+rejects other storage and transfer policies instead of advertising them as
+executable. Each diagnostic component currently declares exactly one hierarchy
+task, while operator components may distinguish multiple level tasks through
+the task context. Production GPU launch, dynamic regridding, implicit solves,
 checkpoint migration, and a Python-free executable frontend remain deferred as
 specified by the plan.

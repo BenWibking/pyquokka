@@ -162,6 +162,25 @@ int integer_value(compiler::Value const &value, std::string_view name) {
   return static_cast<int>(*integer);
 }
 
+bool value_matches_kind(compiler::Value const &value, std::string const &kind) {
+  if (kind == "int") {
+    return std::holds_alternative<std::int64_t>(value.storage);
+  }
+  if (kind == "real") {
+    return std::holds_alternative<double>(value.storage) ||
+           std::holds_alternative<std::int64_t>(value.storage);
+  }
+  if (kind == "real_vector") {
+    auto const *items = std::get_if<compiler::Value::Array>(&value.storage);
+    return items != nullptr &&
+           std::all_of(items->begin(), items->end(), [](auto const &item) {
+             return std::holds_alternative<double>(item.storage) ||
+                    std::holds_alternative<std::int64_t>(item.storage);
+           });
+  }
+  return false;
+}
+
 struct RuntimeParameters {
   std::vector<std::string> names;
   std::vector<std::vector<amrex::Real>> vectors;
@@ -271,6 +290,102 @@ std::string fingerprint(std::uint64_t sum, std::uint64_t xor_value) {
   return stream.str();
 }
 
+std::string hex_bytes(std::vector<std::byte> const &bytes) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string result(bytes.size() * 2, '0');
+  for (std::size_t index = 0; index < bytes.size(); ++index) {
+    auto const value = std::to_integer<unsigned int>(bytes[index]);
+    result[2 * index] = digits[value >> 4U];
+    result[2 * index + 1] = digits[value & 0x0fU];
+  }
+  return result;
+}
+
+compiler::Value const &member(compiler::Value const &value,
+                              std::string const &name) {
+  auto const *object = std::get_if<compiler::Value::Object>(&value.storage);
+  if (object == nullptr || !object->contains(name)) {
+    throw std::runtime_error("checkpoint value has no " + name);
+  }
+  return object->at(name);
+}
+
+std::string string_value(compiler::Value const &value, std::string_view name) {
+  auto const *text = std::get_if<std::string>(&value.storage);
+  if (text == nullptr) {
+    throw std::runtime_error(std::string(name) + " must be a string");
+  }
+  return *text;
+}
+
+std::vector<std::byte> bytes_from_hex(std::string const &hex) {
+  if (hex.size() % 2 != 0) {
+    throw std::runtime_error("checkpoint diagnostic state has invalid hex");
+  }
+  auto digit = [](char value) -> unsigned int {
+    if (value >= '0' && value <= '9')
+      return static_cast<unsigned int>(value - '0');
+    if (value >= 'a' && value <= 'f')
+      return static_cast<unsigned int>(value - 'a' + 10);
+    throw std::runtime_error("checkpoint diagnostic state has invalid hex");
+  };
+  std::vector<std::byte> result(hex.size() / 2);
+  for (std::size_t index = 0; index < result.size(); ++index) {
+    result[index] = static_cast<std::byte>((digit(hex[2 * index]) << 4U) |
+                                           digit(hex[2 * index + 1]));
+  }
+  return result;
+}
+
+DiagnosticRecord diagnostic_record(compiler::Value const &value) {
+  DiagnosticRecord result;
+  result.coarse_step =
+      integer_value(member(value, "coarse_step"), "diagnostic coarse step");
+  result.time = real_value(member(value, "time"), "diagnostic time");
+  result.instance_id =
+      string_value(member(value, "instance_id"), "diagnostic instance ID");
+  auto const *values =
+      std::get_if<compiler::Value::Object>(&member(value, "values").storage);
+  if (values == nullptr) {
+    throw std::runtime_error("diagnostic values must be an object");
+  }
+  for (auto const &[name, item] : *values) {
+    result.values.emplace(name, real_value(item, "diagnostic result"));
+  }
+  return result;
+}
+
+SteeringEvent steering_event(compiler::Value const &value) {
+  SteeringEvent result;
+  result.coarse_step =
+      integer_value(member(value, "coarse_step"), "steering coarse step");
+  result.time = real_value(member(value, "time"), "steering time");
+  result.safe_point =
+      string_value(member(value, "safe_point"), "steering safe point");
+  auto const command =
+      string_value(member(value, "command"), "steering command");
+  if (command == "SetParameter") {
+    result.kind = SteeringCommandKind::SetParameter;
+    result.component_id = string_value(member(value, "component"), "component");
+    result.parameter = string_value(member(value, "parameter"), "parameter");
+    result.old_value = member(value, "old");
+    result.new_value = member(value, "new");
+  } else if (command == "SetDiagnosticInterval") {
+    result.kind = SteeringCommandKind::SetDiagnosticInterval;
+    result.component_id = string_value(member(value, "component"), "component");
+    result.parameter = "every";
+    result.old_value = member(value, "old");
+    result.new_value = member(value, "new");
+  } else if (command == "RequestCheckpoint") {
+    result.kind = SteeringCommandKind::RequestCheckpoint;
+  } else if (command == "RequestStop") {
+    result.kind = SteeringCommandKind::RequestStop;
+  } else {
+    throw std::runtime_error("checkpoint contains unknown steering command");
+  }
+  return result;
+}
+
 LevelStateSummary global_summary(AmrHierarchy const &hierarchy, int level) {
   auto const local = hierarchy.local_summary(level);
   std::uint64_t sum = local.checksum_sum;
@@ -299,7 +414,6 @@ LevelStateSummary global_summary(AmrHierarchy const &hierarchy, int level) {
 
 RunSession::RunSession(compiler::ExecutionPlan const &plan,
                        AmrHierarchy &hierarchy,
-                       std::vector<ParameterBinding> parameters,
                        std::filesystem::path output_directory,
                        std::string software_manifest_json,
                        std::string simulation_plan_json, std::string plan_hash,
@@ -309,9 +423,9 @@ RunSession::RunSession(compiler::ExecutionPlan const &plan,
       checkpoint_manager_(output_directory_, std::move(software_manifest_json),
                           std::move(simulation_plan_json)),
       plan_hash_(std::move(plan_hash)), callbacks_(std::move(callbacks)) {
-  for (auto &parameter : parameters) {
-    auto key = ParameterKey{parameter.component_id, parameter.name};
-    if (!parameters_.emplace(std::move(key), std::move(parameter)).second) {
+  for (auto const &parameter : plan_.parameters) {
+    auto key = ParameterKey{parameter.instance_id, parameter.name};
+    if (!parameters_.emplace(std::move(key), parameter).second) {
       throw std::invalid_argument("duplicate runtime parameter binding");
     }
   }
@@ -325,6 +439,7 @@ void RunSession::initialize() {
   steering_log_.clear();
   checkpoint_requested_ = false;
   stop_requested_ = false;
+  initialize_diagnostic_states();
   for (auto const &node : plan_.bound_nodes) {
     if (node.op == compiler::NodeOp::Diagnostics) {
       record_diagnostics(node.invocations, 0, 0.0);
@@ -332,9 +447,64 @@ void RunSession::initialize() {
   }
 }
 
-RestartRecord
-RunSession::restore_fields(std::filesystem::path const &checkpoint) {
-  return checkpoint_manager_.restore(checkpoint, hierarchy_);
+std::pair<int, double>
+RunSession::restore(std::filesystem::path const &checkpoint) {
+  RestartRecord const record =
+      checkpoint_manager_.restore(checkpoint, hierarchy_);
+  auto const header = compiler::parse_json(record.header_json);
+  int const schema =
+      integer_value(member(header, "schema"), "checkpoint schema");
+  if (schema != 3) {
+    throw std::runtime_error("unsupported checkpoint schema");
+  }
+
+  std::vector<DiagnosticRecord> diagnostics;
+  auto const diagnostics_value = compiler::parse_json(record.diagnostics_json);
+  auto const *diagnostic_items =
+      std::get_if<compiler::Value::Array>(&diagnostics_value.storage);
+  if (diagnostic_items == nullptr) {
+    throw std::runtime_error("checkpoint diagnostics must be an array");
+  }
+  for (auto const &item : *diagnostic_items) {
+    diagnostics.push_back(diagnostic_record(item));
+  }
+
+  std::vector<SteeringEvent> steering;
+  std::istringstream lines(record.steering_log_jsonl);
+  for (std::string line; std::getline(lines, line);) {
+    if (!line.empty()) {
+      steering.push_back(steering_event(compiler::parse_json(line)));
+    }
+  }
+  load_restart_history(std::move(diagnostics), std::move(steering));
+  initialize_diagnostic_states();
+
+  auto const state_value = compiler::parse_json(record.diagnostic_state_json);
+  auto const *states =
+      std::get_if<compiler::Value::Object>(&state_value.storage);
+  if (states == nullptr) {
+    throw std::runtime_error("checkpoint diagnostic state must be an object");
+  }
+  for (auto const &[instance_id, encoded] : *states) {
+    auto found = diagnostic_states_.find(instance_id);
+    if (found == diagnostic_states_.end()) {
+      throw std::runtime_error("checkpoint contains unknown diagnostic state");
+    }
+    auto bytes =
+        bytes_from_hex(string_value(encoded, "checkpoint diagnostic state"));
+    if (bytes.size() != found->second.size()) {
+      throw std::runtime_error("checkpoint diagnostic state size mismatch");
+    }
+    found->second = std::move(bytes);
+  }
+  for (auto const &[instance_id, state] : diagnostic_states_) {
+    if (!state.empty() && !states->contains(instance_id)) {
+      throw std::runtime_error("checkpoint omits diagnostic state");
+    }
+  }
+
+  return {integer_value(member(header, "coarse_step"), "checkpoint step"),
+          real_value(member(header, "time"), "checkpoint time")};
 }
 
 void RunSession::load_restart_history(std::vector<DiagnosticRecord> diagnostics,
@@ -400,8 +570,12 @@ void RunSession::validate() const {
       } else if (node.op == compiler::NodeOp::Diagnostics) {
         auto const &api =
             component_api<pyquokka_diagnostic_api_v2>(invocation.api_address);
-        if (api.reduce == nullptr || api.result_names.size == 0 ||
-            api.result_names.data == nullptr) {
+        if (api.accumulator_size == 0 ||
+            api.initialize_accumulator == nullptr ||
+            api.accumulate == nullptr || api.combine == nullptr ||
+            api.finalize == nullptr || api.result_names.size == 0 ||
+            api.result_names.data == nullptr ||
+            (api.state_size != 0 && api.initialize_state == nullptr)) {
           throw std::invalid_argument(
               "diagnostic registered an incomplete API");
         }
@@ -469,6 +643,11 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
                                       command.parameter + " is immutable at " +
                                       safe_point);
     }
+    if (!value_matches_kind(command.value, found->second.kind)) {
+      throw compiler::ContractFailure(
+          command.component_id + "." + command.parameter +
+          " does not match declared kind " + found->second.kind);
+    }
     event.old_value = found->second.value;
     event.new_value = command.value;
     found->second.value = command.value;
@@ -524,6 +703,33 @@ int RunSession::diagnostic_interval(std::string const &instance_id) const {
              : integer_value(found->second.value, "diagnostic interval");
 }
 
+void RunSession::initialize_diagnostic_states() {
+  diagnostic_states_.clear();
+  for (auto const &node : plan_.bound_nodes) {
+    if (node.op != compiler::NodeOp::Diagnostics) {
+      continue;
+    }
+    for (auto const &invocation : node.invocations) {
+      if (diagnostic_states_.contains(invocation.instance_id)) {
+        continue;
+      }
+      auto const &api =
+          component_api<pyquokka_diagnostic_api_v2>(invocation.api_address);
+      auto [found, inserted] = diagnostic_states_.try_emplace(
+          invocation.instance_id, api.state_size);
+      (void)inserted;
+      if (api.state_size != 0) {
+        auto const parameters =
+            runtime_parameters(parameters_, invocation.instance_id);
+        if (api.initialize_state(parameters.view(), found->second.data(),
+                                 found->second.size()) != 0) {
+          throw std::runtime_error("diagnostic state initialization failed");
+        }
+      }
+    }
+  }
+}
+
 void RunSession::record_diagnostics(
     std::vector<compiler::InvocationBinding> const &invocations, int step,
     double time, amrex::MultiFab const *coarse_override) {
@@ -537,10 +743,14 @@ void RunSession::record_diagnostics(
     }
     auto const parameters =
         runtime_parameters(parameters_, invocation.instance_id);
-    auto values =
-        evaluate_diagnostic_1d(invocation, coarse, fine, hierarchy_.geometry(0),
-                               hierarchy_.refinement_ratio(),
-                               hierarchy_.coarse_dx(), parameters.view());
+    auto state = diagnostic_states_.find(invocation.instance_id);
+    if (state == diagnostic_states_.end()) {
+      throw std::runtime_error("diagnostic state is not initialized");
+    }
+    auto values = evaluate_diagnostic_1d(
+        invocation, coarse, fine, hierarchy_.geometry(0),
+        hierarchy_.refinement_ratio(), hierarchy_.coarse_dx(),
+        parameters.view(), state->second);
     DiagnosticRecord record{step, time, invocation.instance_id,
                             std::move(values)};
     diagnostics_.push_back(record);
@@ -563,6 +773,10 @@ CheckpointPayload RunSession::checkpoint_payload() const {
   for (auto const &record : diagnostics_) {
     diagnostic_values.push_back(diagnostic_value(record));
   }
+  compiler::Value::Object diagnostic_states;
+  for (auto const &[instance_id, state] : diagnostic_states_) {
+    diagnostic_states.emplace(instance_id, hex_bytes(state));
+  }
   std::string steering_jsonl;
   for (std::size_t index = 0; index < steering_log_.size(); ++index) {
     if (index != 0) {
@@ -572,6 +786,7 @@ CheckpointPayload RunSession::checkpoint_payload() const {
         compiler::canonical_json(steering_value(steering_log_[index]));
   }
   return {compiler::canonical_json(diagnostic_values),
+          compiler::canonical_json(diagnostic_states),
           std::move(steering_jsonl)};
 }
 
@@ -621,8 +836,18 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       for (auto const &invocation : node.invocations) {
         auto const parameters =
             runtime_parameters(parameters_, invocation.instance_id);
-        invoke_operator_1d(invocation, old_state, new_state, face_flux, dx,
-                           level_dt, parameters.view());
+        auto const &geometry = hierarchy_.geometry(node.level);
+        pyquokka_task_context_1d_v2 const context{
+            invocation.task_id.c_str(),
+            node.level,
+            next_time - dt + (node.time_offset ? *node.time_offset * dt : 0.0),
+            level_dt,
+            dx,
+            geometry.ProbLo(0),
+            geometry.ProbHi(0),
+            geometry.isPeriodic(0) ? 1 : 0};
+        invoke_operator_1d(invocation, old_state, new_state, face_flux, context,
+                           parameters.view());
       }
       if (node.level == 0) {
         if (has_fine) {
@@ -712,12 +937,34 @@ RunOutcome RunSession::run(double stop_time, int start_step,
       16.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, stop_time);
   while (time < stop_time - epsilon && !stop_requested_) {
     double dt = std::numeric_limits<double>::infinity();
-    for (auto const &[instance_id, invocation] : operators) {
-      auto const &api =
-          component_api<pyquokka_operator_api_v2>(invocation->api_address);
-      auto const parameters = runtime_parameters(parameters_, instance_id);
-      dt = std::min(dt, static_cast<double>(api.dt_constraint(
-                            hierarchy_.coarse_dx(), parameters.view())));
+    for (int level = 0; level < hierarchy_.level_count(); ++level) {
+      hierarchy_.old_state(level).FillBoundary(
+          hierarchy_.geometry(level).periodicity());
+    }
+    for (auto const &node : plan_.bound_nodes) {
+      if (node.op != compiler::NodeOp::Advance || !node.dt_scale) {
+        continue;
+      }
+      auto const &geometry = hierarchy_.geometry(node.level);
+      double const dx = hierarchy_.coarse_dx() /
+                        (node.level == 0 ? 1.0 : hierarchy_.refinement_ratio());
+      for (auto const &invocation : node.invocations) {
+        auto const parameters =
+            runtime_parameters(parameters_, invocation.instance_id);
+        pyquokka_task_context_1d_v2 const context{invocation.task_id.c_str(),
+                                                  node.level,
+                                                  time,
+                                                  0.0,
+                                                  dx,
+                                                  geometry.ProbLo(0),
+                                                  geometry.ProbHi(0),
+                                                  geometry.isPeriodic(0) ? 1
+                                                                         : 0};
+        double const level_constraint =
+            operator_timestep_1d(invocation, hierarchy_.old_state(node.level),
+                                 context, parameters.view());
+        dt = std::min(dt, level_constraint / *node.dt_scale);
+      }
     }
     if (!std::isfinite(dt) || dt <= 0.0) {
       throw std::runtime_error("operator produced an invalid timestep");

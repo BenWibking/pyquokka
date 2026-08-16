@@ -13,7 +13,6 @@
 #include "checkpoint_bindings.hpp"
 #include "execution_bindings.hpp"
 #include "graph.hpp"
-#include "native_kernels.hpp"
 #include "plugin_catalog.hpp"
 
 #include <cstdint>
@@ -154,7 +153,8 @@ ComponentContract contract_from_python(py::dict raw) {
     auto policy = py::cast<py::dict>(item);
     result.parameters.emplace(
         py::cast<std::string>(name),
-        ParameterPolicy{value_from_python(policy["default"]),
+        ParameterPolicy{py::cast<std::string>(policy["kind"]),
+                        value_from_python(policy["default"]),
                         optional_string(policy["mutable_at"])});
   }
   for (auto const &[name, semantic_id] :
@@ -186,9 +186,16 @@ Node node_from_python(py::dict raw, std::int64_t index) {
 CompileInput compile_input_from_python(py::dict raw) {
   CompileInput input;
   input.dimension = py::cast<int>(raw["dimension"]);
-  input.max_level = py::cast<int>(raw["max_level"]);
-  input.refinement_ratio = py::cast<int>(raw["refinement_ratio"]);
-  input.subcycling = py::cast<bool>(raw["subcycling"]);
+  auto mesh = py::cast<py::dict>(raw["mesh"]);
+  input.mesh = pyquokka::compiler::MeshConfiguration{
+      py::cast<double>(mesh["lower"]),
+      py::cast<double>(mesh["upper"]),
+      py::cast<int>(mesh["base_cells"]),
+      py::cast<int>(mesh["max_grid_size"]),
+      py::cast<int>(mesh["max_level"]),
+      py::cast<int>(mesh["refinement_ratio"]),
+      py::cast<bool>(mesh["subcycling"]),
+      py::cast<bool>(mesh["periodic"])};
   std::vector<std::uintptr_t> integrator_api_pointers;
   for (auto item : py::reinterpret_borrow<py::list>(raw["components"])) {
     auto component = py::cast<py::dict>(item);
@@ -232,8 +239,8 @@ CompileInput compile_input_from_python(py::dict raw) {
   }
   if (integrator_api_pointers.size() == 1) {
     input.integrator_nodes = pyquokka::runtime::expand_integrator(
-        integrator_api_pointers.front(), input.max_level,
-        input.refinement_ratio, input.subcycling);
+        integrator_api_pointers.front(), input.mesh.max_level,
+        input.mesh.refinement_ratio, input.mesh.subcycling);
   }
   return input;
 }
@@ -271,6 +278,7 @@ py::dict contract_to_python(ComponentContract const &contract) {
   py::dict parameters;
   for (auto const &[name, policy] : contract.parameters) {
     parameters[py::str(name)] = py::dict(
+        "kind"_a = policy.kind,
         "default"_a = value_to_python(policy.default_value),
         "mutable_at"_a =
             policy.mutable_at ? py::cast(*policy.mutable_at) : py::none());
@@ -296,7 +304,6 @@ PYBIND11_MODULE(_native, module) {
   module.doc() = "PyQuokka native runtime and pyAMReX interoperability spike";
   bind_native_amr_driver(module);
   bind_native_checkpoint(module);
-  pyquokka::native::bind_native_kernels(module);
   pyquokka::native::bind_native_execution(module);
   auto native_contract_error =
       py::exception<pyquokka::compiler::ContractFailure>(module,
@@ -355,11 +362,6 @@ PYBIND11_MODULE(_native, module) {
                     &pyquokka::compiler::StorageBinding::component_offset)
       .def_readonly("components",
                     &pyquokka::compiler::StorageBinding::components)
-      .def_property_readonly(
-          "time_slots",
-          [](pyquokka::compiler::StorageBinding const &value) {
-            return py::tuple(py::cast(value.time_slots));
-          })
       .def_readonly("ghost_cells",
                     &pyquokka::compiler::StorageBinding::ghost_cells)
       .def_readonly("reason", &pyquokka::compiler::StorageBinding::reason)
@@ -379,6 +381,38 @@ PYBIND11_MODULE(_native, module) {
       .def("canonical", [](pyquokka::compiler::ResolvedPlan const &value) {
         return value_to_python(value.canonical());
       });
+  py::class_<pyquokka::compiler::MeshConfiguration>(module, "MeshConfiguration")
+      .def_readonly("lower", &pyquokka::compiler::MeshConfiguration::lower)
+      .def_readonly("upper", &pyquokka::compiler::MeshConfiguration::upper)
+      .def_readonly("base_cells",
+                    &pyquokka::compiler::MeshConfiguration::base_cells)
+      .def_readonly("max_grid_size",
+                    &pyquokka::compiler::MeshConfiguration::max_grid_size)
+      .def_readonly("max_level",
+                    &pyquokka::compiler::MeshConfiguration::max_level)
+      .def_readonly("refinement_ratio",
+                    &pyquokka::compiler::MeshConfiguration::refinement_ratio)
+      .def_readonly("subcycling",
+                    &pyquokka::compiler::MeshConfiguration::subcycling)
+      .def_readonly("periodic",
+                    &pyquokka::compiler::MeshConfiguration::periodic);
+  py::class_<pyquokka::compiler::RuntimeParameterBinding>(
+      module, "RuntimeParameterBinding")
+      .def_readonly("instance_id",
+                    &pyquokka::compiler::RuntimeParameterBinding::instance_id)
+      .def_readonly("name", &pyquokka::compiler::RuntimeParameterBinding::name)
+      .def_readonly("kind", &pyquokka::compiler::RuntimeParameterBinding::kind)
+      .def_property_readonly(
+          "value",
+          [](pyquokka::compiler::RuntimeParameterBinding const &value) {
+            return value_to_python(value.value);
+          })
+      .def_property_readonly(
+          "mutable_at",
+          [](pyquokka::compiler::RuntimeParameterBinding const &value)
+              -> py::object {
+            return value.mutable_at ? py::cast(*value.mutable_at) : py::none();
+          });
   py::class_<pyquokka::compiler::ResourceBinding>(module, "ResourceBinding")
       .def_readonly("semantic_id",
                     &pyquokka::compiler::ResourceBinding::semantic_id)
@@ -392,6 +426,7 @@ PYBIND11_MODULE(_native, module) {
   py::class_<pyquokka::compiler::InvocationBinding>(module, "InvocationBinding")
       .def_readonly("instance_id",
                     &pyquokka::compiler::InvocationBinding::instance_id)
+      .def_readonly("task_id", &pyquokka::compiler::InvocationBinding::task_id)
       .def_readonly("reads", &pyquokka::compiler::InvocationBinding::reads)
       .def_readonly("creates", &pyquokka::compiler::InvocationBinding::creates)
       .def_readonly("contributes",
@@ -431,9 +466,13 @@ PYBIND11_MODULE(_native, module) {
       .def_readonly("mesh_epoch",
                     &pyquokka::compiler::ExecutionPlan::mesh_epoch)
       .def_readonly("storage", &pyquokka::compiler::ExecutionPlan::storage)
-      .def_readonly("nodes", &pyquokka::compiler::ExecutionPlan::nodes)
+      .def_readonly("mesh", &pyquokka::compiler::ExecutionPlan::mesh)
+      .def_readonly("parameters",
+                    &pyquokka::compiler::ExecutionPlan::parameters)
       .def_readonly("bound_nodes",
                     &pyquokka::compiler::ExecutionPlan::bound_nodes)
+      .def_property_readonly("sha256",
+                             &pyquokka::compiler::ExecutionPlan::sha256)
       .def("canonical", [](pyquokka::compiler::ExecutionPlan const &value) {
         return value_to_python(value.canonical());
       });
@@ -481,29 +520,7 @@ PYBIND11_MODULE(_native, module) {
           });
   module.def("load_plugin_v2", &pyquokka::runtime::load_plugin,
              py::arg("distribution"), py::arg("path"));
-  module.def(
-      "expand_integrator_v2",
-      [](std::uintptr_t api_pointer, int max_level, int refinement_ratio,
-         bool subcycling) {
-        py::list result;
-        for (auto const &node : pyquokka::runtime::expand_integrator(
-                 api_pointer, max_level, refinement_ratio, subcycling)) {
-          result.append(value_to_python(node.canonical()));
-        }
-        return result;
-      },
-      py::arg("api_pointer"), py::arg("max_level"), py::arg("refinement_ratio"),
-      py::arg("subcycling"));
   module.def("runtime_sdk_build_id", [] { return PYQUOKKA_SDK_BUILD_ID; });
   module.def("runtime_identity_json",
              [] { return PYQUOKKA_SDK_IDENTITY_JSON; });
-  module.def(
-      "round_trip_multifab",
-      [](amrex::MultiFab &multifab, double value) -> amrex::MultiFab & {
-        multifab.setVal(value);
-        return multifab;
-      },
-      py::arg("multifab"), py::arg("value") = 42.0,
-      py::return_value_policy::reference,
-      "Set a pyAMReX MultiFab in place and return the same C++ object.");
 }

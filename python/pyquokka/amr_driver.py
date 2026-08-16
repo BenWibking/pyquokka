@@ -88,15 +88,8 @@ class _PolicyContext:
         self._active = False
 
 
-def conservative_interpolate_1d(coarse: np.ndarray, ratio: int = 2) -> np.ndarray:
-    """Piecewise-constant conservative interpolation for cell averages."""
-    if ratio <= 0:
-        raise ValueError("refinement ratio must be positive")
-    return np.repeat(np.asarray(coarse, dtype=np.float64), ratio)
-
-
-def make_amr_core(simulation: Any, compiled: Any):
+def make_amr_core(compiled: Any):
     """Create the C++ AmrCore driver after pyAMReX initialization."""
     from . import _native
 
-    return _native.NativeAmrCore(simulation, compiled)
+    return _native.NativeAmrCore(compiled)

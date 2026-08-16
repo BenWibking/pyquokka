@@ -74,22 +74,6 @@ class NativeComponent:
     _plugin_handle: Any = None
     _native_contract: ComponentContract | None = None
 
-    def expand_integrator(
-        self, max_level: int, refinement_ratio: int, subcycling: bool
-    ) -> list[dict[str, Any]]:
-        if self.contract.kind is not ComponentKind.INTEGRATOR:
-            raise PluginError("expand_integrator is only available on integrators")
-        from . import _native
-
-        try:
-            return list(
-                _native.expand_integrator_v2(
-                    self.api_pointer, max_level, refinement_ratio, subcycling
-                )
-            )
-        except RuntimeError as exc:
-            raise PluginError(str(exc)) from None
-
 @dataclass
 class LoadedPlugin:
     distribution: PluginDistribution

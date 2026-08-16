@@ -19,6 +19,7 @@ py::dict restart_record(pyquokka::runtime::RestartRecord const &record) {
   py::dict result;
   result["header_json"] = record.header_json;
   result["diagnostics_json"] = record.diagnostics_json;
+  result["diagnostic_state_json"] = record.diagnostic_state_json;
   result["steering_log_jsonl"] = record.steering_log_jsonl;
   return result;
 }

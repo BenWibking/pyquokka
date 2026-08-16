@@ -75,7 +75,6 @@ pybind11_add_module(_native MODULE
   src/python/amr_driver_bindings.cpp
   src/python/checkpoint_bindings.cpp
   src/python/execution_bindings.cpp
-  src/python/native_kernels.cpp
   src/python/pyquokka_module.cpp)
 target_compile_features(_native PRIVATE cxx_std_20)
 target_link_libraries(_native PRIVATE pyquokka_runtime AMReX::amrex_1d)

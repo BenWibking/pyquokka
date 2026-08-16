@@ -44,23 +44,25 @@ bool advection_parameters(pyquokka_runtime_parameters_v2 parameters,
   return true;
 }
 
-amrex::Real dt_constraint(amrex::Real dx,
+amrex::Real dt_constraint(pyquokka_cell_read_span_1d_v2,
+                          pyquokka_task_context_1d_v2 context,
                           pyquokka_runtime_parameters_v2 parameters) {
   amrex::Real velocity = 0.0;
   amrex::Real cfl = 0.0;
   if (!advection_parameters(parameters, velocity, cfl)) {
     return -1.0;
   }
-  if (dx <= 0.0 || cfl <= 0.0 || cfl > 1.0 || velocity == 0.0) {
+  if (context.dx <= 0.0 || cfl <= 0.0 || cfl > 1.0 || velocity == 0.0) {
     return -1.0;
   }
-  return cfl * dx / std::abs(velocity);
+  return cfl * context.dx / std::abs(velocity);
 }
 
 int advance(pyquokka_cell_read_span_1d_v2 reads,
             pyquokka_cell_write_span_1d_v2 creates,
-            pyquokka_face_flux_span_1d_v2 contributes, amrex::Real dx,
-            amrex::Real dt, pyquokka_runtime_parameters_v2 parameters) {
+            pyquokka_face_flux_span_1d_v2 contributes,
+            pyquokka_task_context_1d_v2 context,
+            pyquokka_runtime_parameters_v2 parameters) {
   amrex::Real velocity = 0.0;
   amrex::Real cfl = 0.0;
   if (reads.size != 1 || creates.size != 1 || contributes.size != 1 ||
@@ -74,7 +76,8 @@ int advance(pyquokka_cell_read_span_1d_v2 reads,
   auto const expected_flux_box = amrex::surroundingNodes(valid_box, 0);
   if (!old_state.ok() || !next_state.ok() || !face_flux.ok() ||
       !old_state.region().contains(amrex::grow(valid_box, 1)) ||
-      face_flux.region() != expected_flux_box || dx <= 0.0 || dt < 0.0) {
+      face_flux.region() != expected_flux_box || context.dx <= 0.0 ||
+      context.dt < 0.0) {
     return 1;
   }
 
@@ -87,7 +90,7 @@ int advance(pyquokka_cell_read_span_1d_v2 reads,
                        flux(i, j, k) = velocity * old(source, j, k);
                      });
 
-  amrex::Real const scale = dt / dx;
+  amrex::Real const scale = context.dt / context.dx;
   amrex::ParallelFor(valid_box, [=] AMREX_GPU_DEVICE(int i, int j,
                                                      int k) noexcept {
     next(i, j, k) = old(i, j, k) - scale * (flux(i + 1, j, k) - flux(i, j, k));
@@ -161,12 +164,14 @@ constexpr pyquokka_parameter_v2 parameters[] = {
      0,
      0.8,
      {0, nullptr},
+     nullptr,
      "AFTER_COARSE_STEP"},
     {"velocity",
      PYQUOKKA_PARAMETER_REAL_VECTOR_V2,
      0,
      0.0,
      {1, default_velocity},
+     nullptr,
      nullptr}};
 constexpr pyquokka_exposed_field_v2 exposed_fields[] = {{"scalar", scalar}};
 constexpr pyquokka_component_contract_v2 contract = {
@@ -203,7 +208,7 @@ pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2 *registry) {
   }
   const pyquokka_component_v2 component = {sizeof(pyquokka_component_v2),
                                            2,
-                                           PYQUOKKA_COMPONENT_OPERATOR_V1,
+                                           PYQUOKKA_COMPONENT_OPERATOR_V2,
                                            "org.pyquokka.advection:upwind",
                                            &contract,
                                            &api};

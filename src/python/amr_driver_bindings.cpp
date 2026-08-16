@@ -52,19 +52,12 @@ std::vector<InitializerBinding> initializer_bindings(py::handle compiled) {
   return result;
 }
 
-pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle simulation,
-                                                       py::handle compiled) {
-  auto domain = simulation.attr("domain");
-  auto amr = simulation.attr("amr");
-  int const dimension = py::cast<int>(simulation.attr("dimension"));
-  auto cells = py::cast<py::tuple>(domain.attr("cells_tuple")(dimension));
-  auto lower = py::cast<py::tuple>(domain.attr("lower"));
-  auto upper = py::cast<py::tuple>(domain.attr("upper"));
-  auto periodic = py::cast<py::tuple>(domain.attr("periodic"));
-
+pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle compiled) {
+  auto plan = compiled.attr("execution_plan");
+  auto mesh = plan.attr("mesh");
   int ghosts = 0;
   int state_components = 0;
-  for (auto item : compiled.attr("execution_plan").attr("storage")) {
+  for (auto item : plan.attr("storage")) {
     if (py::cast<std::string>(item.attr("bundle")) == "cell_state") {
       int const offset = py::cast<int>(item.attr("component_offset"));
       int const components = py::cast<int>(item.attr("components"));
@@ -73,22 +66,21 @@ pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle simulation,
     }
   }
   return pyquokka::runtime::AmrHierarchyConfig{
-      py::cast<amrex::Real>(lower[0]),
-      py::cast<amrex::Real>(upper[0]),
-      py::cast<int>(cells[0]),
-      py::cast<int>(amr.attr("max_level")),
-      py::cast<int>(amr.attr("refinement_ratio")),
+      py::cast<amrex::Real>(mesh.attr("lower")),
+      py::cast<amrex::Real>(mesh.attr("upper")),
+      py::cast<int>(mesh.attr("base_cells")),
+      py::cast<int>(mesh.attr("max_level")),
+      py::cast<int>(mesh.attr("refinement_ratio")),
       state_components,
       ghosts,
-      py::cast<bool>(periodic[0]),
+      py::cast<bool>(mesh.attr("periodic")),
   };
 }
 
 class PythonAmrCore {
 public:
-  PythonAmrCore(py::object simulation, py::object compiled)
-      : simulation_(std::move(simulation)), compiled_(std::move(compiled)),
-        config_(hierarchy_config(simulation_, compiled_)),
+  explicit PythonAmrCore(py::object compiled)
+      : compiled_(std::move(compiled)), config_(hierarchy_config(compiled_)),
         initializers_(initializer_bindings(compiled_)),
         refinement_policy_(compiled_.attr("refinement_policy")) {
     pyquokka::runtime::AmrHierarchyCallbacks callbacks;
@@ -247,7 +239,6 @@ private:
     context.attr("invalidate")();
   }
 
-  py::object simulation_;
   py::object compiled_;
   pyquokka::runtime::AmrHierarchyConfig config_;
   std::vector<InitializerBinding> initializers_;
@@ -266,8 +257,7 @@ void bind_native_amr_driver(py::module_ &module) {
           "owns_runtime", &pyquokka::runtime::RuntimeEnvironment::owns_runtime);
   py::class_<pyquokka::runtime::AmrHierarchy>(module, "_AmrHierarchy");
   py::class_<PythonAmrCore>(module, "NativeAmrCore")
-      .def(py::init<py::object, py::object>(), py::arg("simulation"),
-           py::arg("compiled"))
+      .def(py::init<py::object>(), py::arg("compiled"))
       .def("init_from_scratch", &PythonAmrCore::init_from_scratch,
            py::arg("time"))
       .def("clear", &PythonAmrCore::clear)

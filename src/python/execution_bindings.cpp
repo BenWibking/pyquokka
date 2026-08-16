@@ -79,42 +79,6 @@ py::object value_to_python(compiler::Value const &value) {
       value.storage);
 }
 
-std::vector<runtime::ParameterBinding>
-parameter_bindings(py::dict const &components) {
-  std::vector<runtime::ParameterBinding> result;
-  for (auto const &[instance_key, instance_handle] : components) {
-    std::string const instance_id = py::cast<std::string>(instance_key);
-    py::object instance = py::reinterpret_borrow<py::object>(instance_handle);
-    py::dict values = py::cast<py::dict>(instance.attr("parameters"));
-    py::dict policies =
-        py::cast<py::dict>(instance.attr("contract").attr("parameters"));
-    for (auto const &[name_handle, value_handle] : values) {
-      std::string const name = py::cast<std::string>(name_handle);
-      py::object policy =
-          py::reinterpret_borrow<py::object>(policies[py::str(name)]);
-      py::object mutable_at = policy.attr("mutable_at");
-      compiler::Value native_value;
-      try {
-        native_value = value_from_python(value_handle);
-      } catch (py::type_error const &) {
-        if (mutable_at.is_none()) {
-          continue;
-        }
-        throw;
-      }
-      result.push_back(runtime::ParameterBinding{
-          instance_id,
-          name,
-          std::move(native_value),
-          mutable_at.is_none()
-              ? std::nullopt
-              : std::optional(py::cast<std::string>(mutable_at)),
-      });
-    }
-  }
-  return result;
-}
-
 py::dict diagnostic_to_python(runtime::DiagnosticRecord const &record) {
   py::dict result;
   result["coarse_step"] = record.coarse_step;
@@ -157,45 +121,6 @@ py::dict steering_to_python(runtime::SteeringEvent const &event) {
   return result;
 }
 
-runtime::DiagnosticRecord diagnostic_from_python(py::handle value) {
-  py::dict record = py::cast<py::dict>(value);
-  return {
-      py::cast<int>(record["coarse_step"]),
-      py::cast<double>(record["time"]),
-      py::cast<std::string>(record["instance_id"]),
-      py::cast<std::map<std::string, double>>(record["values"]),
-  };
-}
-
-runtime::SteeringEvent steering_from_python(py::handle value) {
-  py::dict event = py::cast<py::dict>(value);
-  std::string const command = py::cast<std::string>(event["command"]);
-  runtime::SteeringEvent result;
-  result.coarse_step = py::cast<int>(event["coarse_step"]);
-  result.time = py::cast<double>(event["time"]);
-  result.safe_point = py::cast<std::string>(event["safe_point"]);
-  if (command == "SetParameter") {
-    result.kind = runtime::SteeringCommandKind::SetParameter;
-    result.component_id = py::cast<std::string>(event["component"]);
-    result.parameter = py::cast<std::string>(event["parameter"]);
-    result.old_value = value_from_python(event["old"]);
-    result.new_value = value_from_python(event["new"]);
-  } else if (command == "SetDiagnosticInterval") {
-    result.kind = runtime::SteeringCommandKind::SetDiagnosticInterval;
-    result.component_id = py::cast<std::string>(event["component"]);
-    result.parameter = "every";
-    result.old_value = value_from_python(event["old"]);
-    result.new_value = value_from_python(event["new"]);
-  } else if (command == "RequestCheckpoint") {
-    result.kind = runtime::SteeringCommandKind::RequestCheckpoint;
-  } else if (command == "RequestStop") {
-    result.kind = runtime::SteeringCommandKind::RequestStop;
-  } else {
-    throw py::value_error("checkpoint contains an unknown steering command");
-  }
-  return result;
-}
-
 py::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
   py::dict result;
   result["cells"] = summary.cells;
@@ -231,37 +156,17 @@ public:
     session_ = std::make_unique<runtime::RunSession>(
         plan,
         py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
-        parameter_bindings(components_), std::move(output_directory),
-        std::move(software_manifest_json), std::move(simulation_plan_json),
-        std::move(plan_hash), std::move(callbacks));
+        std::move(output_directory), std::move(software_manifest_json),
+        std::move(simulation_plan_json), std::move(plan_hash),
+        std::move(callbacks));
   }
 
   void initialize() { session_->initialize(); }
 
   py::tuple restore(std::string const &path) {
-    runtime::RestartRecord const record = session_->restore_fields(path);
-    py::object json = py::module_::import("json");
-    py::dict header =
-        py::cast<py::dict>(json.attr("loads")(record.header_json));
-    py::list diagnostics =
-        py::cast<py::list>(json.attr("loads")(record.diagnostics_json));
-    std::vector<runtime::DiagnosticRecord> native_diagnostics;
-    native_diagnostics.reserve(diagnostics.size());
-    for (py::handle item : diagnostics) {
-      native_diagnostics.push_back(diagnostic_from_python(item));
-    }
-    std::vector<runtime::SteeringEvent> native_steering;
-    for (std::string const &line : split_lines(record.steering_log_jsonl)) {
-      if (!line.empty()) {
-        native_steering.push_back(
-            steering_from_python(json.attr("loads")(line)));
-      }
-    }
-    session_->load_restart_history(std::move(native_diagnostics),
-                                   std::move(native_steering));
+    auto const [step, time] = session_->restore(path);
     sync_parameters();
-    return py::make_tuple(py::cast<int>(header["coarse_step"]),
-                          py::cast<double>(header["time"]));
+    return py::make_tuple(step, time);
   }
 
   py::dict run(double stop_time, int start_step, double start_time) {
@@ -278,20 +183,6 @@ public:
   void set_stop_requested(bool value) { session_->set_stop_requested(value); }
 
 private:
-  static std::vector<std::string> split_lines(std::string const &value) {
-    std::vector<std::string> result;
-    std::size_t start = 0;
-    while (start <= value.size()) {
-      auto const end = value.find('\n', start);
-      result.push_back(value.substr(start, end - start));
-      if (end == std::string::npos) {
-        break;
-      }
-      start = end + 1;
-    }
-    return result;
-  }
-
   std::vector<runtime::SteeringCommand>
   steering_commands(int step, double time, std::string_view safe_point_name) {
     py::object safe_point = safe_point_type_(std::string(safe_point_name));

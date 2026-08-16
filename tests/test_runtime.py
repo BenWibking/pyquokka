@@ -21,6 +21,7 @@ def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> Non
     initial_mass = result.diagnostics[0]["values"]["mass"]
     final_mass = result.diagnostics[-1]["values"]["mass"]
     assert abs(final_mass - initial_mass) / abs(initial_mass) < 1.0e-14
+    assert result.diagnostics[-1]["values"]["relative_mass_error"] < 1.0e-14
     assert result.dt_history[3] == pytest.approx(result.dt_history[0] / 2.0)
     assert [event["command"] for event in result.steering_log] == [
         "SetParameter",

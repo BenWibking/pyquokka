@@ -30,12 +30,14 @@ struct PYQUOKKA_CHECKPOINT_EXPORT CheckpointMismatch : std::runtime_error {
 
 struct CheckpointPayload {
   std::string diagnostics_json;
+  std::string diagnostic_state_json;
   std::string steering_log_jsonl;
 };
 
 struct RestartRecord {
   std::string header_json;
   std::string diagnostics_json;
+  std::string diagnostic_state_json;
   std::string steering_log_jsonl;
 };
 

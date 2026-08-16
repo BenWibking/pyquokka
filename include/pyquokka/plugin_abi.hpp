@@ -31,36 +31,13 @@
 
 extern "C" {
 
-enum pyquokka_component_kind_v1 : std::uint32_t {
-  PYQUOKKA_COMPONENT_OPERATOR_V1 = 1,
-  PYQUOKKA_COMPONENT_INTEGRATOR_V1 = 2,
-  PYQUOKKA_COMPONENT_DIAGNOSTIC_V1 = 3,
-};
-
-struct pyquokka_component_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
-  pyquokka_component_kind_v1 kind;
-  const char *component_id;
-  const char *contract_json;
-  const void *component_api;
-};
-
-using pyquokka_register_component_fn_v1 =
-    int (*)(void *context, const pyquokka_component_v1 *component);
-
-struct pyquokka_plugin_registry_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
-  void *context;
-  pyquokka_register_component_fn_v1 register_component;
-};
-
-using pyquokka_register_plugin_fn_v1 =
-    int (*)(pyquokka_plugin_registry_v1 *registry);
-
 // Version 2 makes contracts and integrator expansion native typed records.
 // Every pointer is borrowed for the duration of registration or expansion.
+enum pyquokka_component_kind_v2 : std::uint32_t {
+  PYQUOKKA_COMPONENT_OPERATOR_V2 = 1,
+  PYQUOKKA_COMPONENT_INTEGRATOR_V2 = 2,
+  PYQUOKKA_COMPONENT_DIAGNOSTIC_V2 = 3,
+};
 struct pyquokka_string_span_v2 {
   std::size_t size;
   const char *const *data;
@@ -123,6 +100,7 @@ enum pyquokka_parameter_kind_v2 : std::uint32_t {
   PYQUOKKA_PARAMETER_INT_V2 = 1,
   PYQUOKKA_PARAMETER_REAL_V2 = 2,
   PYQUOKKA_PARAMETER_REAL_VECTOR_V2 = 3,
+  PYQUOKKA_PARAMETER_SEMANTIC_V2 = 4,
 };
 
 struct pyquokka_parameter_v2 {
@@ -131,6 +109,7 @@ struct pyquokka_parameter_v2 {
   std::int64_t default_int;
   amrex::Real default_real;
   pyquokka_real_span_v2 default_real_vector;
+  const char *default_semantic;
   const char *mutable_at;
 };
 
@@ -140,6 +119,7 @@ struct pyquokka_runtime_parameter_value_v2 {
   std::int64_t integer;
   amrex::Real real;
   pyquokka_real_span_v2 real_vector;
+  const char *semantic;
 };
 
 struct pyquokka_runtime_parameters_v2 {
@@ -177,11 +157,24 @@ struct pyquokka_face_flux_span_1d_v2 {
   const pyquokka_named_face_flux_view_1d_v2 *data;
 };
 
-using pyquokka_dt_constraint_fn_v2 =
-    amrex::Real (*)(amrex::Real dx, pyquokka_runtime_parameters_v2 parameters);
+struct pyquokka_task_context_1d_v2 {
+  const char *task_id;
+  int level;
+  amrex::Real time;
+  amrex::Real dt;
+  amrex::Real dx;
+  amrex::Real lower_bound;
+  amrex::Real upper_bound;
+  int periodic;
+};
+
+using pyquokka_dt_constraint_fn_v2 = amrex::Real (*)(
+    pyquokka_cell_read_span_1d_v2 reads, pyquokka_task_context_1d_v2 context,
+    pyquokka_runtime_parameters_v2 parameters);
 using pyquokka_advance_1d_fn_v2 = int (*)(
     pyquokka_cell_read_span_1d_v2 reads, pyquokka_cell_write_span_1d_v2 creates,
-    pyquokka_face_flux_span_1d_v2 contributes, amrex::Real dx, amrex::Real dt,
+    pyquokka_face_flux_span_1d_v2 contributes,
+    pyquokka_task_context_1d_v2 context,
     pyquokka_runtime_parameters_v2 parameters);
 
 struct pyquokka_operator_api_v2 {
@@ -191,17 +184,36 @@ struct pyquokka_operator_api_v2 {
   pyquokka_advance_1d_fn_v2 advance;
 };
 
-using pyquokka_diagnostic_reduce_1d_fn_v2 =
+using pyquokka_diagnostic_initialize_accumulator_fn_v2 =
+    int (*)(pyquokka_runtime_parameters_v2 parameters, amrex::Real *accumulator,
+            std::size_t accumulator_size);
+using pyquokka_diagnostic_accumulate_1d_fn_v2 =
     int (*)(pyquokka_cell_read_span_1d_v2 reads,
             pyquokka::CellMaskReadView1D const &included,
             amrex::Real cell_volume, pyquokka_runtime_parameters_v2 parameters,
-            amrex::Real *results, std::size_t result_count);
+            amrex::Real *accumulator, std::size_t accumulator_size);
+using pyquokka_diagnostic_combine_fn_v2 = int (*)(amrex::Real *accumulator,
+                                                  amrex::Real const *other,
+                                                  std::size_t accumulator_size);
+using pyquokka_diagnostic_initialize_state_fn_v2 =
+    int (*)(pyquokka_runtime_parameters_v2 parameters, void *state,
+            std::size_t state_size);
+using pyquokka_diagnostic_finalize_fn_v2 = int (*)(
+    amrex::Real const *accumulator, std::size_t accumulator_size,
+    pyquokka_runtime_parameters_v2 parameters, void *state,
+    std::size_t state_size, amrex::Real *results, std::size_t result_count);
 
 struct pyquokka_diagnostic_api_v2 {
   std::uint32_t struct_size;
   std::uint32_t api_version;
   pyquokka_string_span_v2 result_names;
-  pyquokka_diagnostic_reduce_1d_fn_v2 reduce;
+  std::size_t accumulator_size;
+  std::size_t state_size;
+  pyquokka_diagnostic_initialize_accumulator_fn_v2 initialize_accumulator;
+  pyquokka_diagnostic_accumulate_1d_fn_v2 accumulate;
+  pyquokka_diagnostic_combine_fn_v2 combine;
+  pyquokka_diagnostic_initialize_state_fn_v2 initialize_state;
+  pyquokka_diagnostic_finalize_fn_v2 finalize;
 };
 
 struct pyquokka_exposed_field_v2 {
@@ -232,7 +244,7 @@ struct pyquokka_component_contract_v2 {
 struct pyquokka_component_v2 {
   std::uint32_t struct_size;
   std::uint32_t api_version;
-  pyquokka_component_kind_v1 kind;
+  pyquokka_component_kind_v2 kind;
   const char *component_id;
   const pyquokka_component_contract_v2 *contract;
   const void *component_api;

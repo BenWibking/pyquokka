@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -86,6 +87,7 @@ struct FieldSchema {
 };
 
 struct ParameterPolicy {
+  std::string kind;
   Value default_value;
   std::optional<std::string> mutable_at;
 };
@@ -162,6 +164,7 @@ struct ResourceBinding {
 
 struct InvocationBinding {
   std::string instance_id;
+  std::string task_id;
   std::uintptr_t api_address = 0;
   std::vector<ResourceBinding> reads;
   std::vector<ResourceBinding> creates;
@@ -192,18 +195,38 @@ struct StorageBinding {
   std::string bundle;
   int component_offset = 0;
   int components = 0;
-  std::vector<std::string> time_slots;
   int ghost_cells = 0;
   std::string reason;
 
   Value canonical() const;
 };
 
+struct MeshConfiguration {
+  double lower = 0.0;
+  double upper = 1.0;
+  int base_cells = 0;
+  int max_grid_size = 0;
+  int max_level = 0;
+  int refinement_ratio = 1;
+  bool subcycling = true;
+  bool periodic = false;
+
+  Value canonical() const;
+};
+
+struct RuntimeParameterBinding {
+  std::string instance_id;
+  std::string name;
+  std::string kind;
+  Value value;
+  std::optional<std::string> mutable_at;
+
+  Value canonical() const;
+};
+
 struct CompileInput {
   int dimension = 1;
-  int max_level = 0;
-  int refinement_ratio = 2;
-  bool subcycling = true;
+  MeshConfiguration mesh;
   std::vector<ComponentInstance> components;
   std::map<std::string, std::string> initial_conditions;
   std::optional<std::string> refinement_policy;
@@ -215,6 +238,7 @@ struct CompileInput {
 struct ResolvedPlan {
   int dimension = 1;
   int mesh_epoch = 0;
+  MeshConfiguration mesh;
   std::vector<Value::Object> components;
   std::vector<Value::Object> fields;
   std::vector<Node> nodes;
@@ -232,13 +256,13 @@ struct SemanticGraph {
 
 struct ExecutionPlan {
   int mesh_epoch = 0;
-  ResolvedPlan resolved;
+  MeshConfiguration mesh;
   std::vector<StorageBinding> storage;
-  std::vector<Value::Object> scratch;
-  std::vector<Node> nodes;
+  std::vector<RuntimeParameterBinding> parameters;
   std::vector<BoundNode> bound_nodes;
 
   Value canonical() const;
+  std::string sha256() const;
 };
 
 struct CompiledPlan {
@@ -246,10 +270,11 @@ struct CompiledPlan {
   ResolvedPlan resolved_plan;
   ExecutionPlan execution_plan;
 
-  std::string plan_hash() const { return resolved_plan.sha256(); }
+  std::string plan_hash() const;
 };
 
 std::string canonical_json(Value const &value);
+Value parse_json(std::string_view json);
 std::string sha256_hex(std::string const &value);
 CompiledPlan compile(CompileInput const &input);
 

@@ -37,7 +37,7 @@ class CompiledSimulation:
 
     @property
     def plan_hash(self) -> str:
-        return self.resolved_plan.sha256
+        return self.execution_plan.sha256
 
 
 class GraphCompiler:
@@ -138,6 +138,7 @@ class GraphCompiler:
             ],
             "parameters": {
                 name: {
+                    "kind": policy.kind,
                     "default": canonical_value(policy.default),
                     "mutable_at": policy.mutable_at,
                 }
@@ -155,6 +156,15 @@ class GraphCompiler:
         instances: list[ResolvedComponentInstance],
         callbacks: dict[str, Any],
     ) -> dict[str, Any]:
+        from ..simulation import FieldRef
+
+        by_instance = {item.instance_id: item for item in instances}
+
+        def parameter_value(value: Any) -> Any:
+            if isinstance(value, FieldRef):
+                return str(self._field_ref_semantic(value, by_instance))
+            return canonical_value(value)
+
         component_inputs = []
         for instance, spec in zip(instances, simulation._component_specs):
             component_input = {
@@ -162,7 +172,10 @@ class GraphCompiler:
                 "component_id": instance.contract.component_id,
                 "role": instance.role,
                 "api_pointer": instance.native.api_pointer,
-                "supplied_parameters": canonical_value(spec.parameters),
+                "supplied_parameters": {
+                    name: parameter_value(value)
+                    for name, value in spec.parameters.items()
+                },
             }
             if (
                 instance.native._plugin_handle is not None
@@ -176,9 +189,16 @@ class GraphCompiler:
             component_inputs.append(component_input)
         return {
             "dimension": simulation.dimension,
-            "max_level": simulation.amr.max_level,
-            "refinement_ratio": simulation.amr.refinement_ratio,
-            "subcycling": simulation.amr.subcycling,
+            "mesh": {
+                "lower": simulation.domain.lower[0],
+                "upper": simulation.domain.upper[0],
+                "base_cells": simulation.domain.cells_tuple(simulation.dimension)[0],
+                "max_grid_size": simulation.amr.max_grid_size,
+                "max_level": simulation.amr.max_level,
+                "refinement_ratio": simulation.amr.refinement_ratio,
+                "subcycling": simulation.amr.subcycling,
+                "periodic": simulation.domain.periodic[0],
+            },
             "components": component_inputs,
             "initial_conditions": {
                 semantic_id: f"{callback.__module__}.{callback.__qualname__}"

@@ -68,7 +68,7 @@ std::string header_json(int coarse_step, double time) {
          "\"coarse_step\":" +
          std::to_string(coarse_step) +
          ",\"flux_debt\":0,\"hierarchy_synchronized\":true,"
-         "\"mesh_epoch\":0,\"schema\":2,\"time\":" +
+         "\"mesh_epoch\":0,\"schema\":3,\"time\":" +
          real_json(time) + "}";
 }
 
@@ -155,11 +155,24 @@ RestartRecord inspect_impl(Path const &checkpoint,
                 read_text(checkpoint / "SoftwareManifest.json"));
   require_equal("simulation plan", expected_plan,
                 read_text(checkpoint / "SimulationPlan.json"));
+  auto const header = read_text(checkpoint / "Header.json");
+  std::smatch schema;
+  if (!std::regex_search(header, schema,
+                         std::regex("\\\"schema\\\"\\s*:\\s*([0-9]+)")) ||
+      schema[1].str() != "3") {
+    throw CheckpointMismatch(
+        "unsupported checkpoint schema; field data were not read");
+  }
+  if (!std::filesystem::is_regular_file(checkpoint / "DiagnosticState.json")) {
+    throw CheckpointMismatch(
+        "checkpoint omits diagnostic state; field data were not read");
+  }
   return RestartRecord{
-      read_text(checkpoint / "Header.json"),
+      header,
       std::filesystem::is_regular_file(checkpoint / "Diagnostics.json")
           ? read_text(checkpoint / "Diagnostics.json")
           : "[]",
+      read_text(checkpoint / "DiagnosticState.json"),
       read_text(checkpoint / "SteeringLog.jsonl"),
   };
 }
@@ -233,6 +246,8 @@ CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
                  software_manifest_json_);
       write_text(destination / "SimulationPlan.json", simulation_plan_json_);
       write_text(destination / "Diagnostics.json", payload.diagnostics_json);
+      write_text(destination / "DiagnosticState.json",
+                 payload.diagnostic_state_json);
       write_text(destination / "SteeringLog.jsonl", payload.steering_log_jsonl);
     } catch (std::exception const &error) {
       metadata_failed = 1;
