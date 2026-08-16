@@ -1,3 +1,5 @@
+# ABOUTME: Tests for the native graph compiler's plan forms and validation failures.
+# ABOUTME: Covers bound-node derivation, parameter/contract rejection, and ghost inference.
 from __future__ import annotations
 
 import dataclasses

@@ -11,7 +11,12 @@ lowers that request through three deterministic forms:
    operators such as `FillPatch`, `Advance`, `Reflux`, and `AverageDown`.
 3. The execution plan binds fields to packed bundles, old/new time slots,
    inferred ghost widths, scratch lifetimes, native API tables, and a mesh
-   epoch.
+   epoch. The compiler also emits a bound form of every integrator node: a
+   typed opcode, a concrete level, and numeric time/timestep bindings in
+   units of the coarse step, with unbindable nodes rejected at compile time.
+   The executor binds those nodes to live state (MultiFab slots, flux
+   register, geometries, parameter tables, and native functions) exactly
+   once per run and then traverses only the bound representation.
 
 The upwind stencil is not represented inside the graph. It exists once, in the
 advection DSO. The integrator DSO is the sole source of the recursive schedule,

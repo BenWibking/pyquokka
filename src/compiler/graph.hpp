@@ -1,3 +1,5 @@
+// ABOUTME: Declares the native graph compiler's value model, contracts, and plan types.
+// ABOUTME: Bound nodes carry the typed execution-time resolution of integrator nodes.
 #pragma once
 
 #include <cstdint>

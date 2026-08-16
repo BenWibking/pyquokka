@@ -1,3 +1,5 @@
+# ABOUTME: Implements the Python-side execution runtime: steering, diagnostics, checkpoints.
+# ABOUTME: Builds the typed RunResult, including the reference solution error, after each run.
 from __future__ import annotations
 
 import json
@@ -361,7 +363,25 @@ class ExecutionRuntime:
 
     def _run_impl(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
         from . import _native
-        return _native.run_execution(self, stop_time, restart)
+
+        outcome = _native.run_execution(self, stop_time, restart)
+        domain = self.simulation.domain
+        lower = domain.lower[0]
+        dx = (domain.upper[0] - lower) / domain.cells_tuple(1)[0]
+        velocity = self.operator.parameters["velocity"][0]
+        reference_l1_error = _native.periodic_sine_l1_error_1d(
+            self._amr_core.state_old[0], lower, dx, outcome["final_time"], velocity
+        )
+        return RunResult(
+            final_time=outcome["final_time"],
+            coarse_steps=outcome["coarse_steps"],
+            state=outcome["state"],
+            diagnostics=outcome["diagnostics"],
+            dt_history=outcome["dt_history"],
+            steering_log=outcome["steering_log"],
+            checkpoints=outcome["checkpoints"],
+            reference_l1_error=reference_l1_error,
+        )
 
     def run(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
         self._start_amrex()

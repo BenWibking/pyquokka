@@ -1,3 +1,5 @@
+// ABOUTME: Defines the _native pybind11 module: plan inspection, plugin loading, and kernels.
+// ABOUTME: Exposes the compiled plan forms, including bound nodes, as read-only Python objects.
 #include <AMReX_BC_TYPES.H>
 #include <AMReX_BoxIterator.H>
 #include <AMReX_FillPatchUtil.H>

@@ -1,3 +1,5 @@
+// ABOUTME: Implements the deterministic native graph compiler passes.
+// ABOUTME: Binds integrator nodes to typed opcodes with numeric time and timestep scales.
 #include "graph.hpp"
 
 #include <openssl/evp.h>
