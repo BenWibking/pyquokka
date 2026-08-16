@@ -210,6 +210,122 @@ void validate_dependencies(std::vector<Node> const &nodes,
 
 } // namespace
 
+const char *node_op_name(NodeOp op) {
+  switch (op) {
+  case NodeOp::BeginCoarseStep:
+    return "BeginCoarseStep";
+  case NodeOp::ZeroFluxRegister:
+    return "ZeroFluxRegister";
+  case NodeOp::FillGhosts:
+    return "FillGhosts";
+  case NodeOp::Advance:
+    return "Advance";
+  case NodeOp::FillPatch:
+    return "FillPatch";
+  case NodeOp::CommitFineSubstep:
+    return "CommitFineSubstep";
+  case NodeOp::Reflux:
+    return "Reflux";
+  case NodeOp::AverageDown:
+    return "AverageDown";
+  case NodeOp::Diagnostics:
+    return "Diagnostics";
+  case NodeOp::SteeringSafePoint:
+    return "SteeringSafePoint";
+  case NodeOp::OptionalCheckpoint:
+    return "OptionalCheckpoint";
+  case NodeOp::CommitCoarseStep:
+    return "CommitCoarseStep";
+  }
+  return "unknown";
+}
+
+std::vector<BoundNode> bind_nodes(std::vector<Node> const &nodes) {
+  std::vector<BoundNode> result;
+  result.reserve(nodes.size());
+  for (auto const &node : nodes) {
+    BoundNode bound;
+    if (node.kind == "BeginCoarseStep") {
+      bound.op = NodeOp::BeginCoarseStep;
+    } else if (node.kind == "ZeroFluxRegister") {
+      bound.op = NodeOp::ZeroFluxRegister;
+    } else if (node.kind == "FillGhosts") {
+      bound.op = NodeOp::FillGhosts;
+    } else if (node.kind == "Advance") {
+      bound.op = NodeOp::Advance;
+    } else if (node.kind == "FillPatch") {
+      bound.op = NodeOp::FillPatch;
+    } else if (node.kind == "CommitFineSubstep") {
+      bound.op = NodeOp::CommitFineSubstep;
+    } else if (node.kind == "Reflux") {
+      bound.op = NodeOp::Reflux;
+    } else if (node.kind == "AverageDown") {
+      bound.op = NodeOp::AverageDown;
+    } else if (node.kind == "Diagnostics") {
+      bound.op = NodeOp::Diagnostics;
+    } else if (node.kind == "SteeringSafePoint") {
+      bound.op = NodeOp::SteeringSafePoint;
+    } else if (node.kind == "OptionalCheckpoint") {
+      bound.op = NodeOp::OptionalCheckpoint;
+    } else if (node.kind == "CommitCoarseStep") {
+      bound.op = NodeOp::CommitCoarseStep;
+    } else {
+      throw GraphFailure("execution plan cannot bind node kind " + node.kind);
+    }
+    bound.level = node.level.value_or(0);
+    if (node.time) {
+      if (*node.time == "t") {
+        bound.time_offset = 0.0;
+      } else if (*node.time == "t+dt/2") {
+        bound.time_offset = 0.5;
+      } else if (*node.time == "t+dt") {
+        bound.time_offset = 1.0;
+      } else {
+        throw GraphFailure("execution plan cannot bind time point " +
+                           *node.time);
+      }
+    }
+    if (node.dt) {
+      if (*node.dt == "dt") {
+        bound.dt_scale = 1.0;
+      } else if (node.dt->starts_with("dt/")) {
+        int divisor = 0;
+        auto const [end, error] =
+            std::from_chars(node.dt->data() + 3, node.dt->data() + node.dt->size(), divisor);
+        if (error != std::errc{} || end != node.dt->data() + node.dt->size() ||
+            divisor <= 0) {
+          throw GraphFailure("execution plan cannot bind timestep " + *node.dt);
+        }
+        bound.dt_scale = 1.0 / static_cast<double>(divisor);
+      } else {
+        throw GraphFailure("execution plan cannot bind timestep " + *node.dt);
+      }
+    }
+    auto const interpolation =
+        node.metadata.find("coarse_temporal_interpolation");
+    if (interpolation != node.metadata.end()) {
+      auto const *flag = std::get_if<bool>(&interpolation->second.storage);
+      if (flag == nullptr) {
+        throw GraphFailure("coarse temporal interpolation is not a flag");
+      }
+      bound.coarse_temporal_interpolation = *flag;
+    }
+    if (bound.op == NodeOp::SteeringSafePoint) {
+      auto const found = node.metadata.find("safe_point");
+      if (found == node.metadata.end()) {
+        throw GraphFailure("steering safe point node has no safe point");
+      }
+      auto const *name = std::get_if<std::string>(&found->second.storage);
+      if (name == nullptr) {
+        throw GraphFailure("steering safe point is not a string");
+      }
+      bound.safe_point = *name;
+    }
+    result.push_back(bound);
+  }
+  return result;
+}
+
 std::string canonical_json(Value const &value) {
   return std::visit(
       [](auto const &item) -> std::string {
@@ -546,6 +662,7 @@ CompiledPlan compile(CompileInput const &input) {
                                       {"pool_slots", 1}}};
   ExecutionPlan execution{0, resolved, std::move(storage), std::move(scratch),
                           input.integrator_nodes};
+  execution.bound_nodes = bind_nodes(input.integrator_nodes);
   return CompiledPlan{SemanticGraph{std::move(semantic)}, std::move(resolved),
                       std::move(execution)};
 }

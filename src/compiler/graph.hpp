@@ -125,6 +125,37 @@ struct Node {
   Value canonical() const;
 };
 
+enum class NodeOp {
+  BeginCoarseStep,
+  ZeroFluxRegister,
+  FillGhosts,
+  Advance,
+  FillPatch,
+  CommitFineSubstep,
+  Reflux,
+  AverageDown,
+  Diagnostics,
+  SteeringSafePoint,
+  OptionalCheckpoint,
+  CommitCoarseStep,
+};
+
+const char *node_op_name(NodeOp op);
+
+// The execution-time resolution of an integrator node: a typed opcode, a
+// concrete level, and numeric time/timestep bindings in units of the coarse
+// step, so executors never re-parse symbolic strings.
+struct BoundNode {
+  NodeOp op;
+  int level = 0;
+  std::optional<double> time_offset;
+  std::optional<double> dt_scale;
+  bool coarse_temporal_interpolation = false;
+  std::optional<std::string> safe_point;
+};
+
+std::vector<BoundNode> bind_nodes(std::vector<Node> const &nodes);
+
 struct StorageBinding {
   std::string semantic_id;
   std::string bundle;
@@ -174,6 +205,7 @@ struct ExecutionPlan {
   std::vector<StorageBinding> storage;
   std::vector<Value::Object> scratch;
   std::vector<Node> nodes;
+  std::vector<BoundNode> bound_nodes;
 
   Value canonical() const;
 };

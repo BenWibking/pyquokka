@@ -426,10 +426,30 @@ PYBIND11_MODULE(_native, module) {
       .def_readonly("nodes", &pyquokka::compiler::ResolvedPlan::nodes)
       .def_property_readonly("sha256", &pyquokka::compiler::ResolvedPlan::sha256)
       .def("canonical", [](pyquokka::compiler::ResolvedPlan const& value) { return value_to_python(value.canonical()); });
+  py::class_<pyquokka::compiler::BoundNode>(module, "BoundNode")
+      .def_property_readonly("op", [](pyquokka::compiler::BoundNode const& value) {
+        return std::string(pyquokka::compiler::node_op_name(value.op));
+      })
+      .def_property_readonly("level", [](pyquokka::compiler::BoundNode const& value) {
+        return value.level;
+      })
+      .def_property_readonly("time_offset", [](pyquokka::compiler::BoundNode const& value) -> py::object {
+        return value.time_offset ? py::cast(*value.time_offset) : py::none();
+      })
+      .def_property_readonly("dt_scale", [](pyquokka::compiler::BoundNode const& value) -> py::object {
+        return value.dt_scale ? py::cast(*value.dt_scale) : py::none();
+      })
+      .def_property_readonly("coarse_temporal_interpolation", [](pyquokka::compiler::BoundNode const& value) {
+        return value.coarse_temporal_interpolation;
+      })
+      .def_property_readonly("safe_point", [](pyquokka::compiler::BoundNode const& value) -> py::object {
+        return value.safe_point ? py::cast(*value.safe_point) : py::none();
+      });
   py::class_<pyquokka::compiler::ExecutionPlan>(module, "ExecutionPlan")
       .def_readonly("mesh_epoch", &pyquokka::compiler::ExecutionPlan::mesh_epoch)
       .def_readonly("storage", &pyquokka::compiler::ExecutionPlan::storage)
       .def_readonly("nodes", &pyquokka::compiler::ExecutionPlan::nodes)
+      .def_readonly("bound_nodes", &pyquokka::compiler::ExecutionPlan::bound_nodes)
       .def("canonical", [](pyquokka::compiler::ExecutionPlan const& value) { return value_to_python(value.canonical()); });
   py::class_<pyquokka::compiler::CompiledPlan>(module, "CompiledPlan")
       .def_readonly("semantic_graph", &pyquokka::compiler::CompiledPlan::semantic_graph)

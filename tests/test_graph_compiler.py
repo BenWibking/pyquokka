@@ -55,6 +55,46 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     assert "after Reflux and AverageDown" in inspect_compiled(compiled, "memory")
 
 
+def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
+    compiled = make_simulation(tmp_path).compile()
+    bound = compiled.execution_plan.bound_nodes
+    assert [node.op for node in bound] == [
+        "BeginCoarseStep",
+        "ZeroFluxRegister",
+        "FillGhosts",
+        "Advance",
+        "FillPatch",
+        "Advance",
+        "CommitFineSubstep",
+        "FillPatch",
+        "Advance",
+        "CommitFineSubstep",
+        "Reflux",
+        "AverageDown",
+        "Diagnostics",
+        "SteeringSafePoint",
+        "OptionalCheckpoint",
+        "CommitCoarseStep",
+    ]
+    fill_patches = [node for node in bound if node.op == "FillPatch"]
+    assert fill_patches[0].level == 1
+    assert fill_patches[0].time_offset == 0.0
+    assert fill_patches[0].coarse_temporal_interpolation is False
+    assert fill_patches[1].time_offset == 0.5
+    assert fill_patches[1].coarse_temporal_interpolation is True
+    advances = [node for node in bound if node.op == "Advance"]
+    assert [(node.level, node.dt_scale) for node in advances] == [
+        (0, 1.0),
+        (1, 0.5),
+        (1, 0.5),
+    ]
+    steering = [node for node in bound if node.op == "SteeringSafePoint"]
+    assert steering[0].safe_point == "AFTER_COARSE_STEP"
+    ghosts = [node for node in bound if node.op == "FillGhosts"]
+    assert ghosts[0].level == 0
+    assert ghosts[0].time_offset == 0.0
+
+
 def test_unknown_component_parameter_is_rejected_by_native_compiler(tmp_path) -> None:
     simulation = make_simulation(tmp_path)
     simulation._component_specs[0].parameters["not_a_parameter"] = 1
