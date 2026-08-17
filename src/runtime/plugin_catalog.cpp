@@ -224,7 +224,12 @@ copy_contract(pyquokka_component_v2 const &component) {
 void verify_rank_hash(std::string const &hash) {
   int initialized = 0;
   MPI_Initialized(&initialized);
-  if (initialized == 0)
+  int finalized = 1;
+  MPI_Finalized(&finalized);
+  // MPI_Initialized stays true after MPI_Finalize, so a process that has
+  // already torn down MPI (for example between two in-process runs) must not
+  // issue further collectives.
+  if (initialized == 0 || finalized != 0)
     return;
   int size = 1;
   MPI_Comm_size(MPI_COMM_WORLD, &size);

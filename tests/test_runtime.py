@@ -79,6 +79,15 @@ def test_existing_checkpoint_is_not_overwritten(tmp_path: Path) -> None:
         make_simulation(output, steering=True).run(stop_time=0.06)
 
 
+def test_two_sequential_runs_share_one_process(tmp_path: Path) -> None:
+    # Each run finalizes its AMReX environment; MPI must stay alive so the
+    # second run can re-initialize AMReX in the same process.
+    first = make_simulation(tmp_path / "first").run(stop_time=0.02)
+    second = make_simulation(tmp_path / "second").run(stop_time=0.02)
+    assert first.final_time == pytest.approx(0.02)
+    assert second.final_time == pytest.approx(0.02)
+
+
 def test_native_run_session_applies_stop_command(tmp_path: Path) -> None:
     simulation = make_simulation(tmp_path / "stopped", steering=False)
 
