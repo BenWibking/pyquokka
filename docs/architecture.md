@@ -77,7 +77,9 @@ The native boundary is a typed session protocol. Python constructs one
 `RunSession` adapter per run carrying a reference to the compiled execution
 plan and native hierarchy, component parameters, identities, and registered
 leaf callbacks. The plan owns the resolved plugin invocation identities and
-API addresses. The C++ hierarchy owns the level slots, geometries, face
+API addresses, and pins the loaded plugin DSOs those addresses point into for
+the plan's lifetime; a session holds its plan alive for its own lifetime. The
+C++ hierarchy owns the level slots, geometries, face
 fluxes, and flux register. Python adapts initialization and steering callbacks
 and maps the generic native outcome to user-facing dataclasses, but it does not
 execute runtime policy, assemble or restore hierarchy state, or expose

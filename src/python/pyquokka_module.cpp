@@ -15,6 +15,7 @@
 #include "graph.hpp"
 #include "plugin_catalog.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -210,6 +211,12 @@ CompileInput compile_input_from_python(py::dict raw) {
         throw py::key_error("native plugin does not contain " + component_id);
       }
       contract = found->second.contract;
+      if (std::find_if(input.plugins.begin(), input.plugins.end(),
+                       [&plugin](auto const &existing) {
+                         return existing.get() == plugin.get();
+                       }) == input.plugins.end()) {
+        input.plugins.push_back(std::move(plugin));
+      }
     } else {
       contract =
           contract_from_python(py::cast<py::dict>(component["contract"]));

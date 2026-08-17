@@ -79,10 +79,13 @@ pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle compiled) {
 
 class PythonAmrCore {
 public:
+  // The core extracts everything it needs from the compiled simulation at
+  // construction; it does not retain the compiled object or, through it, the
+  // loaded plugin handles. The execution plan pins the plugin DSOs itself.
   explicit PythonAmrCore(py::object compiled)
-      : compiled_(std::move(compiled)), config_(hierarchy_config(compiled_)),
-        initializers_(initializer_bindings(compiled_)),
-        refinement_policy_(compiled_.attr("refinement_policy")) {
+      : config_(hierarchy_config(compiled)),
+        initializers_(initializer_bindings(compiled)),
+        refinement_policy_(compiled.attr("refinement_policy")) {
     pyquokka::runtime::AmrHierarchyCallbacks callbacks;
     callbacks.initialize = [this](int level, amrex::Real time,
                                   amrex::Geometry const &geometry,
@@ -239,7 +242,6 @@ private:
     context.attr("invalidate")();
   }
 
-  py::object compiled_;
   pyquokka::runtime::AmrHierarchyConfig config_;
   std::vector<InitializerBinding> initializers_;
   py::object refinement_policy_;

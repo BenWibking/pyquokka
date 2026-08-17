@@ -1125,6 +1125,7 @@ CompiledPlan compile(CompileInput const &input) {
                         input.plugin_artifacts};
   ExecutionPlan execution{0, input.mesh, std::move(storage),
                           std::move(runtime_parameters)};
+  execution.plugin_keepalives = input.plugins;
   execution.bound_nodes =
       bind_nodes(input.integrator_nodes, input.components, execution.storage);
   return CompiledPlan{SemanticGraph{std::move(semantic)}, std::move(resolved),
