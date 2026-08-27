@@ -304,7 +304,10 @@ void bind_native_execution(py::module_ &module) {
            py::arg("plan"), py::arg("amr_core"), py::arg("components"),
            py::arg("steering_handlers"), py::arg("output_directory"),
            py::arg("software_manifest_json"), py::arg("simulation_plan_json"),
-           py::arg("plan_hash"))
+           py::arg("plan_hash"),
+           // pybind11 3.x counts self as constructor argument 1, so the plan
+           // is argument 2; the session pins it for its lifetime.
+           py::keep_alive<1, 2>())
       .def("initialize", &PythonRunSession::initialize)
       .def("restore", &PythonRunSession::restore, py::arg("path"))
       .def("run", &PythonRunSession::run, py::arg("stop_time"),

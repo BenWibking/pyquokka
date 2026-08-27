@@ -2,6 +2,7 @@
 #include "runtime_environment.hpp"
 
 #include <AMReX.H>
+#include <mpi.h>
 
 #include <stdexcept>
 #include <string>
@@ -15,6 +16,16 @@ RuntimeEnvironment::RuntimeEnvironment(int max_grid_size) {
   }
   if (amrex::Initialized()) {
     return;
+  }
+  // amrex::Finalize shuts down MPI when AMReX started MPI itself, and MPI
+  // cannot be revived after MPI_Finalize. Start MPI here so repeated
+  // in-process runs keep a live communicator; AMReX then never owns it.
+  int mpi_initialized = 0;
+  MPI_Initialized(&mpi_initialized);
+  if (mpi_initialized == 0) {
+    int argc = 0;
+    char **argv = nullptr;
+    MPI_Init(&argc, &argv);
   }
   std::vector<std::string> arguments{
       "pyquokka",
