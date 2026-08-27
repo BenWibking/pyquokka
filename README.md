@@ -1,4 +1,4 @@
-# PyQuokka prototype
+# PyQuokka: a vibe-coded prototype of a next-generation multiphysics code
 
 This repository is an executable prototype of the typed graph compiler and
 federated native-plugin runtime specified in
