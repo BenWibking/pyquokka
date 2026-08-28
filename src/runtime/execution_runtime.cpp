@@ -250,6 +250,10 @@ RuntimeParameters runtime_parameters(ParameterMap const &parameters,
       }
       value.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V3;
       value.real_vector = {vector.size(), vector.data()};
+    } else if (auto const *semantic =
+                   std::get_if<std::string>(&binding.value.storage)) {
+      value.kind = PYQUOKKA_PARAMETER_SEMANTIC_V3;
+      value.semantic = semantic->c_str();
     } else {
       continue;
     }

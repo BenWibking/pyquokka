@@ -4,12 +4,16 @@
 #include <pyquokka/runtime_abi.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -28,10 +32,29 @@ enum class Centering { cell, face };
 enum class Persistence { checkpointed, transient };
 enum class Scope { level, hierarchy };
 
+class Resource {
+public:
+  explicit Resource(std::string wire_name) : wire_name_(std::move(wire_name)) {}
+  [[nodiscard]] std::string const &wire_name() const { return wire_name_; }
+  [[nodiscard]] std::string semantic_id() const {
+    for (auto prefix : {std::string_view("next:"), std::string_view("flux:")})
+      if (wire_name_.starts_with(prefix))
+        return wire_name_.substr(prefix.size());
+    return wire_name_;
+  }
+
+private:
+  std::string wire_name_;
+};
+
 class Semantic {
 public:
   explicit Semantic(std::string id) : id_(std::move(id)) {}
-
+  [[nodiscard]] std::string const &id() const { return id_; }
+  [[nodiscard]] Resource resource() const { return Resource(id_); }
+  [[nodiscard]] Resource next() const { return Resource("next:" + id_); }
+  [[nodiscard]] Resource flux() const { return Resource("flux:" + id_); }
+  operator Resource() const { return resource(); }
   Semantic &scalar_type(std::string value) {
     scalar_type_ = std::move(value);
     return *this;
@@ -60,424 +83,650 @@ public:
 
 private:
   friend class Component;
-  std::string id_;
-  std::string scalar_type_ = "float64";
+  std::string id_, scalar_type_ = "float64", dimensions_, sampling_,
+                   conservation_role_ = "none";
   std::vector<int> shape_;
-  std::string dimensions_;
   Centering centering_ = Centering::cell;
-  std::string sampling_;
   Persistence persistence_ = Persistence::transient;
-  std::string conservation_role_ = "none";
+};
+
+class Capability {
+public:
+  static Capability field(Resource const &v) {
+    return Capability("field:" + v.wire_name());
+  }
+  static Capability service(Semantic const &v) {
+    return Capability("service:" + v.id());
+  }
+  static Capability service(std::string v) {
+    return Capability("service:" + std::move(v));
+  }
+  static Capability explicit_advance(Semantic const &v) {
+    return Capability("effect:explicit_advance:" + v.id());
+  }
+  static Capability dt_constraint(Semantic const &v) {
+    return Capability("dt_constraint:" + v.id());
+  }
+  static Capability flux(Semantic const &v) {
+    return Capability(v.flux().wire_name());
+  }
+  static Capability diagnostic(Semantic const &v) {
+    return Capability("diagnostic:" + v.id());
+  }
+  [[nodiscard]] std::string const &wire_name() const { return wire_name_; }
+
+private:
+  explicit Capability(std::string v) : wire_name_(std::move(v)) {}
+  std::string wire_name_;
 };
 
 class Field {
 public:
-  explicit Field(std::string semantic_id)
-      : semantic_id_(std::move(semantic_id)) {}
-
-  Field &centering(Centering value) {
-    centering_ = value;
+  explicit Field(Semantic const &v) : semantic_id_(v.id()) {}
+  explicit Field(std::string v) : semantic_id_(std::move(v)) {}
+  Field &centering(Centering v) {
+    centering_ = v;
     return *this;
   }
-  Field &components(int value) {
-    components_ = value;
+  Field &components(int v) {
+    components_ = v;
     return *this;
   }
-  Field &scalar_type(std::string value) {
-    scalar_type_ = std::move(value);
+  Field &scalar_type(std::string v) {
+    scalar_type_ = std::move(v);
     return *this;
   }
-  Field &persistence(Persistence value) {
-    persistence_ = value;
+  Field &persistence(Persistence v) {
+    persistence_ = v;
     return *this;
   }
-  Field &checkpoint_policy(std::string value) {
-    checkpoint_policy_ = std::move(value);
+  Field &checkpoint_policy(std::string v) {
+    checkpoint_policy_ = std::move(v);
     return *this;
   }
-  Field &transfer_policy(std::string value) {
-    transfer_policy_ = std::move(value);
+  Field &transfer_policy(std::string v) {
+    transfer_policy_ = std::move(v);
     return *this;
   }
 
 private:
   friend class Component;
-  std::string semantic_id_;
+  std::string semantic_id_, scalar_type_ = "float64",
+                            checkpoint_policy_ = "always",
+                            transfer_policy_ = "conservative_cell_average";
   Centering centering_ = Centering::cell;
   int components_ = 1;
-  std::string scalar_type_ = "float64";
   Persistence persistence_ = Persistence::checkpointed;
-  std::string checkpoint_policy_ = "always";
-  std::string transfer_policy_ = "conservative_cell_average";
+};
+
+class Parameter {
+public:
+  static Parameter integer(std::string n, std::int64_t v) {
+    return Parameter(std::move(n), PYQUOKKA_PARAMETER_INT_V3, v, 0);
+  }
+  static Parameter real(std::string n, amrex::Real v) {
+    return Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_V3, 0, v);
+  }
+  static Parameter real_vector(std::string n,
+                               std::initializer_list<amrex::Real> v) {
+    Parameter p(std::move(n), PYQUOKKA_PARAMETER_REAL_VECTOR_V3, 0, 0);
+    p.default_real_vector_ = v;
+    return p;
+  }
+  static Parameter semantic(std::string n, std::string v = {}) {
+    Parameter p(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V3, 0, 0);
+    p.default_semantic_ = std::move(v);
+    return p;
+  }
+  Parameter &mutable_at(std::string v) {
+    mutable_at_ = std::move(v);
+    return *this;
+  }
+  [[nodiscard]] std::string const &name() const { return name_; }
+
+protected:
+  Parameter(std::string n, pyquokka_parameter_kind_v3 k, std::int64_t i,
+            amrex::Real r)
+      : name_(std::move(n)), kind_(k), default_int_(i), default_real_(r) {}
+  std::vector<amrex::Real> &default_vector() { return default_real_vector_; }
+  std::string &semantic_default() { return default_semantic_; }
+
+private:
+  friend class Component;
+  std::string name_;
+  pyquokka_parameter_kind_v3 kind_;
+  std::int64_t default_int_;
+  amrex::Real default_real_;
+  std::vector<amrex::Real> default_real_vector_;
+  std::string default_semantic_, mutable_at_;
+};
+
+class IntegerParameter : public Parameter {
+public:
+  IntegerParameter(std::string n, std::int64_t v)
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_INT_V3, v, 0) {}
+  IntegerParameter &mutable_at(std::string v) {
+    Parameter::mutable_at(std::move(v));
+    return *this;
+  }
+};
+class RealParameter : public Parameter {
+public:
+  RealParameter(std::string n, amrex::Real v)
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_V3, 0, v) {}
+  RealParameter &mutable_at(std::string v) {
+    Parameter::mutable_at(std::move(v));
+    return *this;
+  }
+};
+template <std::size_t N> class RealVectorParameter : public Parameter {
+public:
+  RealVectorParameter(std::string n, std::array<amrex::Real, N> v)
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_VECTOR_V3, 0, 0) {
+    default_vector().assign(v.begin(), v.end());
+  }
+  RealVectorParameter &mutable_at(std::string v) {
+    Parameter::mutable_at(std::move(v));
+    return *this;
+  }
+};
+class SemanticParameter : public Parameter {
+public:
+  explicit SemanticParameter(std::string n, std::string v = {})
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V3, 0, 0),
+        default_(std::move(v)) {
+    semantic_default() = default_;
+  }
+  [[nodiscard]] Resource resource() const { return Resource("$" + name()); }
+  [[nodiscard]] std::string const &default_value() const { return default_; }
+
+private:
+  std::string default_;
+};
+
+class ParameterLookup {
+public:
+  explicit ParameterLookup(Parameters v) : values_(v) {
+    if (v.size && !v.data)
+      throw std::invalid_argument("null parameter span");
+  }
+  [[nodiscard]] std::int64_t get(IntegerParameter const &p) const {
+    auto const &v = find(p.name());
+    if (v.kind != PYQUOKKA_PARAMETER_INT_V3)
+      throw std::invalid_argument("parameter kind mismatch");
+    return v.integer;
+  }
+  [[nodiscard]] amrex::Real get(RealParameter const &p) const {
+    auto const &v = find(p.name());
+    if (v.kind == PYQUOKKA_PARAMETER_REAL_V3)
+      return v.real;
+    if (v.kind == PYQUOKKA_PARAMETER_INT_V3)
+      return static_cast<amrex::Real>(v.integer);
+    throw std::invalid_argument("parameter kind mismatch");
+  }
+  template <std::size_t N>
+  [[nodiscard]] std::array<amrex::Real, N>
+  get(RealVectorParameter<N> const &p) const {
+    auto const &v = find(p.name());
+    if (v.kind != PYQUOKKA_PARAMETER_REAL_VECTOR_V3 ||
+        v.real_vector.size != N || !v.real_vector.data)
+      throw std::invalid_argument("parameter vector mismatch");
+    std::array<amrex::Real, N> r{};
+    std::copy_n(v.real_vector.data, N, r.data());
+    return r;
+  }
+  [[nodiscard]] std::string_view get(SemanticParameter const &p) const {
+    auto const &v = find(p.name());
+    if (v.kind != PYQUOKKA_PARAMETER_SEMANTIC_V3 || !v.semantic)
+      throw std::invalid_argument("semantic parameter mismatch");
+    return v.semantic;
+  }
+
+private:
+  ParameterValue const &find(std::string const &n) const {
+    ParameterValue const *r = nullptr;
+    for (std::size_t i = 0; i < values_.size; ++i) {
+      auto const &v = values_.data[i];
+      if (v.name && n == v.name) {
+        if (r)
+          throw std::invalid_argument("duplicate parameter");
+        r = &v;
+      }
+    }
+    if (!r)
+      throw std::invalid_argument("missing parameter");
+    return *r;
+  }
+  Parameters values_;
+};
+
+class OperatorInvocation {
+public:
+  OperatorInvocation(CellReads r, CellWrites c, FaceFluxes f, TaskContext x,
+                     Parameters p)
+      : reads_(r), creates_(c), fluxes_(f), context_(x), parameters_(p) {
+    if ((r.size && !r.data) || (c.size && !c.data) || (f.size && !f.data))
+      throw std::invalid_argument("null resource span");
+  }
+  [[nodiscard]] TaskContext const &context() const { return context_; }
+  [[nodiscard]] pyquokka::RealCellReadView const &
+  read(Semantic const &v) const {
+    return read(v.resource());
+  }
+  [[nodiscard]] pyquokka::RealCellReadView const &
+  read(Resource const &v) const {
+    auto const &n = unique(reads_, v.semantic_id());
+    if (!n.view.ok())
+      throw std::invalid_argument("invalid read");
+    return n.view;
+  }
+  [[nodiscard]] pyquokka::RealCellWriteView const &
+  create(Semantic const &v) const {
+    return create(v.next());
+  }
+  [[nodiscard]] pyquokka::RealCellWriteView const &
+  create(Resource const &v) const {
+    auto const &n = unique(creates_, v.semantic_id());
+    if (!n.view.ok())
+      throw std::invalid_argument("invalid create");
+    return n.view;
+  }
+  [[nodiscard]] pyquokka::RealFaceFluxView const &flux(Semantic const &v,
+                                                       int d) const {
+    return flux(v.flux(), d);
+  }
+  [[nodiscard]] pyquokka::RealFaceFluxView const &flux(Resource const &v,
+                                                       int d) const {
+    if (d < 0 || d >= AMREX_SPACEDIM)
+      throw std::invalid_argument("invalid direction");
+    pyquokka_named_face_flux_view_v3 const *r = nullptr;
+    auto id = v.semantic_id();
+    for (std::size_t i = 0; i < fluxes_.size; ++i) {
+      auto const &n = fluxes_.data[i];
+      if (n.semantic_id && id == n.semantic_id && n.view.direction() == d) {
+        if (r)
+          throw std::invalid_argument("duplicate flux");
+        r = &n;
+      }
+    }
+    if (!r || !r->view.ok())
+      throw std::invalid_argument("missing flux");
+    return r->view;
+  }
+  template <class H> [[nodiscard]] auto get(H const &h) const {
+    return parameters_.get(h);
+  }
+
+private:
+  template <class S>
+  static auto unique(S s, std::string const &id)
+      -> std::remove_reference_t<decltype(s.data[0])> const & {
+    using N = std::remove_reference_t<decltype(s.data[0])>;
+    N const *r = nullptr;
+    for (std::size_t i = 0; i < s.size; ++i) {
+      auto const &n = s.data[i];
+      if (n.semantic_id && id == n.semantic_id) {
+        if (r)
+          throw std::invalid_argument("duplicate view");
+        r = &n;
+      }
+    }
+    if (!r)
+      throw std::invalid_argument("missing view");
+    return *r;
+  }
+  CellReads reads_;
+  CellWrites creates_;
+  FaceFluxes fluxes_;
+  TaskContext context_;
+  ParameterLookup parameters_;
+};
+
+class DiagnosticInvocation {
+public:
+  DiagnosticInvocation(CellReads r, pyquokka::CellMaskReadView const &m,
+                       amrex::Real v, Parameters p, amrex::Real *a,
+                       std::size_t n)
+      : reads_(r), included_(m), volume_(v), parameters_(p), accumulator_(a),
+        size_(n) {
+    if (r.size && !r.data)
+      throw std::invalid_argument("null reads");
+  }
+  [[nodiscard]] pyquokka::RealCellReadView const &
+  read(SemanticParameter const &p) const {
+    auto id = parameters_.get(p);
+    pyquokka_named_cell_read_view_v3 const *r = nullptr;
+    for (std::size_t i = 0; i < reads_.size; ++i) {
+      auto const &n = reads_.data[i];
+      if (n.semantic_id && id == n.semantic_id) {
+        if (r)
+          throw std::invalid_argument("duplicate diagnostic read");
+        r = &n;
+      }
+    }
+    if (!r || !r->view.ok())
+      throw std::invalid_argument("missing diagnostic read");
+    return r->view;
+  }
+  [[nodiscard]] pyquokka::CellMaskReadView const &included() const {
+    if (!included_.ok())
+      throw std::invalid_argument("invalid mask");
+    return included_;
+  }
+  [[nodiscard]] amrex::Real cell_volume() const {
+    if (volume_ <= 0)
+      throw std::invalid_argument("invalid volume");
+    return volume_;
+  }
+  [[nodiscard]] amrex::Real *accumulator() const {
+    if (!accumulator_)
+      throw std::invalid_argument("null accumulator");
+    return accumulator_;
+  }
+  [[nodiscard]] std::size_t accumulator_size() const { return size_; }
+  template <class H> [[nodiscard]] auto get(H const &h) const {
+    return parameters_.get(h);
+  }
+
+private:
+  CellReads reads_;
+  pyquokka::CellMaskReadView const &included_;
+  amrex::Real volume_;
+  ParameterLookup parameters_;
+  amrex::Real *accumulator_;
+  std::size_t size_;
 };
 
 class Task {
 public:
   explicit Task(std::string id) : id_(std::move(id)) {}
-
-  Task &reads(std::initializer_list<std::string_view> values) {
-    append(reads_, values);
+  Task &reads(std::initializer_list<Resource> v) {
+    append(reads_, v);
     return *this;
   }
-  Task &creates(std::initializer_list<std::string_view> values) {
-    append(creates_, values);
+  Task &reads(std::initializer_list<std::string_view> v) {
+    append(reads_, v);
     return *this;
   }
-  Task &contributes(std::initializer_list<std::string_view> values) {
-    append(contributes_, values);
+  Task &creates(std::initializer_list<Resource> v) {
+    append(creates_, v);
     return *this;
   }
-  Task &footprint(int lower, int upper) {
-    footprint_lower_ = lower;
-    footprint_upper_ = upper;
+  Task &creates(std::initializer_list<std::string_view> v) {
+    append(creates_, v);
     return *this;
   }
-  Task &scope(Scope value) {
-    scope_ = value;
+  Task &contributes(std::initializer_list<Resource> v) {
+    append(contributes_, v);
     return *this;
   }
-  Task &requires_synchronized_hierarchy(bool value = true) {
-    requires_synchronized_hierarchy_ = value;
+  Task &contributes(std::initializer_list<std::string_view> v) {
+    append(contributes_, v);
+    return *this;
+  }
+  Task &footprint(int l, int u) {
+    footprint_lower_ = l;
+    footprint_upper_ = u;
+    return *this;
+  }
+  Task &scope(Scope v) {
+    scope_ = v;
+    return *this;
+  }
+  Task &requires_synchronized_hierarchy(bool v = true) {
+    requires_synchronized_hierarchy_ = v;
+    return *this;
+  }
+  Task &timestep(std::function<amrex::Real(OperatorInvocation const &)> v) {
+    timestep_ = std::move(v);
+    return *this;
+  }
+  Task &advance(std::function<int(OperatorInvocation const &)> v) {
+    advance_ = std::move(v);
+    return *this;
+  }
+  Task &accumulate(std::function<int(DiagnosticInvocation const &)> v) {
+    accumulate_ = std::move(v);
     return *this;
   }
 
 private:
   friend class Component;
-  static void append(std::vector<std::string> &destination,
-                     std::initializer_list<std::string_view> values) {
-    for (auto const value : values)
-      destination.emplace_back(value);
+  static void append(std::vector<std::string> &to,
+                     std::initializer_list<Resource> v) {
+    for (auto const &x : v)
+      to.push_back(x.wire_name());
   }
-
+  static void append(std::vector<std::string> &to,
+                     std::initializer_list<std::string_view> v) {
+    for (auto x : v)
+      to.emplace_back(x);
+  }
   std::string id_;
-  std::vector<std::string> reads_;
-  std::vector<std::string> creates_;
-  std::vector<std::string> contributes_;
-  int footprint_lower_ = 0;
-  int footprint_upper_ = 0;
+  std::vector<std::string> reads_, creates_, contributes_;
+  int footprint_lower_ = 0, footprint_upper_ = 0;
   Scope scope_ = Scope::level;
   bool requires_synchronized_hierarchy_ = false;
-};
-
-class Parameter {
-public:
-  static Parameter integer(std::string name, std::int64_t default_value) {
-    return Parameter(std::move(name), PYQUOKKA_PARAMETER_INT_V3, default_value,
-                     0.0);
-  }
-  static Parameter real(std::string name, amrex::Real default_value) {
-    return Parameter(std::move(name), PYQUOKKA_PARAMETER_REAL_V3, 0,
-                     default_value);
-  }
-  static Parameter real_vector(std::string name,
-                               std::initializer_list<amrex::Real> value) {
-    Parameter result(std::move(name), PYQUOKKA_PARAMETER_REAL_VECTOR_V3, 0,
-                     0.0);
-    result.default_real_vector_ = value;
-    return result;
-  }
-  static Parameter semantic(std::string name, std::string default_value = {}) {
-    Parameter result(std::move(name), PYQUOKKA_PARAMETER_SEMANTIC_V3, 0, 0.0);
-    result.default_semantic_ = std::move(default_value);
-    return result;
-  }
-
-  Parameter &mutable_at(std::string value) {
-    mutable_at_ = std::move(value);
-    return *this;
-  }
-
-private:
-  friend class Component;
-  Parameter(std::string name, pyquokka_parameter_kind_v3 kind,
-            std::int64_t default_int, amrex::Real default_real)
-      : name_(std::move(name)), kind_(kind), default_int_(default_int),
-        default_real_(default_real) {}
-
-  std::string name_;
-  pyquokka_parameter_kind_v3 kind_ = PYQUOKKA_PARAMETER_NULL_V3;
-  std::int64_t default_int_ = 0;
-  amrex::Real default_real_ = 0.0;
-  std::vector<amrex::Real> default_real_vector_;
-  std::string default_semantic_;
-  std::string mutable_at_;
+  std::function<amrex::Real(OperatorInvocation const &)> timestep_;
+  std::function<int(OperatorInvocation const &)> advance_;
+  std::function<int(DiagnosticInvocation const &)> accumulate_;
 };
 
 struct OperatorCallbacks {
   pyquokka_dt_constraint_fn_v3 timestep;
   pyquokka_advance_fn_v3 advance;
 };
-
 struct IntegratorCallbacks {
   pyquokka_expand_integrator_fn_v3 expand;
 };
-
 struct DiagnosticCallbacks {
   std::vector<std::string> result_names;
-  std::size_t accumulator_size;
-  std::size_t state_size;
+  std::size_t accumulator_size, state_size;
   pyquokka_diagnostic_initialize_accumulator_fn_v3 initialize_accumulator;
   pyquokka_diagnostic_accumulate_fn_v3 accumulate;
   pyquokka_diagnostic_combine_fn_v3 combine;
   pyquokka_diagnostic_initialize_state_fn_v3 initialize_state;
   pyquokka_diagnostic_finalize_fn_v3 finalize;
 };
+struct DiagnosticLifecycle {
+  std::vector<std::string> result_names;
+  std::size_t accumulator_size, state_size;
+  pyquokka_diagnostic_initialize_accumulator_fn_v3 initialize_accumulator;
+  pyquokka_diagnostic_combine_fn_v3 combine;
+  pyquokka_diagnostic_initialize_state_fn_v3 initialize_state;
+  pyquokka_diagnostic_finalize_fn_v3 finalize;
+};
+
+class Component;
+template <class Tag> struct TypedAdapter;
 
 class Component {
 public:
-  static Component operator_component(std::string id,
-                                      OperatorCallbacks callbacks) {
-    Component result(PYQUOKKA_COMPONENT_OPERATOR_V3, std::move(id));
-    result.operator_callbacks_ = callbacks;
-    return result;
+  static Component operator_component(std::string id, OperatorCallbacks c) {
+    Component r(PYQUOKKA_COMPONENT_OPERATOR_V3, std::move(id));
+    r.operator_callbacks_ = c;
+    return r;
   }
-  static Component integrator_component(std::string id,
-                                        IntegratorCallbacks callbacks) {
-    Component result(PYQUOKKA_COMPONENT_INTEGRATOR_V3, std::move(id));
-    result.integrator_callbacks_ = callbacks;
-    return result;
+  template <class Tag> static Component operator_component(std::string id) {
+    Component r(PYQUOKKA_COMPONENT_OPERATOR_V3, std::move(id));
+    r.operator_callbacks_ = {TypedAdapter<Tag>::timestep,
+                             TypedAdapter<Tag>::advance};
+    r.bind_ = TypedAdapter<Tag>::bind;
+    return r;
   }
-  static Component diagnostic_component(std::string id,
-                                        DiagnosticCallbacks callbacks) {
-    Component result(PYQUOKKA_COMPONENT_DIAGNOSTIC_V3, std::move(id));
-    result.diagnostic_callbacks_ = std::move(callbacks);
-    return result;
+  static Component integrator_component(std::string id, IntegratorCallbacks c) {
+    Component r(PYQUOKKA_COMPONENT_INTEGRATOR_V3, std::move(id));
+    r.integrator_callbacks_ = c;
+    return r;
   }
-
-  Component &semantic(Semantic value) {
-    semantics_.push_back(std::move(value));
+  static Component diagnostic_component(std::string id, DiagnosticCallbacks c) {
+    Component r(PYQUOKKA_COMPONENT_DIAGNOSTIC_V3, std::move(id));
+    r.diagnostic_callbacks_ = std::move(c);
+    return r;
+  }
+  template <class Tag>
+  static Component diagnostic_component(std::string id, DiagnosticLifecycle l) {
+    Component r(PYQUOKKA_COMPONENT_DIAGNOSTIC_V3, std::move(id));
+    r.diagnostic_callbacks_ = {std::move(l.result_names),
+                               l.accumulator_size,
+                               l.state_size,
+                               l.initialize_accumulator,
+                               TypedAdapter<Tag>::accumulate,
+                               l.combine,
+                               l.initialize_state,
+                               l.finalize};
+    r.bind_ = TypedAdapter<Tag>::bind;
+    return r;
+  }
+  Component &semantic(Semantic v) {
+    semantics_.push_back(std::move(v));
     return *this;
   }
-  Component &field(Field value) {
-    fields_.push_back(std::move(value));
+  Component &field(Field v) {
+    fields_.push_back(std::move(v));
     return *this;
   }
-  Component &owns(std::initializer_list<std::string_view> values) {
-    append(owns_, values);
+  Component &owns(std::initializer_list<Semantic> v) {
+    for (auto const &x : v)
+      owns_.push_back(x.id());
     return *this;
   }
-  Component &provides(std::initializer_list<std::string_view> values) {
-    append(provides_, values);
+  Component &owns(std::initializer_list<std::string_view> v) {
+    append(owns_, v);
     return *this;
   }
-  Component &requirements(std::initializer_list<std::string_view> values) {
-    append(requirements_, values);
+  Component &provides(std::initializer_list<Capability> v) {
+    for (auto const &x : v)
+      provides_.push_back(x.wire_name());
     return *this;
   }
-  Component &task(Task value) {
-    tasks_.push_back(std::move(value));
+  Component &provides(std::initializer_list<std::string_view> v) {
+    append(provides_, v);
     return *this;
   }
-  Component &parameter(Parameter value) {
-    parameters_.push_back(std::move(value));
+  Component &requirements(std::initializer_list<Capability> v) {
+    for (auto const &x : v)
+      requirements_.push_back(x.wire_name());
     return *this;
   }
-  Component &expose_field(std::string name, std::string semantic_id) {
-    exposed_fields_.push_back({std::move(name), std::move(semantic_id)});
+  Component &requirements(std::initializer_list<std::string_view> v) {
+    append(requirements_, v);
+    return *this;
+  }
+  Component &task(Task v) {
+    tasks_.push_back(std::move(v));
+    return *this;
+  }
+  Component &parameter(Parameter v) {
+    parameters_.push_back(std::move(v));
+    return *this;
+  }
+  Component &expose_field(std::string n, Semantic const &s) {
+    return expose_field(std::move(n), s.id());
+  }
+  Component &expose_field(std::string n, std::string s) {
+    exposed_fields_.push_back({std::move(n), std::move(s)});
     return *this;
   }
 
 private:
   friend class Plugin;
+  template <class Tag> friend struct TypedAdapter;
   struct ExposedField {
-    std::string name;
-    std::string semantic_id;
+    std::string name, semantic_id;
   };
   struct LoweredTaskStrings {
-    std::vector<const char *> reads;
-    std::vector<const char *> creates;
-    std::vector<const char *> contributes;
+    std::vector<const char *> reads, creates, contributes;
   };
-
-  Component(pyquokka_component_kind_v3 kind, std::string id)
-      : kind_(kind), id_(std::move(id)) {}
-
-  static void append(std::vector<std::string> &destination,
-                     std::initializer_list<std::string_view> values) {
-    for (auto const value : values)
-      destination.emplace_back(value);
+  Component(pyquokka_component_kind_v3 k, std::string id)
+      : kind_(k), id_(std::move(id)) {}
+  static void append(std::vector<std::string> &to,
+                     std::initializer_list<std::string_view> v) {
+    for (auto x : v)
+      to.emplace_back(x);
   }
-  static pyquokka_centering_v3 lower(Centering value) {
-    return value == Centering::cell ? PYQUOKKA_CENTERING_CELL_V3
-                                    : PYQUOKKA_CENTERING_FACE_V3;
+  static pyquokka_centering_v3 lower(Centering v) {
+    return v == Centering::cell ? PYQUOKKA_CENTERING_CELL_V3
+                                : PYQUOKKA_CENTERING_FACE_V3;
   }
-  static pyquokka_persistence_v3 lower(Persistence value) {
-    return value == Persistence::checkpointed
-               ? PYQUOKKA_PERSISTENCE_CHECKPOINTED_V3
-               : PYQUOKKA_PERSISTENCE_TRANSIENT_V3;
+  static pyquokka_persistence_v3 lower(Persistence v) {
+    return v == Persistence::checkpointed ? PYQUOKKA_PERSISTENCE_CHECKPOINTED_V3
+                                          : PYQUOKKA_PERSISTENCE_TRANSIENT_V3;
   }
-  static void lower_strings(std::vector<std::string> const &source,
-                            std::vector<const char *> &destination) {
-    destination.clear();
-    destination.reserve(source.size());
-    for (auto const &value : source)
-      destination.push_back(value.c_str());
+  static void lower_strings(std::vector<std::string> const &from,
+                            std::vector<const char *> &to) {
+    to.clear();
+    for (auto const &v : from)
+      to.push_back(v.c_str());
   }
-  static void append_unique_strings(std::vector<std::string> const &source,
-                                    std::vector<const char *> &destination) {
-    for (auto const &value : source) {
-      bool const present = std::any_of(
-          destination.begin(), destination.end(),
-          [&](char const *candidate) { return value == candidate; });
-      if (!present)
-        destination.push_back(value.c_str());
-    }
+  static void append_unique_strings(std::vector<std::string> const &from,
+                                    std::vector<const char *> &to) {
+    for (auto const &v : from)
+      if (std::none_of(to.begin(), to.end(), [&](auto p) { return v == p; }))
+        to.push_back(v.c_str());
   }
-  static pyquokka_string_span_v3 span(std::vector<const char *> const &value) {
-    return {value.size(), value.empty() ? nullptr : value.data()};
+  static pyquokka_string_span_v3 span(std::vector<const char *> const &v) {
+    return {v.size(), v.empty() ? nullptr : v.data()};
   }
-
-  void prepare() const {
-    lowered_semantics_.clear();
-    lowered_semantics_.reserve(semantics_.size());
-    for (auto const &value : semantics_) {
-      lowered_semantics_.push_back(
-          {value.id_.c_str(),
-           value.scalar_type_.c_str(),
-           {value.shape_.size(),
-            value.shape_.empty() ? nullptr : value.shape_.data()},
-           value.dimensions_.c_str(),
-           lower(value.centering_),
-           value.sampling_.c_str(),
-           lower(value.persistence_),
-           value.conservation_role_.c_str()});
-    }
-
-    lowered_fields_.clear();
-    lowered_fields_.reserve(fields_.size());
-    for (auto const &value : fields_) {
-      lowered_fields_.push_back(
-          {value.semantic_id_.c_str(), lower(value.centering_),
-           value.components_, value.scalar_type_.c_str(),
-           lower(value.persistence_), value.checkpoint_policy_.c_str(),
-           value.transfer_policy_.c_str()});
-    }
-
-    lower_strings(owns_, lowered_owns_);
-    lower_strings(provides_, lowered_provides_);
-    lower_strings(requirements_, lowered_requirements_);
-    lowered_create_authority_.clear();
-    lowered_contribute_authority_.clear();
-    for (auto const &task : tasks_) {
-      append_unique_strings(task.creates_, lowered_create_authority_);
-      append_unique_strings(task.contributes_, lowered_contribute_authority_);
-    }
-
-    lowered_task_strings_.clear();
-    lowered_task_strings_.resize(tasks_.size());
-    lowered_tasks_.clear();
-    lowered_tasks_.reserve(tasks_.size());
-    for (std::size_t index = 0; index < tasks_.size(); ++index) {
-      auto const &value = tasks_[index];
-      auto &strings = lowered_task_strings_[index];
-      lower_strings(value.reads_, strings.reads);
-      lower_strings(value.creates_, strings.creates);
-      lower_strings(value.contributes_, strings.contributes);
-      lowered_tasks_.push_back(
-          {value.id_.c_str(), span(strings.reads), span(strings.creates),
-           span(strings.contributes), value.footprint_lower_,
-           value.footprint_upper_,
-           value.scope_ == Scope::level ? "level" : "hierarchy",
-           value.requires_synchronized_hierarchy_ ? 1 : 0});
-    }
-
-    lowered_parameters_.clear();
-    lowered_parameters_.reserve(parameters_.size());
-    for (auto const &value : parameters_) {
-      lowered_parameters_.push_back(
-          {value.name_.c_str(),
-           value.kind_,
-           value.default_int_,
-           value.default_real_,
-           {value.default_real_vector_.size(),
-            value.default_real_vector_.empty()
-                ? nullptr
-                : value.default_real_vector_.data()},
-           value.default_semantic_.empty() ? nullptr
-                                           : value.default_semantic_.c_str(),
-           value.mutable_at_.empty() ? nullptr : value.mutable_at_.c_str()});
-    }
-
-    lowered_exposed_fields_.clear();
-    lowered_exposed_fields_.reserve(exposed_fields_.size());
-    for (auto const &value : exposed_fields_) {
-      lowered_exposed_fields_.push_back(
-          {value.name.c_str(), value.semantic_id.c_str()});
-    }
-
-    lowered_contract_ = {
-        sizeof(pyquokka_component_contract_v3),
-        3,
-        lowered_semantics_.empty() ? nullptr : lowered_semantics_.data(),
-        lowered_semantics_.size(),
-        lowered_fields_.empty() ? nullptr : lowered_fields_.data(),
-        lowered_fields_.size(),
-        span(lowered_owns_),
-        span(lowered_provides_),
-        span(lowered_requirements_),
-        span(lowered_create_authority_),
-        span(lowered_contribute_authority_),
-        lowered_tasks_.empty() ? nullptr : lowered_tasks_.data(),
-        lowered_tasks_.size(),
-        lowered_parameters_.empty() ? nullptr : lowered_parameters_.data(),
-        lowered_parameters_.size(),
-        lowered_exposed_fields_.empty() ? nullptr
-                                        : lowered_exposed_fields_.data(),
-        lowered_exposed_fields_.size()};
-
-    switch (kind_) {
-    case PYQUOKKA_COMPONENT_OPERATOR_V3:
-      lowered_operator_api_ = {sizeof(pyquokka_operator_api_v3), 3,
-                               operator_callbacks_.timestep,
-                               operator_callbacks_.advance};
-      lowered_api_ = &lowered_operator_api_;
-      break;
-    case PYQUOKKA_COMPONENT_INTEGRATOR_V3:
-      lowered_integrator_api_ = {sizeof(pyquokka_integrator_api_v3), 3,
-                                 integrator_callbacks_.expand};
-      lowered_api_ = &lowered_integrator_api_;
-      break;
-    case PYQUOKKA_COMPONENT_DIAGNOSTIC_V3:
-      lowered_result_names_.clear();
-      lowered_result_names_.reserve(diagnostic_callbacks_.result_names.size());
-      for (auto const &value : diagnostic_callbacks_.result_names)
-        lowered_result_names_.push_back(value.c_str());
-      lowered_diagnostic_api_ = {sizeof(pyquokka_diagnostic_api_v3),
-                                 3,
-                                 span(lowered_result_names_),
-                                 diagnostic_callbacks_.accumulator_size,
-                                 diagnostic_callbacks_.state_size,
-                                 diagnostic_callbacks_.initialize_accumulator,
-                                 diagnostic_callbacks_.accumulate,
-                                 diagnostic_callbacks_.combine,
-                                 diagnostic_callbacks_.initialize_state,
-                                 diagnostic_callbacks_.finalize};
-      lowered_api_ = &lowered_diagnostic_api_;
-      break;
-    }
+  Task const &operator_task(TaskContext const &x) const {
+    if (!x.task_id)
+      throw std::invalid_argument("missing task id");
+    Task const *r = nullptr;
+    for (auto const &t : tasks_)
+      if (t.id_ == x.task_id) {
+        if (r)
+          throw std::invalid_argument("duplicate task id");
+        r = &t;
+      }
+    if (!r)
+      throw std::invalid_argument("unknown task id");
+    return *r;
   }
-
+  amrex::Real invoke_timestep(CellReads r, TaskContext x, Parameters p) const {
+    auto const &t = operator_task(x);
+    if (!t.timestep_)
+      throw std::invalid_argument("missing timestep callback");
+    return t.timestep_(OperatorInvocation(r, {}, {}, x, p));
+  }
+  int invoke_advance(CellReads r, CellWrites c, FaceFluxes f, TaskContext x,
+                     Parameters p) const {
+    auto const &t = operator_task(x);
+    if (!t.advance_)
+      throw std::invalid_argument("missing advance callback");
+    return t.advance_(OperatorInvocation(r, c, f, x, p));
+  }
+  int invoke_accumulate(CellReads r, pyquokka::CellMaskReadView const &m,
+                        amrex::Real v, Parameters p, amrex::Real *a,
+                        std::size_t n) const {
+    Task const *t = nullptr;
+    for (auto const &x : tasks_)
+      if (x.accumulate_) {
+        if (t)
+          throw std::invalid_argument("multiple diagnostic callbacks");
+        t = &x;
+      }
+    if (!t)
+      throw std::invalid_argument("missing diagnostic callback");
+    return t->accumulate_(DiagnosticInvocation(r, m, v, p, a, n));
+  }
+  void prepare() const;
   pyquokka_component_kind_v3 kind_;
   std::string id_;
   OperatorCallbacks operator_callbacks_{};
   IntegratorCallbacks integrator_callbacks_{};
   DiagnosticCallbacks diagnostic_callbacks_{};
+  void (*bind_)(Component const *) = nullptr;
   std::vector<Semantic> semantics_;
   std::vector<Field> fields_;
-  std::vector<std::string> owns_;
-  std::vector<std::string> provides_;
-  std::vector<std::string> requirements_;
+  std::vector<std::string> owns_, provides_, requirements_;
   std::vector<Task> tasks_;
   std::vector<Parameter> parameters_;
   std::vector<ExposedField> exposed_fields_;
-
   mutable std::vector<pyquokka_semantic_descriptor_v3> lowered_semantics_;
   mutable std::vector<pyquokka_field_schema_v3> lowered_fields_;
-  mutable std::vector<const char *> lowered_owns_;
-  mutable std::vector<const char *> lowered_provides_;
-  mutable std::vector<const char *> lowered_requirements_;
-  mutable std::vector<const char *> lowered_create_authority_;
-  mutable std::vector<const char *> lowered_contribute_authority_;
+  mutable std::vector<const char *> lowered_owns_, lowered_provides_,
+      lowered_requirements_, lowered_create_authority_,
+      lowered_contribute_authority_;
   mutable std::vector<LoweredTaskStrings> lowered_task_strings_;
   mutable std::vector<pyquokka_task_contract_v3> lowered_tasks_;
   mutable std::vector<pyquokka_parameter_v3> lowered_parameters_;
@@ -490,36 +739,171 @@ private:
   mutable void const *lowered_api_ = nullptr;
 };
 
-class Plugin {
-public:
-  Component &add(Component component) {
-    components_.push_back(std::move(component));
-    return components_.back();
+template <class Tag> struct TypedAdapter {
+  static inline Component const *component = nullptr;
+  static void bind(Component const *v) { component = v; }
+  static amrex::Real timestep(CellReads r, TaskContext x,
+                              Parameters p) noexcept {
+    try {
+      return component ? component->invoke_timestep(r, x, p) : -1;
+    } catch (...) {
+      return -1;
+    }
   }
-
-  int register_with(pyquokka_plugin_registry_v3 *registry) const {
-    if (registry == nullptr || registry->api_version != 3 ||
-        registry->struct_size < sizeof(pyquokka_plugin_registry_v3) ||
-        registry->register_component == nullptr) {
+  static int advance(CellReads r, CellWrites c, FaceFluxes f, TaskContext x,
+                     Parameters p) noexcept {
+    try {
+      return component ? component->invoke_advance(r, c, f, x, p) : 1;
+    } catch (...) {
       return 1;
     }
-    if (std::strcmp(pyquokka_runtime_sdk_build_id_v1(),
-                    PYQUOKKA_SDK_BUILD_ID) != 0) {
-      return 2;
-    }
+  }
+  static int accumulate(CellReads r, pyquokka::CellMaskReadView const &m,
+                        amrex::Real v, Parameters p, amrex::Real *a,
+                        std::size_t n) noexcept {
     try {
-      for (auto const &component : components_) {
-        component.prepare();
-        pyquokka_component_v3 const lowered = {sizeof(pyquokka_component_v3),
-                                               3,
-                                               component.kind_,
-                                               component.id_.c_str(),
-                                               &component.lowered_contract_,
-                                               component.lowered_api_};
-        int const status =
-            registry->register_component(registry->context, &lowered);
-        if (status != 0)
-          return status;
+      return component ? component->invoke_accumulate(r, m, v, p, a, n) : 1;
+    } catch (...) {
+      return 1;
+    }
+  }
+};
+
+inline void Component::prepare() const {
+  if (bind_)
+    bind_(this);
+  lowered_semantics_.clear();
+  for (auto const &v : semantics_)
+    lowered_semantics_.push_back(
+        {v.id_.c_str(),
+         v.scalar_type_.c_str(),
+         {v.shape_.size(), v.shape_.empty() ? nullptr : v.shape_.data()},
+         v.dimensions_.c_str(),
+         lower(v.centering_),
+         v.sampling_.c_str(),
+         lower(v.persistence_),
+         v.conservation_role_.c_str()});
+  lowered_fields_.clear();
+  for (auto const &v : fields_)
+    lowered_fields_.push_back(
+        {v.semantic_id_.c_str(), lower(v.centering_), v.components_,
+         v.scalar_type_.c_str(), lower(v.persistence_),
+         v.checkpoint_policy_.c_str(), v.transfer_policy_.c_str()});
+  lower_strings(owns_, lowered_owns_);
+  lower_strings(provides_, lowered_provides_);
+  lower_strings(requirements_, lowered_requirements_);
+  lowered_create_authority_.clear();
+  lowered_contribute_authority_.clear();
+  for (auto const &t : tasks_) {
+    append_unique_strings(t.creates_, lowered_create_authority_);
+    append_unique_strings(t.contributes_, lowered_contribute_authority_);
+  }
+  lowered_task_strings_.clear();
+  lowered_task_strings_.resize(tasks_.size());
+  lowered_tasks_.clear();
+  for (std::size_t i = 0; i < tasks_.size(); ++i) {
+    auto const &v = tasks_[i];
+    auto &s = lowered_task_strings_[i];
+    lower_strings(v.reads_, s.reads);
+    lower_strings(v.creates_, s.creates);
+    lower_strings(v.contributes_, s.contributes);
+    lowered_tasks_.push_back({v.id_.c_str(), span(s.reads), span(s.creates),
+                              span(s.contributes), v.footprint_lower_,
+                              v.footprint_upper_,
+                              v.scope_ == Scope::level ? "level" : "hierarchy",
+                              v.requires_synchronized_hierarchy_ ? 1 : 0});
+  }
+  lowered_parameters_.clear();
+  for (auto const &v : parameters_)
+    lowered_parameters_.push_back(
+        {v.name_.c_str(),
+         v.kind_,
+         v.default_int_,
+         v.default_real_,
+         {v.default_real_vector_.size(), v.default_real_vector_.empty()
+                                             ? nullptr
+                                             : v.default_real_vector_.data()},
+         v.default_semantic_.empty() ? nullptr : v.default_semantic_.c_str(),
+         v.mutable_at_.empty() ? nullptr : v.mutable_at_.c_str()});
+  lowered_exposed_fields_.clear();
+  for (auto const &v : exposed_fields_)
+    lowered_exposed_fields_.push_back({v.name.c_str(), v.semantic_id.c_str()});
+  lowered_contract_ = {
+      sizeof(pyquokka_component_contract_v3),
+      3,
+      lowered_semantics_.empty() ? nullptr : lowered_semantics_.data(),
+      lowered_semantics_.size(),
+      lowered_fields_.empty() ? nullptr : lowered_fields_.data(),
+      lowered_fields_.size(),
+      span(lowered_owns_),
+      span(lowered_provides_),
+      span(lowered_requirements_),
+      span(lowered_create_authority_),
+      span(lowered_contribute_authority_),
+      lowered_tasks_.empty() ? nullptr : lowered_tasks_.data(),
+      lowered_tasks_.size(),
+      lowered_parameters_.empty() ? nullptr : lowered_parameters_.data(),
+      lowered_parameters_.size(),
+      lowered_exposed_fields_.empty() ? nullptr
+                                      : lowered_exposed_fields_.data(),
+      lowered_exposed_fields_.size()};
+  switch (kind_) {
+  case PYQUOKKA_COMPONENT_OPERATOR_V3:
+    lowered_operator_api_ = {sizeof(pyquokka_operator_api_v3), 3,
+                             operator_callbacks_.timestep,
+                             operator_callbacks_.advance};
+    lowered_api_ = &lowered_operator_api_;
+    break;
+  case PYQUOKKA_COMPONENT_INTEGRATOR_V3:
+    lowered_integrator_api_ = {sizeof(pyquokka_integrator_api_v3), 3,
+                               integrator_callbacks_.expand};
+    lowered_api_ = &lowered_integrator_api_;
+    break;
+  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V3:
+    lowered_result_names_.clear();
+    for (auto const &v : diagnostic_callbacks_.result_names)
+      lowered_result_names_.push_back(v.c_str());
+    lowered_diagnostic_api_ = {sizeof(pyquokka_diagnostic_api_v3),
+                               3,
+                               span(lowered_result_names_),
+                               diagnostic_callbacks_.accumulator_size,
+                               diagnostic_callbacks_.state_size,
+                               diagnostic_callbacks_.initialize_accumulator,
+                               diagnostic_callbacks_.accumulate,
+                               diagnostic_callbacks_.combine,
+                               diagnostic_callbacks_.initialize_state,
+                               diagnostic_callbacks_.finalize};
+    lowered_api_ = &lowered_diagnostic_api_;
+    break;
+  }
+}
+
+class Plugin {
+public:
+  Component &add(Component c) {
+    components_.push_back(std::move(c));
+    return components_.back();
+  }
+  int register_with(pyquokka_plugin_registry_v3 *r) const {
+    if (!r || r->api_version != 3 ||
+        r->struct_size < sizeof(pyquokka_plugin_registry_v3) ||
+        !r->register_component)
+      return 1;
+    if (std::strcmp(pyquokka_runtime_sdk_build_id_v1(),
+                    PYQUOKKA_SDK_BUILD_ID) != 0)
+      return 2;
+    try {
+      for (auto const &c : components_) {
+        c.prepare();
+        pyquokka_component_v3 const v = {sizeof(pyquokka_component_v3),
+                                         3,
+                                         c.kind_,
+                                         c.id_.c_str(),
+                                         &c.lowered_contract_,
+                                         c.lowered_api_};
+        int s = r->register_component(r->context, &v);
+        if (s)
+          return s;
       }
     } catch (...) {
       return 3;

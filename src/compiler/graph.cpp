@@ -1106,7 +1106,8 @@ CompiledPlan compile(CompileInput const &input) {
           throw ContractFailure(instance.instance_id + "." + name +
                                 " references unknown field " + semantic);
         }
-      } else if (policy.kind != "null") {
+      }
+      if (policy.kind != "null") {
         runtime_parameters.push_back({instance.instance_id, name, policy.kind,
                                       value, policy.mutable_at});
       }

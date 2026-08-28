@@ -5,7 +5,6 @@
 #include <pyquokka/plugin.hpp>
 
 #include <cmath>
-#include <cstring>
 #include <numbers>
 
 static_assert(AMREX_SPACEDIM == 2,
@@ -17,62 +16,42 @@ PYQUOKKA_EMBED_MANIFEST(
     "\",\"manifest_schema\":1,"
     "\"plugin_id\":\"org.pyquokka.advection.vortex\","
     "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":\"26.08\","
-    "\"real_precision\":\"double\",\"sdk_build_id\":\""
-    PYQUOKKA_SDK_BUILD_ID "\"}")
+    "\"real_precision\":\"double\",\"sdk_build_id\":\"" PYQUOKKA_SDK_BUILD_ID
+    "\"}")
 
 namespace {
 
 using amrex::Array4;
 using amrex::Real;
 
-pyquokka_runtime_parameter_value_v3 const *
-parameter(pyquokka_runtime_parameters_v3 parameters, char const *name) {
-  for (std::size_t index = 0; index < parameters.size; ++index) {
-    if (parameters.data[index].name != nullptr &&
-        std::strcmp(parameters.data[index].name, name) == 0) {
-      return &parameters.data[index];
-    }
-  }
-  return nullptr;
-}
-
-bool cfl_parameter(pyquokka_runtime_parameters_v3 parameters, Real &cfl) {
-  auto const *value = parameter(parameters, "cfl");
-  if (value == nullptr || value->kind != PYQUOKKA_PARAMETER_REAL_V3) {
-    return false;
-  }
-  cfl = value->real;
-  return cfl > 0.0 && cfl <= 1.0;
-}
-
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-Real psi(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+psi(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
   constexpr Real pi = std::numbers::pi_v<Real>;
-  Real const x = context.lower_bound[0] + (static_cast<Real>(i) + 0.5) *
-                                                context.dx[0];
-  Real const y = context.lower_bound[1] + (static_cast<Real>(j) + 0.5) *
-                                                context.dx[1];
+  Real const x =
+      context.lower_bound[0] + (static_cast<Real>(i) + 0.5) * context.dx[0];
+  Real const y =
+      context.lower_bound[1] + (static_cast<Real>(j) + 0.5) * context.dx[1];
   Real const sx = std::sin(pi * x);
   Real const sy = std::sin(pi * y);
   return sx * sx * sy * sy * std::cos(pi * context.time / 2.0) / pi;
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-Real velocity_x(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+velocity_x(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
   return -((psi(i, j + 1, context) + psi(i - 1, j + 1, context)) -
            (psi(i, j - 1, context) + psi(i - 1, j - 1, context))) *
          (0.25 / context.dx[1]);
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-Real velocity_y(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+velocity_y(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
   return ((psi(i + 1, j, context) + psi(i + 1, j - 1, context)) -
           (psi(i - 1, j, context) + psi(i - 1, j - 1, context))) *
          (0.25 / context.dx[0]);
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-Real limited_slope(Real left, Real center, Real right) noexcept {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+limited_slope(Real left, Real center, Real right) noexcept {
   Real const dlft = center - left;
   Real const drgt = right - center;
   Real const dcen = 0.5 * (dlft + drgt);
@@ -81,58 +60,56 @@ Real limited_slope(Real left, Real center, Real right) noexcept {
   return std::copysign(amrex::min(dlim, std::abs(dcen)), dcen);
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-void slope_x2(int i, int j, int k, Array4<Real> const &slope,
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+slope_x2(int i, int j, int k, Array4<Real> const &slope,
          Array4<Real const> const &state) noexcept {
   slope(i, j, k) =
       limited_slope(state(i - 1, j, k), state(i, j, k), state(i + 1, j, k));
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-void slope_y2(int i, int j, int k, Array4<Real> const &slope,
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+slope_y2(int i, int j, int k, Array4<Real> const &slope,
          Array4<Real const> const &state) noexcept {
   slope(i, j, k) =
       limited_slope(state(i, j - 1, k), state(i, j, k), state(i, j + 1, k));
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-Real fourth_slope(Real left, Real center, Real right, Real slope_left,
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+fourth_slope(Real left, Real center, Real right, Real slope_left,
              Real slope_right) noexcept {
   Real const dlft = center - left;
   Real const drgt = right - center;
   Real const dcen = 0.5 * (dlft + drgt);
   Real const dslop = 2.0 * amrex::min(std::abs(dlft), std::abs(drgt));
   Real const dlim = dlft * drgt >= 0.0 ? dslop : 0.0;
-  Real const candidate = (4.0 / 3.0) * dcen -
-                         (1.0 / 6.0) * (slope_right + slope_left);
+  Real const candidate =
+      (4.0 / 3.0) * dcen - (1.0 / 6.0) * (slope_right + slope_left);
   return std::copysign(amrex::min(dlim, std::abs(candidate)), dcen);
 }
 
-amrex::Real dt_constraint(pyquokka_cell_read_span_v3,
-                          pyquokka_task_context_v3 context,
-                          pyquokka_runtime_parameters_v3 parameters) {
-  Real cfl = 0.0;
-  if (!cfl_parameter(parameters, cfl) || context.dx[0] <= 0.0 ||
-      context.dx[1] <= 0.0) {
+amrex::Real
+dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
+              pyquokka::plugin::RealParameter const &cfl_parameter) {
+  auto const cfl = invocation.get(cfl_parameter);
+  auto const &context = invocation.context();
+  if (cfl <= 0.0 || cfl > 1.0 || context.dx[0] <= 0.0 || context.dx[1] <= 0.0) {
     return -1.0;
   }
   // The discrete curl has component speeds bounded by one on [0,1]^2.
   return cfl * amrex::min(context.dx[0], context.dx[1]);
 }
 
-int advance(pyquokka_cell_read_span_v3 reads,
-            pyquokka_cell_write_span_v3 creates,
-            pyquokka_face_flux_span_v3 contributes,
-            pyquokka_task_context_v3 context,
-            pyquokka_runtime_parameters_v3 parameters) {
-  Real cfl = 0.0;
-  if (reads.size != 1 || creates.size != 1 || contributes.size != 2 ||
-      !cfl_parameter(parameters, cfl) || context.dt < 0.0 ||
-      context.dx[0] <= 0.0 || context.dx[1] <= 0.0) {
+int advance(pyquokka::plugin::OperatorInvocation const &invocation,
+            pyquokka::plugin::Semantic const &scalar,
+            pyquokka::plugin::RealParameter const &cfl_parameter) {
+  auto const cfl = invocation.get(cfl_parameter);
+  auto const &context = invocation.context();
+  if (cfl <= 0.0 || cfl > 1.0 || context.dt < 0.0 || context.dx[0] <= 0.0 ||
+      context.dx[1] <= 0.0) {
     return 1;
   }
-  auto const &old_view = reads.data[0].view;
-  auto const &new_view = creates.data[0].view;
+  auto const &old_view = invocation.read(scalar);
+  auto const &new_view = invocation.create(scalar);
   auto const valid = new_view.region();
   if (!old_view.ok() || !new_view.ok() ||
       !old_view.region().contains(amrex::grow(valid, 3))) {
@@ -140,11 +117,9 @@ int advance(pyquokka_cell_read_span_v3 reads,
   }
 
   amrex::GpuArray<Array4<Real>, 2> flux{};
-  for (std::size_t index = 0; index < contributes.size; ++index) {
-    auto const &view = contributes.data[index].view;
-    int const direction = view.direction();
-    if (!view.ok() || direction < 0 || direction >= 2 ||
-        view.region() != amrex::surroundingNodes(valid, direction)) {
+  for (int direction = 0; direction < 2; ++direction) {
+    auto const &view = invocation.flux(scalar, direction);
+    if (view.region() != amrex::surroundingNodes(valid, direction)) {
       return 1;
     }
     flux[direction] = view.array();
@@ -170,56 +145,45 @@ int advance(pyquokka_cell_read_span_v3 reads,
                      [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
                        slope_x2(i, j, k, slope2, old_state);
                      });
-  amrex::ParallelFor(grown,
-                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                       slope4(i, j, k) = fourth_slope(
-                           old_state(i - 1, j, k), old_state(i, j, k),
-                           old_state(i + 1, j, k), slope2_read(i - 1, j, k),
-                           slope2_read(i + 1, j, k));
-                     });
+  amrex::ParallelFor(grown, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    slope4(i, j, k) = fourth_slope(
+        old_state(i - 1, j, k), old_state(i, j, k), old_state(i + 1, j, k),
+        slope2_read(i - 1, j, k), slope2_read(i + 1, j, k));
+  });
   auto x_predict = grown;
   x_predict.grow(0, -1).surroundingNodes(0);
-  amrex::ParallelFor(x_predict,
-                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                       Real const speed = velocity_x(i, j, context);
-                       state_x(i, j, k) =
-                           speed < 0.0
-                               ? old_state(i, j, k) -
-                                     slope4_read(i, j, k) *
-                                         (0.5 + 0.5 * dtdx * speed)
-                               : old_state(i - 1, j, k) +
-                                     slope4_read(i - 1, j, k) *
-                                         (0.5 - 0.5 * dtdx * speed);
-                     });
+  amrex::ParallelFor(x_predict, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                     int k) noexcept {
+    Real const speed = velocity_x(i, j, context);
+    state_x(i, j, k) =
+        speed < 0.0 ? old_state(i, j, k) -
+                          slope4_read(i, j, k) * (0.5 + 0.5 * dtdx * speed)
+                    : old_state(i - 1, j, k) +
+                          slope4_read(i - 1, j, k) * (0.5 - 0.5 * dtdx * speed);
+  });
 
   amrex::ParallelFor(amrex::grow(grown, 1, 1),
                      [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
                        slope_y2(i, j, k, slope2, old_state);
                      });
-  amrex::ParallelFor(grown,
-                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                       slope4(i, j, k) = fourth_slope(
-                           old_state(i, j - 1, k), old_state(i, j, k),
-                           old_state(i, j + 1, k), slope2_read(i, j - 1, k),
-                           slope2_read(i, j + 1, k));
-                     });
+  amrex::ParallelFor(grown, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    slope4(i, j, k) = fourth_slope(
+        old_state(i, j - 1, k), old_state(i, j, k), old_state(i, j + 1, k),
+        slope2_read(i, j - 1, k), slope2_read(i, j + 1, k));
+  });
   auto y_predict = grown;
   y_predict.grow(1, -1).surroundingNodes(1);
-  amrex::ParallelFor(y_predict,
-                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                       Real const speed = velocity_y(i, j, context);
-                       state_y(i, j, k) =
-                           speed < 0.0
-                               ? old_state(i, j, k) -
-                                     slope4_read(i, j, k) *
-                                         (0.5 + 0.5 * dtdy * speed)
-                               : old_state(i, j - 1, k) +
-                                     slope4_read(i, j - 1, k) *
-                                         (0.5 - 0.5 * dtdy * speed);
-                     });
+  amrex::ParallelFor(y_predict, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                     int k) noexcept {
+    Real const speed = velocity_y(i, j, context);
+    state_y(i, j, k) =
+        speed < 0.0 ? old_state(i, j, k) -
+                          slope4_read(i, j, k) * (0.5 + 0.5 * dtdy * speed)
+                    : old_state(i, j - 1, k) +
+                          slope4_read(i, j - 1, k) * (0.5 - 0.5 * dtdy * speed);
+  });
 
-  amrex::ParallelFor(
-      amrex::surroundingNodes(valid, 0),
+  amrex::ParallelFor(amrex::surroundingNodes(valid, 0),
                      [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
                        Real const vx = velocity_x(i, j, context);
                        int const source_i = vx < 0.0 ? i : i - 1;
@@ -232,8 +196,7 @@ int advance(pyquokka_cell_read_span_v3 reads,
                                  state_y_read(source_i, j, k))) *
                            vx;
                      });
-  amrex::ParallelFor(
-      amrex::surroundingNodes(valid, 1),
+  amrex::ParallelFor(amrex::surroundingNodes(valid, 1),
                      [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
                        Real const vy = velocity_y(i, j, context);
                        int const source_j = vy < 0.0 ? j : j - 1;
@@ -246,59 +209,56 @@ int advance(pyquokka_cell_read_span_v3 reads,
                                  state_x_read(i, source_j, k))) *
                            vy;
                      });
-  amrex::ParallelFor(valid,
-                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                       new_state(i, j, k) =
-                           old_state(i, j, k) -
-                           dtdx * (flux[0](i + 1, j, k) -
-                                  flux[0](i, j, k)) -
-                           dtdy * (flux[1](i, j + 1, k) -
-                                  flux[1](i, j, k));
-                     });
+  amrex::ParallelFor(valid, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    new_state(i, j, k) = old_state(i, j, k) -
+                         dtdx * (flux[0](i + 1, j, k) - flux[0](i, j, k)) -
+                         dtdy * (flux[1](i, j + 1, k) - flux[1](i, j, k));
+  });
   amrex::Gpu::streamSynchronize();
   return 0;
 }
 
-constexpr char const *scalar =
-    "org.pyquokka.example.vortex.scalar.cell_average@1";
-constexpr char const *flux = "org.pyquokka.example.vortex.scalar.face_flux@1";
+struct VortexComponent;
+
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
-  constexpr char const *next_scalar =
-      "next:org.pyquokka.example.vortex.scalar.cell_average@1";
-  constexpr char const *scalar_flux =
-      "flux:org.pyquokka.example.vortex.scalar.cell_average@1";
+  Semantic scalar("org.pyquokka.example.vortex.scalar.cell_average@1");
+  scalar.dimensions("dimensionless")
+      .centering(Centering::cell, "cell_average")
+      .persistence(Persistence::checkpointed)
+      .conservation_role("conserved");
+  Semantic flux("org.pyquokka.example.vortex.scalar.face_flux@1");
+  flux.dimensions("scalar_per_time")
+      .centering(Centering::face, "face_average")
+      .persistence(Persistence::transient)
+      .conservation_role("flux");
+  RealParameter cfl("cfl", 0.7);
+  cfl.mutable_at("AFTER_COARSE_STEP");
 
   Plugin plugin;
-  auto &component = plugin.add(Component::operator_component(
-      "org.pyquokka.advection:vortex_godunov", {dt_constraint, advance}));
-  component
-      .semantic(Semantic(scalar)
-                    .dimensions("dimensionless")
-                    .centering(Centering::cell, "cell_average")
-                    .persistence(Persistence::checkpointed)
-                    .conservation_role("conserved"))
-      .semantic(Semantic(flux)
-                    .dimensions("scalar_per_time")
-                    .centering(Centering::face, "face_average")
-                    .persistence(Persistence::transient)
-                    .conservation_role("flux"))
+  auto &component = plugin.add(Component::operator_component<VortexComponent>(
+      "org.pyquokka.advection:vortex_godunov"));
+  component.semantic(scalar)
+      .semantic(flux)
       .field(Field(scalar))
       .owns({scalar})
-      .provides(
-          {"field:org.pyquokka.example.vortex.scalar.cell_average@1",
-           "effect:explicit_advance:org.pyquokka.example.vortex.scalar.cell_"
-           "average@1",
-           "dt_constraint:org.pyquokka.example.vortex.scalar.cell_average@1",
-           scalar_flux})
+      .provides({Capability::field(scalar),
+                 Capability::explicit_advance(scalar),
+                 Capability::dt_constraint(scalar), Capability::flux(scalar)})
       .task(Task("AdvanceVortexScalar")
                 .reads({scalar})
-                .creates({next_scalar})
-                .contributes({scalar_flux})
+                .creates({scalar.next()})
+                .contributes({scalar.flux()})
                 .footprint(-3, 3)
-                .scope(Scope::level))
-      .parameter(Parameter::real("cfl", 0.7).mutable_at("AFTER_COARSE_STEP"))
+                .scope(Scope::level)
+                .timestep([cfl](OperatorInvocation const &call) {
+                  return dt_constraint(call, cfl);
+                })
+                .advance([scalar, cfl](OperatorInvocation const &call) {
+                  return advance(call, scalar, cfl);
+                }))
+      .parameter(cfl)
       .expose_field("scalar", scalar);
   return plugin;
 }

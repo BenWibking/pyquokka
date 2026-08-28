@@ -6,12 +6,14 @@
 
 PYQUOKKA_EMBED_MANIFEST(
     "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\","
-    "\"dimension\":" PYQUOKKA_STRINGIFY(PYQUOKKA_SPACEDIM)
-    ",\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
-    "\",\"manifest_schema\":1,\"plugin_id\":\"org.pyquokka.diagnostic\","
-    "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":\"26.08\","
-    "\"real_precision\":\"double\",\"sdk_build_id\":\"" PYQUOKKA_SDK_BUILD_ID
-    "\"}")
+    "\"dimension\":" PYQUOKKA_STRINGIFY(
+        PYQUOKKA_SPACEDIM) ",\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
+                           "\",\"manifest_schema\":1,\"plugin_id\":\"org."
+                           "pyquokka.diagnostic\","
+                           "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":"
+                           "\"26.08\","
+                           "\"real_precision\":\"double\",\"sdk_build_id\":"
+                           "\"" PYQUOKKA_SDK_BUILD_ID "\"}")
 
 namespace {
 
@@ -24,16 +26,16 @@ int initialize_accumulator(pyquokka_runtime_parameters_v3,
   return 0;
 }
 
-int accumulate(pyquokka_cell_read_span_v3 reads,
-               pyquokka::CellMaskReadView const &included,
-               amrex::Real cell_volume, pyquokka_runtime_parameters_v3,
-               amrex::Real *accumulator, std::size_t accumulator_size) {
-  if (reads.size != 1 || accumulator == nullptr || accumulator_size != 1) {
+int accumulate(pyquokka::plugin::DiagnosticInvocation const &invocation,
+               pyquokka::plugin::SemanticParameter const &field) {
+  auto const &values = invocation.read(field);
+  auto const &included = invocation.included();
+  auto const cell_volume = invocation.cell_volume();
+  auto *accumulator = invocation.accumulator();
+  if (invocation.accumulator_size() != 1) {
     return 1;
   }
-  auto const &values = reads.data[0].view;
-  if (!values.ok() || !included.ok() || values.region() != included.region() ||
-      cell_volume <= 0.0) {
+  if (values.region() != included.region()) {
     return 1;
   }
 
@@ -91,35 +93,44 @@ int finalize(amrex::Real const *accumulator, std::size_t accumulator_size,
   return 0;
 }
 
-constexpr const char *mass = "org.pyquokka.test.conserved_mass@1";
+struct ConservedMassComponent;
+
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
+  Semantic mass("org.pyquokka.test.conserved_mass@1");
+  mass.dimensions("scalar")
+      .centering(Centering::cell, "composite_reduction")
+      .persistence(Persistence::transient)
+      .conservation_role("diagnostic");
+  IntegerParameter every("every", 1);
+  every.mutable_at("AFTER_COARSE_STEP");
+  SemanticParameter field("field");
+
   Plugin plugin;
-  auto &component = plugin.add(
-      Component::diagnostic_component("org.pyquokka.diagnostic:conserved_mass",
-                                      {{"mass", "relative_mass_error"},
-                                       1,
-                                       2 * sizeof(amrex::Real),
-                                       initialize_accumulator,
-                                       accumulate,
-                                       combine,
-                                       initialize_state,
-                                       finalize}));
-  component
-      .semantic(Semantic(mass)
-                    .dimensions("scalar")
-                    .centering(Centering::cell, "composite_reduction")
-                    .persistence(Persistence::transient)
-                    .conservation_role("diagnostic"))
-      .provides({"diagnostic:org.pyquokka.test.conserved_mass@1"})
-      .requirements({"field:$field", "service:SynchronizedAMRHierarchy"})
+  auto &component =
+      plugin.add(Component::diagnostic_component<ConservedMassComponent>(
+          "org.pyquokka.diagnostic:conserved_mass",
+          {{"mass", "relative_mass_error"},
+           1,
+           2 * sizeof(amrex::Real),
+           initialize_accumulator,
+           combine,
+           initialize_state,
+           finalize}));
+  component.semantic(mass)
+      .provides({Capability::diagnostic(mass)})
+      .requirements({Capability::field(field.resource()),
+                     Capability::service("SynchronizedAMRHierarchy")})
       .task(Task("ConservedMass")
-                .reads({"$field"})
+                .reads({field.resource()})
                 .scope(Scope::hierarchy)
-                .requires_synchronized_hierarchy())
-      .parameter(Parameter::integer("every", 1).mutable_at("AFTER_COARSE_STEP"))
-      .parameter(Parameter::semantic("field"));
+                .requires_synchronized_hierarchy()
+                .accumulate([field](DiagnosticInvocation const &call) {
+                  return accumulate(call, field);
+                }))
+      .parameter(every)
+      .parameter(field);
   return plugin;
 }
 

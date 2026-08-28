@@ -2,49 +2,73 @@
 
 #include <cassert>
 #include <cstring>
+#include <vector>
 
 namespace {
 
 using namespace pyquokka::plugin;
 
-amrex::Real timestep(CellReads, TaskContext, Parameters) { return 1.0; }
-int advance(CellReads, CellWrites, FaceFluxes, TaskContext, Parameters) {
-  return 0;
-}
+struct FirstComponent;
+struct SecondComponent;
+
+int first_advances = 0;
+int second_advances = 0;
 
 struct Capture {
-  pyquokka_component_v3 component{};
-  bool called = false;
+  std::vector<pyquokka_component_v3> components;
 };
 
 int capture(void *context, pyquokka_component_v3 const *component) {
-  auto &result = *static_cast<Capture *>(context);
-  result.component = *component;
-  result.called = true;
+  static_cast<Capture *>(context)->components.push_back(*component);
   return 0;
 }
 
 Plugin definition() {
+  Semantic density("density");
+  density.dimensions("mass_per_volume")
+      .centering(Centering::cell, "cell_average")
+      .persistence(Persistence::checkpointed)
+      .conservation_role("conserved");
+  RealParameter cfl("cfl", 0.8);
+  cfl.mutable_at("AFTER_COARSE_STEP");
+  SemanticParameter selected_field("field", "density");
+
   Plugin plugin;
-  auto &component = plugin.add(Component::operator_component(
-      "org.pyquokka.test:authoring", {timestep, advance}));
-  component
-      .semantic(Semantic("density")
-                    .dimensions("mass_per_volume")
-                    .centering(Centering::cell, "cell_average")
-                    .persistence(Persistence::checkpointed)
-                    .conservation_role("conserved"))
-      .field(Field("density"))
-      .owns({"density"})
-      .provides({"field:density"})
-      .task(Task("AdvanceDensity")
-                .reads({"density"})
-                .creates({"next:density"})
-                .contributes({"flux:density"})
+  auto &first =
+      plugin.add(Component::operator_component<FirstComponent>("test:first"));
+  first.semantic(density)
+      .field(Field(density))
+      .owns({density})
+      .provides({Capability::field(density),
+                 Capability::explicit_advance(density),
+                 Capability::dt_constraint(density), Capability::flux(density)})
+      .requirements({Capability::field(selected_field.resource())})
+      .task(Task("shared")
+                .reads({density})
+                .creates({density.next()})
+                .contributes({density.flux()})
                 .footprint(-1, 1)
-                .scope(Scope::level))
-      .parameter(Parameter::real("cfl", 0.8).mutable_at("AFTER_COARSE_STEP"))
-      .expose_field("density", "density");
+                .timestep([cfl](OperatorInvocation const &call) {
+                  return call.get(cfl);
+                })
+                .advance([](OperatorInvocation const &) {
+                  ++first_advances;
+                  return 0;
+                }))
+      .task(Task("second").timestep(
+          [](OperatorInvocation const &) { return 7.0; }))
+      .parameter(cfl)
+      .parameter(selected_field)
+      .expose_field("density", density);
+
+  auto &second =
+      plugin.add(Component::operator_component<SecondComponent>("test:second"));
+  second.task(Task("shared")
+                  .timestep([](OperatorInvocation const &) { return 42.0; })
+                  .advance([](OperatorInvocation const &) {
+                    ++second_advances;
+                    return 0;
+                  }));
   return plugin;
 }
 
@@ -56,35 +80,59 @@ int main() {
                                           3, &capture_context, capture};
   auto plugin = definition();
   assert(plugin.register_with(&registry) == 0);
-  assert(capture_context.called);
+  assert(capture_context.components.size() == 2);
 
-  auto const &component = capture_context.component;
+  auto const &component = capture_context.components[0];
+  auto const &contract = *component.contract;
   assert(component.kind == PYQUOKKA_COMPONENT_OPERATOR_V3);
-  assert(std::strcmp(component.component_id, "org.pyquokka.test:authoring") ==
+  assert(std::strcmp(component.component_id, "test:first") == 0);
+  assert(contract.semantic_count == 1);
+  assert(contract.field_count == 1);
+  assert(contract.task_count == 2);
+  assert(contract.create_authority.size == 1);
+  assert(std::strcmp(contract.create_authority.data[0], "next:density") == 0);
+  assert(contract.contribute_authority.size == 1);
+  assert(std::strcmp(contract.contribute_authority.data[0], "flux:density") ==
          0);
-  assert(component.contract->semantic_count == 1);
-  assert(component.contract->field_count == 1);
-  assert(component.contract->task_count == 1);
-  assert(component.contract->create_authority.size == 1);
-  assert(std::strcmp(component.contract->create_authority.data[0],
-                     "next:density") == 0);
-  assert(component.contract->contribute_authority.size == 1);
-  assert(std::strcmp(component.contract->contribute_authority.data[0],
-                     "flux:density") == 0);
-  assert(component.contract->parameter_count == 1);
-  assert(component.contract->exposed_field_count == 1);
+  assert(contract.parameter_count == 2);
+  assert(contract.exposed_field_count == 1);
+  assert(std::strcmp(contract.provides.data[0], "field:density") == 0);
+  assert(std::strcmp(contract.provides.data[1],
+                     "effect:explicit_advance:density") == 0);
+  assert(std::strcmp(contract.requirements.data[0], "field:$field") == 0);
+  assert(std::strcmp(contract.tasks[0].reads.data[0], "density") == 0);
+  assert(std::strcmp(contract.tasks[0].creates.data[0], "next:density") == 0);
+  assert(std::strcmp(contract.tasks[0].contributes.data[0], "flux:density") ==
+         0);
 
-  auto const &task = component.contract->tasks[0];
-  assert(std::strcmp(task.id, "AdvanceDensity") == 0);
-  assert(task.reads.size == 1);
-  assert(std::strcmp(task.reads.data[0], "density") == 0);
-  assert(task.creates.size == 1);
-  assert(task.contributes.size == 1);
-  assert(task.footprint_lower == -1);
-  assert(task.footprint_upper == 1);
-
-  auto const &api =
+  auto const &first_api =
       *static_cast<pyquokka_operator_api_v3 const *>(component.component_api);
-  assert(api.dt_constraint == timestep);
-  assert(api.advance == advance);
+  auto const &second_api = *static_cast<pyquokka_operator_api_v3 const *>(
+      capture_context.components[1].component_api);
+  pyquokka_runtime_parameter_value_v3 parameter{};
+  parameter.name = "cfl";
+  parameter.kind = PYQUOKKA_PARAMETER_INT_V3;
+  parameter.integer = 2;
+  Parameters parameters{1, &parameter};
+  TaskContext context{};
+
+  context.task_id = "shared";
+  assert(first_api.dt_constraint({}, context, parameters) == 2.0);
+  assert(second_api.dt_constraint({}, context, {}) == 42.0);
+  assert(first_api.advance({}, {}, {}, context, {}) == 0);
+  assert(second_api.advance({}, {}, {}, context, {}) == 0);
+  assert(first_advances == 1);
+  assert(second_advances == 1);
+
+  context.task_id = "second";
+  assert(first_api.dt_constraint({}, context, {}) == 7.0);
+  context.task_id = "unknown";
+  assert(first_api.dt_constraint({}, context, {}) < 0.0);
+  assert(first_api.advance({}, {}, {}, context, {}) != 0);
+  context.task_id = nullptr;
+  assert(first_api.dt_constraint({}, context, {}) < 0.0);
+
+  parameter.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V3;
+  context.task_id = "shared";
+  assert(first_api.dt_constraint({}, context, parameters) < 0.0);
 }
