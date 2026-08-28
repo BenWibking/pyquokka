@@ -1,7 +1,5 @@
-#include <pyquokka/plugin_abi.hpp>
-#include <pyquokka/runtime_abi.hpp>
+#include <pyquokka/plugin.hpp>
 
-#include <cstring>
 #include <vector>
 
 PYQUOKKA_EMBED_MANIFEST(
@@ -79,48 +77,16 @@ int expand(int max_level, int refinement_ratio, int subcycling,
   return emit(builder, nodes.data(), nodes.size());
 }
 
-const pyquokka_integrator_api_v3 api = {sizeof(pyquokka_integrator_api_v3), 3,
-                                        expand};
+pyquokka::plugin::Plugin plugin_definition() {
+  using namespace pyquokka::plugin;
 
-constexpr const char *provides[] = {"service:SynchronizedAMRHierarchy"};
-constexpr pyquokka_component_contract_v3 contract = {
-    sizeof(pyquokka_component_contract_v3),
-    3,
-    nullptr,
-    0,
-    nullptr,
-    0,
-    {0, nullptr},
-    {1, provides},
-    {0, nullptr},
-    {0, nullptr},
-    {0, nullptr},
-    nullptr,
-    0,
-    nullptr,
-    0,
-    nullptr,
-    0};
+  Plugin plugin;
+  auto &component = plugin.add(Component::integrator_component(
+      "org.pyquokka.integrator:subcycled_forward_euler", {expand}));
+  component.provides({"service:SynchronizedAMRHierarchy"});
+  return plugin;
+}
 
 } // namespace
 
-extern "C" PYQUOKKA_EXPORT int
-pyquokka_register_plugin_v3(pyquokka_plugin_registry_v3 *registry) {
-  if (registry == nullptr || registry->api_version != 3 ||
-      registry->struct_size < sizeof(pyquokka_plugin_registry_v3) ||
-      registry->register_component == nullptr) {
-    return 1;
-  }
-  if (std::strcmp(pyquokka_runtime_sdk_build_id_v1(), PYQUOKKA_SDK_BUILD_ID) !=
-      0) {
-    return 2;
-  }
-  const pyquokka_component_v3 component = {
-      sizeof(pyquokka_component_v3),
-      3,
-      PYQUOKKA_COMPONENT_INTEGRATOR_V3,
-      "org.pyquokka.integrator:subcycled_forward_euler",
-      &contract,
-      &api};
-  return registry->register_component(registry->context, &component);
-}
+PYQUOKKA_PLUGIN(plugin_definition)

@@ -1,10 +1,8 @@
 #include <AMReX_Reduce.H>
 
-#include <pyquokka/plugin_abi.hpp>
-#include <pyquokka/runtime_abi.hpp>
+#include <pyquokka/plugin.hpp>
 
 #include <cmath>
-#include <cstring>
 
 PYQUOKKA_EMBED_MANIFEST(
     "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\","
@@ -93,93 +91,38 @@ int finalize(amrex::Real const *accumulator, std::size_t accumulator_size,
   return 0;
 }
 
-constexpr const char *result_names[] = {"mass", "relative_mass_error"};
-const pyquokka_diagnostic_api_v3 api = {sizeof(pyquokka_diagnostic_api_v3),
-                                        3,
-                                        {2, result_names},
-                                        1,
-                                        2 * sizeof(amrex::Real),
-                                        initialize_accumulator,
-                                        accumulate,
-                                        combine,
-                                        initialize_state,
-                                        finalize};
-
 constexpr const char *mass = "org.pyquokka.test.conserved_mass@1";
-constexpr pyquokka_semantic_descriptor_v3 semantics[] = {
-    {mass,
-     "float64",
-     {0, nullptr},
-     "scalar",
-     PYQUOKKA_CENTERING_CELL_V3,
-     "composite_reduction",
-     PYQUOKKA_PERSISTENCE_TRANSIENT_V3,
-     "diagnostic"}};
-constexpr const char *provides[] = {
-    "diagnostic:org.pyquokka.test.conserved_mass@1"};
-constexpr const char *requirements[] = {"field:$field",
-                                        "service:SynchronizedAMRHierarchy"};
-constexpr const char *task_reads[] = {"$field"};
-constexpr pyquokka_task_contract_v3 tasks[] = {{"ConservedMass",
-                                                {1, task_reads},
-                                                {0, nullptr},
-                                                {0, nullptr},
-                                                0,
-                                                0,
-                                                "hierarchy",
-                                                1}};
-constexpr pyquokka_parameter_v3 parameters[] = {{"every",
-                                                 PYQUOKKA_PARAMETER_INT_V3,
-                                                 1,
-                                                 0.0,
-                                                 {0, nullptr},
-                                                 nullptr,
-                                                 "AFTER_COARSE_STEP"},
-                                                {"field",
-                                                 PYQUOKKA_PARAMETER_SEMANTIC_V3,
-                                                 0,
-                                                 0.0,
-                                                 {0, nullptr},
-                                                 nullptr,
-                                                 nullptr}};
-constexpr pyquokka_component_contract_v3 contract = {
-    sizeof(pyquokka_component_contract_v3),
-    3,
-    semantics,
-    1,
-    nullptr,
-    0,
-    {0, nullptr},
-    {1, provides},
-    {2, requirements},
-    {0, nullptr},
-    {0, nullptr},
-    tasks,
-    1,
-    parameters,
-    2,
-    nullptr,
-    0};
+pyquokka::plugin::Plugin plugin_definition() {
+  using namespace pyquokka::plugin;
+
+  Plugin plugin;
+  auto &component = plugin.add(
+      Component::diagnostic_component("org.pyquokka.diagnostic:conserved_mass",
+                                      {{"mass", "relative_mass_error"},
+                                       1,
+                                       2 * sizeof(amrex::Real),
+                                       initialize_accumulator,
+                                       accumulate,
+                                       combine,
+                                       initialize_state,
+                                       finalize}));
+  component
+      .semantic(Semantic(mass)
+                    .dimensions("scalar")
+                    .centering(Centering::cell, "composite_reduction")
+                    .persistence(Persistence::transient)
+                    .conservation_role("diagnostic"))
+      .provides({"diagnostic:org.pyquokka.test.conserved_mass@1"})
+      .requirements({"field:$field", "service:SynchronizedAMRHierarchy"})
+      .task(Task("ConservedMass")
+                .reads({"$field"})
+                .scope(Scope::hierarchy)
+                .requires_synchronized_hierarchy())
+      .parameter(Parameter::integer("every", 1).mutable_at("AFTER_COARSE_STEP"))
+      .parameter(Parameter::semantic("field"));
+  return plugin;
+}
 
 } // namespace
 
-extern "C" PYQUOKKA_EXPORT int
-pyquokka_register_plugin_v3(pyquokka_plugin_registry_v3 *registry) {
-  if (registry == nullptr || registry->api_version != 3 ||
-      registry->struct_size < sizeof(pyquokka_plugin_registry_v3) ||
-      registry->register_component == nullptr) {
-    return 1;
-  }
-  if (std::strcmp(pyquokka_runtime_sdk_build_id_v1(), PYQUOKKA_SDK_BUILD_ID) !=
-      0) {
-    return 2;
-  }
-  const pyquokka_component_v3 component = {
-      sizeof(pyquokka_component_v3),
-      3,
-      PYQUOKKA_COMPONENT_DIAGNOSTIC_V3,
-      "org.pyquokka.diagnostic:conserved_mass",
-      &contract,
-      &api};
-  return registry->register_component(registry->context, &component);
-}
+PYQUOKKA_PLUGIN(plugin_definition)

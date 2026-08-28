@@ -140,6 +140,17 @@ target_link_libraries(pyquokka_execution_runtime_test PRIVATE
 add_test(NAME execution-runtime-native
   COMMAND pyquokka_execution_runtime_test)
 
+add_executable(pyquokka_plugin_authoring_test EXCLUDE_FROM_ALL
+  tests/cpp/test_plugin_authoring.cpp)
+target_compile_features(pyquokka_plugin_authoring_test PRIVATE cxx_std_20)
+target_include_directories(pyquokka_plugin_authoring_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${_generated_include}")
+target_link_libraries(pyquokka_plugin_authoring_test PRIVATE
+  pyquokka_runtime ${PYQUOKKA_AMREX_TARGET})
+add_test(NAME plugin-authoring-native
+  COMMAND pyquokka_plugin_authoring_test)
+
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/sdk_identity.json"
   "${PYQUOKKA_SDK_IDENTITY_JSON}\n")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/sdk_identity.json"
