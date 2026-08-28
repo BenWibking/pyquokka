@@ -60,8 +60,7 @@ struct LevelStateSummary {
 };
 
 struct HierarchyStateSummary {
-  LevelStateSummary coarse;
-  std::optional<LevelStateSummary> fine;
+  std::vector<LevelStateSummary> levels;
   std::optional<std::pair<int, int>> fine_coarse_bounds;
 };
 
@@ -78,6 +77,7 @@ struct RunOutcome {
   std::vector<double> dt_history;
   std::vector<SteeringEvent> steering_log;
   std::vector<std::filesystem::path> checkpoints;
+  std::vector<std::filesystem::path> plotfiles;
 };
 
 class RunSession {
@@ -86,7 +86,7 @@ public:
              std::filesystem::path output_directory,
              std::string software_manifest_json,
              std::string simulation_plan_json, std::string plan_hash,
-             RunCallbacks callbacks);
+             RunCallbacks callbacks, int plot_interval = -1);
 
   void initialize();
   std::pair<int, double> restore(std::filesystem::path const &checkpoint);
@@ -117,6 +117,8 @@ private:
                             std::vector<SteeringEvent> steering_log);
   CheckpointPayload checkpoint_payload() const;
   HierarchyStateSummary state_summary() const;
+  void write_plotfile(int step, double time,
+                      amrex::MultiFab const &coarse_state);
 
   compiler::ExecutionPlan const &plan_;
   AmrHierarchy &hierarchy_;
@@ -129,6 +131,10 @@ private:
   std::map<std::string, std::vector<std::byte>> diagnostic_states_;
   std::vector<double> dt_history_;
   std::vector<SteeringEvent> steering_log_;
+  std::vector<int> level_steps_;
+  std::vector<int> last_regrid_steps_;
+  int plot_interval_ = -1;
+  std::vector<std::filesystem::path> plotfiles_;
   bool checkpoint_requested_ = false;
   bool stop_requested_ = false;
 };

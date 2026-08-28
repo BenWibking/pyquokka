@@ -9,6 +9,7 @@
 #include <AMReX_TagBox.H>
 
 #include <cstdint>
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -18,21 +19,22 @@
 namespace pyquokka::runtime {
 
 struct AmrHierarchyConfig {
-  amrex::Real lower = 0.0;
-  amrex::Real upper = 1.0;
-  int base_cells = 0;
+  std::array<amrex::Real, AMREX_SPACEDIM> lower{};
+  std::array<amrex::Real, AMREX_SPACEDIM> upper{};
+  std::array<int, AMREX_SPACEDIM> base_cells{};
   int max_level = 0;
   int refinement_ratio = 1;
   int state_components = 0;
   int ghost_cells = 0;
-  bool periodic = false;
+  std::array<int, AMREX_SPACEDIM> periodic{};
 };
 
 struct AmrHierarchyCallbacks {
   std::function<void(int, amrex::Real, amrex::Geometry const &,
                      amrex::MultiFab &)>
       initialize;
-  std::function<void(int, amrex::Geometry const &, amrex::TagBoxArray &)>
+  std::function<void(int, amrex::Geometry const &, amrex::MultiFab const &,
+                     amrex::TagBoxArray &)>
       tag_cells;
 };
 
@@ -56,17 +58,22 @@ public:
   [[nodiscard]] int finest_level() const noexcept;
   [[nodiscard]] int maximum_level() const noexcept;
   [[nodiscard]] int refinement_ratio() const noexcept;
-  [[nodiscard]] amrex::Real coarse_dx() const noexcept;
+  [[nodiscard]] amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>
+  cell_size(int level) const;
   [[nodiscard]] std::optional<std::pair<int, int>> fine_coarse_bounds() const;
   [[nodiscard]] LocalLevelSummary local_summary(int level) const;
+  [[nodiscard]] amrex::BoxArray const &box_array(int level) const;
+  void restore_layouts(std::vector<amrex::BoxArray> const &layouts,
+                       amrex::Real time);
 
   amrex::MultiFab &old_state(int level);
   amrex::MultiFab const &old_state(int level) const;
   amrex::MultiFab &new_state(int level);
-  amrex::MultiFab &face_flux(int level);
+  amrex::MultiFab &face_flux(int level, int direction = 0);
   amrex::Geometry &geometry(int level);
   amrex::Geometry const &geometry(int level) const;
-  FluxRegister1D *flux_register() noexcept;
+  FluxRegister *flux_register(int fine_level = 1) noexcept;
+  void regrid_level(int coarse_level, amrex::Real time);
 
 protected:
   void
@@ -92,8 +99,10 @@ private:
   AmrHierarchyCallbacks callbacks_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_old_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_new_;
-  std::vector<std::unique_ptr<amrex::MultiFab>> face_flux_;
-  std::unique_ptr<FluxRegister1D> flux_register_;
+  using FaceFluxStorage =
+      std::array<std::unique_ptr<amrex::MultiFab>, AMREX_SPACEDIM>;
+  std::vector<FaceFluxStorage> face_flux_;
+  std::vector<std::unique_ptr<FluxRegister>> flux_registers_;
 };
 
 } // namespace pyquokka::runtime

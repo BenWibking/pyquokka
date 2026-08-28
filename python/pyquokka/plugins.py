@@ -117,7 +117,7 @@ def load_plugin(distribution: PluginDistribution) -> LoadedPlugin:
     from . import _native
 
     try:
-        loaded = _native.load_plugin_v2(
+        loaded = _native.load_plugin_v3(
             distribution.distribution_name, os.fspath(distribution.library)
         )
     except RuntimeError as exc:
@@ -149,7 +149,14 @@ class PluginManager:
     def load_all(self) -> list[LoadedPlugin]:
         if self._loaded is None:
             distributions = discover_plugin_distributions()
-            self._loaded = [load_plugin(item) for item in distributions]
+            dimension = int(sdk_identity()["dimension"])
+            compatible = [
+                item
+                for item in distributions
+                if int(read_embedded_manifest(item.library)["dimension"])
+                == dimension
+            ]
+            self._loaded = [load_plugin(item) for item in compatible]
         return list(self._loaded)
 
     def components(self) -> dict[str, NativeComponent]:

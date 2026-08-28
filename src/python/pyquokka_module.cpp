@@ -189,14 +189,16 @@ CompileInput compile_input_from_python(py::dict raw) {
   input.dimension = py::cast<int>(raw["dimension"]);
   auto mesh = py::cast<py::dict>(raw["mesh"]);
   input.mesh = pyquokka::compiler::MeshConfiguration{
-      py::cast<double>(mesh["lower"]),
-      py::cast<double>(mesh["upper"]),
-      py::cast<int>(mesh["base_cells"]),
+      input.dimension,
+      py::cast<std::vector<double>>(mesh["lower"]),
+      py::cast<std::vector<double>>(mesh["upper"]),
+      py::cast<std::vector<int>>(mesh["base_cells"]),
       py::cast<int>(mesh["max_grid_size"]),
       py::cast<int>(mesh["max_level"]),
       py::cast<int>(mesh["refinement_ratio"]),
+      py::cast<int>(mesh["regrid_interval"]),
       py::cast<bool>(mesh["subcycling"]),
-      py::cast<bool>(mesh["periodic"])};
+      py::cast<std::vector<int>>(mesh["periodic"])};
   std::vector<std::uintptr_t> integrator_api_pointers;
   for (auto item : py::reinterpret_borrow<py::list>(raw["components"])) {
     auto component = py::cast<py::dict>(item);
@@ -238,6 +240,7 @@ CompileInput compile_input_from_python(py::dict raw) {
                                      py::cast<std::string>(callback));
   }
   input.refinement_policy = optional_string(raw["refinement_policy"]);
+  input.refinement_field = optional_string(raw["refinement_field"]);
   for (auto item : py::reinterpret_borrow<py::list>(raw["steering_handlers"])) {
     input.steering_handlers.push_back(object_from_python(item));
   }
@@ -389,6 +392,8 @@ PYBIND11_MODULE(_native, module) {
         return value_to_python(value.canonical());
       });
   py::class_<pyquokka::compiler::MeshConfiguration>(module, "MeshConfiguration")
+      .def_readonly("dimension",
+                    &pyquokka::compiler::MeshConfiguration::dimension)
       .def_readonly("lower", &pyquokka::compiler::MeshConfiguration::lower)
       .def_readonly("upper", &pyquokka::compiler::MeshConfiguration::upper)
       .def_readonly("base_cells",
@@ -399,6 +404,8 @@ PYBIND11_MODULE(_native, module) {
                     &pyquokka::compiler::MeshConfiguration::max_level)
       .def_readonly("refinement_ratio",
                     &pyquokka::compiler::MeshConfiguration::refinement_ratio)
+      .def_readonly("regrid_interval",
+                    &pyquokka::compiler::MeshConfiguration::regrid_interval)
       .def_readonly("subcycling",
                     &pyquokka::compiler::MeshConfiguration::subcycling)
       .def_readonly("periodic",
@@ -525,7 +532,7 @@ PYBIND11_MODULE(_native, module) {
             }
             return result;
           });
-  module.def("load_plugin_v2", &pyquokka::runtime::load_plugin,
+  module.def("load_plugin_v3", &pyquokka::runtime::load_plugin,
              py::arg("distribution"), py::arg("path"));
   module.def("runtime_sdk_build_id", [] { return PYQUOKKA_SDK_BUILD_ID; });
   module.def("runtime_identity_json",

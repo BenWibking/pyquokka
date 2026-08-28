@@ -23,8 +23,8 @@ class _LeaseGeneration:
 @dataclass
 class AMReXBlock:
     _array: np.ndarray
-    _centers: np.ndarray
-    valid_box: tuple[int, int]
+    _centers: tuple[np.ndarray, ...]
+    valid_box: tuple[tuple[int, ...], tuple[int, ...]]
     _generation: _LeaseGeneration
 
     @property
@@ -34,9 +34,11 @@ class AMReXBlock:
 
     def cell_centers(self, direction: int) -> np.ndarray:
         self._generation.check()
-        if direction != 0:
-            raise IndexError("the prototype is one-dimensional")
-        return self._centers
+        if direction < 0 or direction >= len(self._centers):
+            raise IndexError("cell-center direction is outside the dimension")
+        shape = [1] * self._array.ndim
+        shape[direction] = self._centers[direction].size
+        return self._centers[direction].reshape(shape)
 
 
 class AMReXInitializationContext:
@@ -60,11 +62,59 @@ class AMReXInitializationContext:
         self._generation.invalidate()
 
 
+@dataclass
+class AMReXTaggingBlock:
+    _array: np.ndarray
+    _centers: tuple[np.ndarray, ...]
+    valid_box: tuple[tuple[int, ...], tuple[int, ...]]
+    _generation: _LeaseGeneration
+
+    def __post_init__(self) -> None:
+        self._tags = np.zeros(self._array.shape[: len(self._centers)], dtype=np.bool_)
+
+    @property
+    def array(self) -> np.ndarray:
+        self._generation.check()
+        view = self._array.view()
+        view.flags.writeable = False
+        return view
+
+    def cell_centers(self, direction: int) -> np.ndarray:
+        self._generation.check()
+        if direction < 0 or direction >= len(self._centers):
+            raise IndexError("cell-center direction is outside the dimension")
+        shape = [1] * self._tags.ndim
+        shape[direction] = self._centers[direction].size
+        return self._centers[direction].reshape(shape)
+
+    def tag_where(self, mask: np.ndarray) -> None:
+        self._generation.check()
+        candidate = np.asarray(mask, dtype=np.bool_)
+        if candidate.shape != self._tags.shape:
+            raise ValueError("refinement mask shape does not match the block")
+        self._tags |= candidate
+
+
+class AMReXTaggingContext:
+    def __init__(self, *, level: int, blocks: list[AMReXTaggingBlock]) -> None:
+        self.level = level
+        self.xp = np
+        self._blocks = blocks
+        self._generation = blocks[0]._generation if blocks else _LeaseGeneration()
+
+    def blocks(self) -> Iterator[AMReXTaggingBlock]:
+        self._generation.check()
+        yield from self._blocks
+
+    def invalidate(self) -> None:
+        self._generation.invalidate()
+
+
 class _PolicyContext:
-    def __init__(self, centers: np.ndarray) -> None:
+    def __init__(self, centers: tuple[np.ndarray, ...], shape: tuple[int, ...]) -> None:
         self.xp = np
         self._centers = centers
-        self._tags = np.zeros(centers.shape, dtype=np.bool_)
+        self._tags = np.zeros(shape, dtype=np.bool_)
         self._active = True
 
     def _check(self) -> None:
@@ -73,9 +123,11 @@ class _PolicyContext:
 
     def cell_centers(self, direction: int) -> np.ndarray:
         self._check()
-        if direction != 0:
-            raise IndexError("the prototype is one-dimensional")
-        return self._centers
+        if direction < 0 or direction >= len(self._centers):
+            raise IndexError("cell-center direction is outside the dimension")
+        shape = [1] * self._tags.ndim
+        shape[direction] = self._centers[direction].size
+        return self._centers[direction].reshape(shape)
 
     def tag_where(self, mask: np.ndarray) -> None:
         self._check()

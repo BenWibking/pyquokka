@@ -2,10 +2,12 @@
 #include <pyquokka/runtime_abi.hpp>
 
 #include <cstring>
+#include <vector>
 
 PYQUOKKA_EMBED_MANIFEST(
     "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\","
-    "\"dimension\":1,\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
+    "\"dimension\":" PYQUOKKA_STRINGIFY(PYQUOKKA_SPACEDIM)
+    ",\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
     "\",\"manifest_schema\":1,\"plugin_id\":\"org.pyquokka.integrator\","
     "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":\"26.08\","
     "\"real_precision\":\"double\",\"sdk_build_id\":\"" PYQUOKKA_SDK_BUILD_ID
@@ -13,10 +15,10 @@ PYQUOKKA_EMBED_MANIFEST(
 
 namespace {
 
-int emit(pyquokka_graph_builder_v2 *builder,
-         pyquokka_graph_node_v2 const *nodes, std::size_t count) {
-  if (builder == nullptr || builder->api_version != 2 ||
-      builder->struct_size < sizeof(pyquokka_graph_builder_v2) ||
+int emit(pyquokka_graph_builder_v3 *builder,
+         pyquokka_graph_node_v3 const *nodes, std::size_t count) {
+  if (builder == nullptr || builder->api_version != 3 ||
+      builder->struct_size < sizeof(pyquokka_graph_builder_v3) ||
       builder->append == nullptr) {
     return 1;
   }
@@ -28,55 +30,62 @@ int emit(pyquokka_graph_builder_v2 *builder,
 }
 
 int expand(int max_level, int refinement_ratio, int subcycling,
-           pyquokka_graph_builder_v2 *builder) {
+           pyquokka_graph_builder_v3 *builder) {
   constexpr int no_level = -1;
-  constexpr pyquokka_graph_node_v2 single_level[] = {
-      {PYQUOKKA_NODE_BEGIN_COARSE_STEP_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0,
-       0},
-      {PYQUOKKA_NODE_FILL_GHOSTS_V2, 0, PYQUOKKA_TIME_T_V2, 0, 0},
-      {PYQUOKKA_NODE_ADVANCE_V2, 0, PYQUOKKA_TIME_NONE_V2, 1, 0},
-      {PYQUOKKA_NODE_DIAGNOSTICS_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
-      {PYQUOKKA_NODE_STEERING_SAFE_POINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0,
-       0},
-      {PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0,
-       0},
-      {PYQUOKKA_NODE_COMMIT_COARSE_STEP_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0}};
-  constexpr pyquokka_graph_node_v2 two_level[] = {
-      {PYQUOKKA_NODE_BEGIN_COARSE_STEP_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0,
-       0},
-      {PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0},
-      {PYQUOKKA_NODE_FILL_GHOSTS_V2, 0, PYQUOKKA_TIME_T_V2, 0, 0},
-      {PYQUOKKA_NODE_ADVANCE_V2, 0, PYQUOKKA_TIME_NONE_V2, 1, 0},
-      {PYQUOKKA_NODE_FILL_PATCH_V2, 1, PYQUOKKA_TIME_T_V2, 0, 0},
-      {PYQUOKKA_NODE_ADVANCE_V2, 1, PYQUOKKA_TIME_NONE_V2, 2, 0},
-      {PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V2, 1, PYQUOKKA_TIME_HALF_V2, 0, 0},
-      {PYQUOKKA_NODE_FILL_PATCH_V2, 1, PYQUOKKA_TIME_HALF_V2, 0, 1},
-      {PYQUOKKA_NODE_ADVANCE_V2, 1, PYQUOKKA_TIME_NONE_V2, 2, 0},
-      {PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V2, 1, PYQUOKKA_TIME_FULL_V2, 0, 0},
-      {PYQUOKKA_NODE_REFLUX_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0},
-      {PYQUOKKA_NODE_AVERAGE_DOWN_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0},
-      {PYQUOKKA_NODE_DIAGNOSTICS_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0, 0},
-      {PYQUOKKA_NODE_STEERING_SAFE_POINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0,
-       0},
-      {PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V2, no_level, PYQUOKKA_TIME_NONE_V2, 0,
-       0},
-      {PYQUOKKA_NODE_COMMIT_COARSE_STEP_V2, 0, PYQUOKKA_TIME_NONE_V2, 0, 0}};
-  if (max_level == 0) {
-    return emit(builder, single_level,
-                sizeof(single_level) / sizeof(single_level[0]));
-  }
-  if (max_level != 1 || refinement_ratio != 2 || subcycling != 1)
+  if (max_level < 0 || max_level > 2 || refinement_ratio != 2 ||
+      subcycling != 1) {
     return 3;
-  return emit(builder, two_level, sizeof(two_level) / sizeof(two_level[0]));
+  }
+  std::vector<pyquokka_graph_node_v3> nodes;
+  nodes.push_back({PYQUOKKA_NODE_BEGIN_COARSE_STEP_V3, no_level,
+                   PYQUOKKA_TIME_NONE_V3, 0, 0});
+  auto append_level = [&](auto const &self, int level, int dt_divisor) -> void {
+    if (level < max_level) {
+      nodes.push_back({PYQUOKKA_NODE_MAYBE_REGRID_V3, level,
+                       PYQUOKKA_TIME_NONE_V3, 0, 0});
+    }
+    if (level < max_level) {
+      nodes.push_back({PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V3, level,
+                       PYQUOKKA_TIME_NONE_V3, 0, 0});
+    }
+    nodes.push_back({level == 0 ? PYQUOKKA_NODE_FILL_GHOSTS_V3
+                                : PYQUOKKA_NODE_FILL_PATCH_V3,
+                     level, PYQUOKKA_TIME_NONE_V3, 0, 0});
+    nodes.push_back({PYQUOKKA_NODE_ADVANCE_V3, level,
+                     PYQUOKKA_TIME_NONE_V3, dt_divisor, 0});
+    if (level < max_level) {
+      for (int substep = 0; substep < refinement_ratio; ++substep) {
+        self(self, level + 1, dt_divisor * refinement_ratio);
+      }
+      nodes.push_back({PYQUOKKA_NODE_REFLUX_V3, level,
+                       PYQUOKKA_TIME_NONE_V3, 0, 0});
+      nodes.push_back({PYQUOKKA_NODE_AVERAGE_DOWN_V3, level,
+                       PYQUOKKA_TIME_NONE_V3, 0, 0});
+    }
+    if (level > 0) {
+      nodes.push_back({PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V3, level,
+                       PYQUOKKA_TIME_NONE_V3, 0, 0});
+    }
+  };
+  append_level(append_level, 0, 1);
+  nodes.push_back({PYQUOKKA_NODE_DIAGNOSTICS_V3, no_level,
+                   PYQUOKKA_TIME_NONE_V3, 0, 0});
+  nodes.push_back({PYQUOKKA_NODE_STEERING_SAFE_POINT_V3, no_level,
+                   PYQUOKKA_TIME_NONE_V3, 0, 0});
+  nodes.push_back({PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V3, no_level,
+                   PYQUOKKA_TIME_NONE_V3, 0, 0});
+  nodes.push_back({PYQUOKKA_NODE_COMMIT_COARSE_STEP_V3, 0,
+                   PYQUOKKA_TIME_NONE_V3, 0, 0});
+  return emit(builder, nodes.data(), nodes.size());
 }
 
-const pyquokka_integrator_api_v2 api = {sizeof(pyquokka_integrator_api_v2), 2,
+const pyquokka_integrator_api_v3 api = {sizeof(pyquokka_integrator_api_v3), 3,
                                         expand};
 
 constexpr const char *provides[] = {"service:SynchronizedAMRHierarchy"};
-constexpr pyquokka_component_contract_v2 contract = {
-    sizeof(pyquokka_component_contract_v2),
-    2,
+constexpr pyquokka_component_contract_v3 contract = {
+    sizeof(pyquokka_component_contract_v3),
+    3,
     nullptr,
     0,
     nullptr,
@@ -96,9 +105,9 @@ constexpr pyquokka_component_contract_v2 contract = {
 } // namespace
 
 extern "C" PYQUOKKA_EXPORT int
-pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2 *registry) {
-  if (registry == nullptr || registry->api_version != 2 ||
-      registry->struct_size < sizeof(pyquokka_plugin_registry_v2) ||
+pyquokka_register_plugin_v3(pyquokka_plugin_registry_v3 *registry) {
+  if (registry == nullptr || registry->api_version != 3 ||
+      registry->struct_size < sizeof(pyquokka_plugin_registry_v3) ||
       registry->register_component == nullptr) {
     return 1;
   }
@@ -106,10 +115,10 @@ pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2 *registry) {
       0) {
     return 2;
   }
-  const pyquokka_component_v2 component = {
-      sizeof(pyquokka_component_v2),
-      2,
-      PYQUOKKA_COMPONENT_INTEGRATOR_V2,
+  const pyquokka_component_v3 component = {
+      sizeof(pyquokka_component_v3),
+      3,
+      PYQUOKKA_COMPONENT_INTEGRATOR_V3,
       "org.pyquokka.integrator:subcycled_forward_euler",
       &contract,
       &api};

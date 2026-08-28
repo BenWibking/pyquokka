@@ -28,7 +28,7 @@ Python IR or Python compiler implementation.
 
 ## Native boundary
 
-Every plugin exposes only `pyquokka_register_plugin_v2`. Registration passes a
+Every plugin exposes only `pyquokka_register_plugin_v3`. Registration passes a
 typed, versioned C ABI contract and a kind-specific function table to the
 runtime. Integrators emit typed graph-node records through a builder callback;
 they do not return JSON or another compiler-source representation.
@@ -56,8 +56,9 @@ package recomputes that tree hash whenever an independent plugin configures.
 The C++ `AmrHierarchy` owns one packed old and one packed new AMReX `MultiFab`
 per level. Their component count and ghost width come from compiled storage.
 Each initial-condition callback receives only its semantic field slice as a
-callback-scoped, rank-local zero-copy NumPy view; tagging callbacks are
-similarly leased and cannot participate in timestep scheduling. Those
+callback-scoped, rank-local zero-copy NumPy view. A field-aware tagging
+callback receives read-only leases for that same resolved slice plus local tag
+masks; it never materializes the distributed level. Those
 distributed `MultiFab`s are the authoritative execution state.
 
 The C++ `RunSession` owns timestep selection, execution-plan traversal,
@@ -86,29 +87,33 @@ execute runtime policy, assemble or restore hierarchy state, or expose
 authoritative level slots. The session performs all AMReX data motion as direct
 C++ calls over that native hierarchy.
 
-The two-level executor retains coarse old/new data through both fine substeps,
-uses temporal interpolation for the second `FillPatch`, accumulates time-
-integrated interface fluxes, refluxes the two adjacent uncovered coarse cells,
-and averages fine cell averages over covered coarse cells.
+The recursive executor retains each parent level's old/new data through its
+two child substeps, uses temporal interpolation in `FillPatch`, accumulates
+directional time-integrated interface fluxes, refluxes every active interface,
+and averages fine cell averages over covered coarse cells. Regridding occurs
+at synchronized nodes emitted by the integrator and may create, remake, or
+remove levels through the hierarchy owner.
 
 ## Provenance
 
 Checkpoints are legal only after reflux and average-down. Each checkpoint
-contains native AMReX `VisMF` data, the canonical execution plan, generic
+contains native AMReX `VisMF` data and exact `BoxArray` layouts for every active
+level, the canonical execution plan, generic
 diagnostic history, opaque per-diagnostic state, the complete steering log,
 and exact hashes for the SDK, runtime, script, plan, and every plugin DSO.
 Verification compares software, plan, and script identities before any field
-data are read. Checkpoint schema 3 is intentionally incompatible with earlier
+data are read. Checkpoint schema 4 is intentionally incompatible with earlier
 prototype checkpoints.
 
 ## Deliberate prototype limits
 
-The implementation remains one-dimensional, CPU-only, double precision, and
-fixed-hierarchy. It intentionally supports one packed checkpointed cell-state
+The implementation supports one- and two-dimensional CPU, double-precision
+builds, at most two fine levels, ratio-two subcycling, and dynamic regridding.
+It intentionally supports one packed checkpointed cell-state
 bundle with old/new slots and conservative cell-average transfer; the compiler
 rejects other storage and transfer policies instead of advertising them as
 executable. Each diagnostic component currently declares exactly one hierarchy
 task, while operator components may distinguish multiple level tasks through
-the task context. Production GPU launch, dynamic regridding, implicit solves,
-checkpoint migration, and a Python-free executable frontend remain deferred as
-specified by the plan.
+the task context. Three-dimensional builds, no-subcycling schedules,
+production GPU launch, implicit solves, checkpoint migration, and a Python-free
+executable frontend remain deferred.

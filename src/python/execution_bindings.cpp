@@ -137,7 +137,8 @@ public:
                    py::dict components, py::tuple steering_handlers,
                    std::string output_directory,
                    std::string software_manifest_json,
-                   std::string simulation_plan_json, std::string plan_hash)
+                   std::string simulation_plan_json, std::string plan_hash,
+                   int plot_interval)
       : amr_core_(std::move(amr_core)), components_(std::move(components)),
         steering_handlers_(std::move(steering_handlers)) {
     auto steering = py::module_::import("pyquokka.steering");
@@ -158,7 +159,7 @@ public:
         py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
         std::move(output_directory), std::move(software_manifest_json),
         std::move(simulation_plan_json), std::move(plan_hash),
-        std::move(callbacks));
+        std::move(callbacks), plot_interval);
   }
 
   void initialize() { session_->initialize(); }
@@ -253,11 +254,16 @@ private:
     result["final_time"] = outcome.final_time;
     result["coarse_steps"] = outcome.coarse_steps;
     py::dict state;
-    state["coarse"] = level_summary_to_python(outcome.state.coarse);
-    state["fine"] =
-        outcome.state.fine
-            ? py::object(level_summary_to_python(*outcome.state.fine))
-            : py::none();
+    py::list levels;
+    for (auto const &level : outcome.state.levels) {
+      levels.append(level_summary_to_python(level));
+    }
+    state["levels"] = levels;
+    state["coarse"] = level_summary_to_python(outcome.state.levels.front());
+    state["fine"] = outcome.state.levels.size() > 1
+                        ? py::object(level_summary_to_python(
+                              outcome.state.levels[1]))
+                        : py::none();
     state["fine_coarse_bounds"] =
         outcome.state.fine_coarse_bounds
             ? py::object(
@@ -281,6 +287,11 @@ private:
       checkpoints.append(path.string());
     }
     result["checkpoints"] = std::move(checkpoints);
+    py::list plotfiles;
+    for (auto const &path : outcome.plotfiles) {
+      plotfiles.append(path.string());
+    }
+    result["plotfiles"] = std::move(plotfiles);
     return result;
   }
 
@@ -300,11 +311,11 @@ void bind_native_execution(py::module_ &module) {
   py::class_<PythonRunSession>(module, "RunSession")
       .def(py::init<compiler::ExecutionPlan const &, py::object, py::dict,
                     py::tuple, std::string, std::string, std::string,
-                    std::string>(),
+                    std::string, int>(),
            py::arg("plan"), py::arg("amr_core"), py::arg("components"),
            py::arg("steering_handlers"), py::arg("output_directory"),
            py::arg("software_manifest_json"), py::arg("simulation_plan_json"),
-           py::arg("plan_hash"),
+           py::arg("plan_hash"), py::arg("plot_interval") = -1,
            // pybind11 3.x counts self as constructor argument 1, so the plan
            // is argument 2; the session pins it for its lifetime.
            py::keep_alive<1, 2>())

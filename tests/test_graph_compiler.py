@@ -38,9 +38,10 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     canonical = compiled.execution_plan.canonical()
     assert "scratch" not in canonical
     assert "nodes" not in canonical
-    assert canonical["mesh"]["base_cells"] == 64
+    assert canonical["mesh"]["base_cells"] == [64]
     assert [node.kind for node in compiled.resolved_plan.nodes] == [
         "BeginCoarseStep",
+        "MaybeRegrid",
         "ZeroFluxRegister",
         "FillGhosts",
         "Advance",
@@ -68,6 +69,7 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
     bound = compiled.execution_plan.bound_nodes
     assert [node.op for node in bound] == [
         "BeginCoarseStep",
+        "MaybeRegrid",
         "ZeroFluxRegister",
         "FillGhosts",
         "Advance",
@@ -86,10 +88,10 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
     ]
     fill_patches = [node for node in bound if node.op == "FillPatch"]
     assert fill_patches[0].level == 1
-    assert fill_patches[0].time_offset == 0.0
+    assert fill_patches[0].time_offset is None
     assert fill_patches[0].coarse_temporal_interpolation is False
-    assert fill_patches[1].time_offset == 0.5
-    assert fill_patches[1].coarse_temporal_interpolation is True
+    assert fill_patches[1].time_offset is None
+    assert fill_patches[1].coarse_temporal_interpolation is False
     advances = [node for node in bound if node.op == "Advance"]
     assert [(node.level, node.dt_scale) for node in advances] == [
         (0, 1.0),
@@ -117,7 +119,7 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
     assert steering[0].safe_point == "AFTER_COARSE_STEP"
     ghosts = [node for node in bound if node.op == "FillGhosts"]
     assert ghosts[0].level == 0
-    assert ghosts[0].time_offset == 0.0
+    assert ghosts[0].time_offset is None
 
 
 def test_unknown_component_parameter_is_rejected_by_native_compiler(tmp_path) -> None:

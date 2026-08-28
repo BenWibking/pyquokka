@@ -47,12 +47,12 @@ class AMR:
     regrid_interval: int | None = None
 
     def validate(self) -> None:
-        if self.max_level not in (0, 1):
-            raise ValueError("the prototype supports zero or one fine AMR level")
+        if self.max_level not in (0, 1, 2):
+            raise ValueError("PyQuokka supports at most two fine AMR levels")
         if self.refinement_ratio != 2 and self.max_level:
             raise ValueError("the prototype fine level requires refinement ratio 2")
-        if self.regrid_interval is not None:
-            raise ValueError("runtime regridding is deferred in the prototype")
+        if self.regrid_interval is not None and self.regrid_interval <= 0:
+            raise ValueError("regrid_interval must be positive when enabled")
 
 
 @dataclass(frozen=True)
@@ -98,18 +98,23 @@ class Simulation:
         domain: Domain,
         amr: AMR,
         output_directory: str | Path = ".",
+        plot_interval: int | None = None,
     ) -> None:
-        if dimension != 1:
-            raise ValueError("the prototype is fixed to AMREX_SPACEDIM=1")
+        if dimension not in (1, 2):
+            raise ValueError("PyQuokka currently supports 1D and 2D builds")
         domain.validate(dimension)
         amr.validate()
         self.dimension = dimension
         self.domain = domain
         self.amr = amr
         self.output_directory = Path(output_directory)
+        if plot_interval is not None and plot_interval <= 0:
+            raise ValueError("plot_interval must be positive when enabled")
+        self.plot_interval = plot_interval
         self._component_specs: list[_ComponentSpec] = []
         self._initial_conditions: list[tuple[FieldRef, Callable[..., Any]]] = []
         self._refinement_policy: Callable[..., Any] | None = None
+        self._refinement_field: FieldRef | None = None
         self._steering_handlers: list[SteeringRegistration] = []
         self._compiled: CompiledSimulation | None = None
         self._script_path: Path | None = None
@@ -155,12 +160,26 @@ class Simulation:
 
         return register
 
-    def refinement_policy(self, callback: Callable[..., Any]) -> Callable[..., Any]:
-        if self._refinement_policy is not None:
-            raise ValueError("the simulation already has a refinement policy")
-        self._refinement_policy = callback
-        self._compiled = None
-        return callback
+    def refinement_policy(
+        self,
+        callback: Callable[..., Any] | None = None,
+        *,
+        field: FieldRef | None = None,
+    ):
+        if field is not None and not isinstance(field, FieldRef):
+            raise TypeError("refinement_policy field must be a semantic field reference")
+
+        def register(candidate: Callable[..., Any]) -> Callable[..., Any]:
+            if self._refinement_policy is not None:
+                raise ValueError("the simulation already has a refinement policy")
+            self._refinement_policy = candidate
+            self._refinement_field = field
+            self._compiled = None
+            return candidate
+
+        if callback is not None:
+            return register(callback)
+        return register
 
     def on_safe_point(
         self, safe_point: SafePoint

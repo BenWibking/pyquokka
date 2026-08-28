@@ -8,11 +8,13 @@ if(DEFINED ENV{CONDA_PREFIX})
 endif()
 
 find_package(Python REQUIRED COMPONENTS Interpreter)
-execute_process(
-  COMMAND "${Python_EXECUTABLE}" -c "import pyquokka; print(pyquokka.sdk_prefix())"
-  OUTPUT_VARIABLE PYQUOKKA_SDK_PREFIX
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  COMMAND_ERROR_IS_FATAL ANY)
+if(NOT PYQUOKKA_SDK_PREFIX)
+  execute_process(
+    COMMAND "${Python_EXECUTABLE}" -c "import pyquokka; print(pyquokka.sdk_prefix())"
+    OUTPUT_VARIABLE PYQUOKKA_SDK_PREFIX
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+endif()
 find_package(PyQuokkaSDK 0.1.0 EXACT CONFIG REQUIRED
   PATHS "${PYQUOKKA_SDK_PREFIX}/lib/cmake/PyQuokkaSDK" NO_DEFAULT_PATH)
 

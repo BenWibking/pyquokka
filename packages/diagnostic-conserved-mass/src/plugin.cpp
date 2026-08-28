@@ -8,7 +8,8 @@
 
 PYQUOKKA_EMBED_MANIFEST(
     "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\","
-    "\"dimension\":1,\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
+    "\"dimension\":" PYQUOKKA_STRINGIFY(PYQUOKKA_SPACEDIM)
+    ",\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
     "\",\"manifest_schema\":1,\"plugin_id\":\"org.pyquokka.diagnostic\","
     "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":\"26.08\","
     "\"real_precision\":\"double\",\"sdk_build_id\":\"" PYQUOKKA_SDK_BUILD_ID
@@ -16,7 +17,7 @@ PYQUOKKA_EMBED_MANIFEST(
 
 namespace {
 
-int initialize_accumulator(pyquokka_runtime_parameters_v2,
+int initialize_accumulator(pyquokka_runtime_parameters_v3,
                            amrex::Real *accumulator, std::size_t size) {
   if (accumulator == nullptr || size != 1) {
     return 1;
@@ -25,9 +26,9 @@ int initialize_accumulator(pyquokka_runtime_parameters_v2,
   return 0;
 }
 
-int accumulate(pyquokka_cell_read_span_1d_v2 reads,
-               pyquokka::CellMaskReadView1D const &included,
-               amrex::Real cell_volume, pyquokka_runtime_parameters_v2,
+int accumulate(pyquokka_cell_read_span_v3 reads,
+               pyquokka::CellMaskReadView const &included,
+               amrex::Real cell_volume, pyquokka_runtime_parameters_v3,
                amrex::Real *accumulator, std::size_t accumulator_size) {
   if (reads.size != 1 || accumulator == nullptr || accumulator_size != 1) {
     return 1;
@@ -59,7 +60,7 @@ int combine(amrex::Real *accumulator, amrex::Real const *other,
   return 0;
 }
 
-int initialize_state(pyquokka_runtime_parameters_v2, void *state,
+int initialize_state(pyquokka_runtime_parameters_v3, void *state,
                      std::size_t size) {
   if (state == nullptr || size != 2 * sizeof(amrex::Real)) {
     return 1;
@@ -71,7 +72,7 @@ int initialize_state(pyquokka_runtime_parameters_v2, void *state,
 }
 
 int finalize(amrex::Real const *accumulator, std::size_t accumulator_size,
-             pyquokka_runtime_parameters_v2, void *state,
+             pyquokka_runtime_parameters_v3, void *state,
              std::size_t state_size, amrex::Real *results,
              std::size_t result_count) {
   if (accumulator == nullptr || accumulator_size != 1 || state == nullptr ||
@@ -93,8 +94,8 @@ int finalize(amrex::Real const *accumulator, std::size_t accumulator_size,
 }
 
 constexpr const char *result_names[] = {"mass", "relative_mass_error"};
-const pyquokka_diagnostic_api_v2 api = {sizeof(pyquokka_diagnostic_api_v2),
-                                        2,
+const pyquokka_diagnostic_api_v3 api = {sizeof(pyquokka_diagnostic_api_v3),
+                                        3,
                                         {2, result_names},
                                         1,
                                         2 * sizeof(amrex::Real),
@@ -105,21 +106,21 @@ const pyquokka_diagnostic_api_v2 api = {sizeof(pyquokka_diagnostic_api_v2),
                                         finalize};
 
 constexpr const char *mass = "org.pyquokka.test.conserved_mass@1";
-constexpr pyquokka_semantic_descriptor_v2 semantics[] = {
+constexpr pyquokka_semantic_descriptor_v3 semantics[] = {
     {mass,
      "float64",
      {0, nullptr},
      "scalar",
-     PYQUOKKA_CENTERING_CELL_V2,
+     PYQUOKKA_CENTERING_CELL_V3,
      "composite_reduction",
-     PYQUOKKA_PERSISTENCE_TRANSIENT_V2,
+     PYQUOKKA_PERSISTENCE_TRANSIENT_V3,
      "diagnostic"}};
 constexpr const char *provides[] = {
     "diagnostic:org.pyquokka.test.conserved_mass@1"};
 constexpr const char *requirements[] = {"field:$field",
                                         "service:SynchronizedAMRHierarchy"};
 constexpr const char *task_reads[] = {"$field"};
-constexpr pyquokka_task_contract_v2 tasks[] = {{"ConservedMass",
+constexpr pyquokka_task_contract_v3 tasks[] = {{"ConservedMass",
                                                 {1, task_reads},
                                                 {0, nullptr},
                                                 {0, nullptr},
@@ -127,23 +128,23 @@ constexpr pyquokka_task_contract_v2 tasks[] = {{"ConservedMass",
                                                 0,
                                                 "hierarchy",
                                                 1}};
-constexpr pyquokka_parameter_v2 parameters[] = {{"every",
-                                                 PYQUOKKA_PARAMETER_INT_V2,
+constexpr pyquokka_parameter_v3 parameters[] = {{"every",
+                                                 PYQUOKKA_PARAMETER_INT_V3,
                                                  1,
                                                  0.0,
                                                  {0, nullptr},
                                                  nullptr,
                                                  "AFTER_COARSE_STEP"},
                                                 {"field",
-                                                 PYQUOKKA_PARAMETER_SEMANTIC_V2,
+                                                 PYQUOKKA_PARAMETER_SEMANTIC_V3,
                                                  0,
                                                  0.0,
                                                  {0, nullptr},
                                                  nullptr,
                                                  nullptr}};
-constexpr pyquokka_component_contract_v2 contract = {
-    sizeof(pyquokka_component_contract_v2),
-    2,
+constexpr pyquokka_component_contract_v3 contract = {
+    sizeof(pyquokka_component_contract_v3),
+    3,
     semantics,
     1,
     nullptr,
@@ -163,9 +164,9 @@ constexpr pyquokka_component_contract_v2 contract = {
 } // namespace
 
 extern "C" PYQUOKKA_EXPORT int
-pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2 *registry) {
-  if (registry == nullptr || registry->api_version != 2 ||
-      registry->struct_size < sizeof(pyquokka_plugin_registry_v2) ||
+pyquokka_register_plugin_v3(pyquokka_plugin_registry_v3 *registry) {
+  if (registry == nullptr || registry->api_version != 3 ||
+      registry->struct_size < sizeof(pyquokka_plugin_registry_v3) ||
       registry->register_component == nullptr) {
     return 1;
   }
@@ -173,10 +174,10 @@ pyquokka_register_plugin_v2(pyquokka_plugin_registry_v2 *registry) {
       0) {
     return 2;
   }
-  const pyquokka_component_v2 component = {
-      sizeof(pyquokka_component_v2),
-      2,
-      PYQUOKKA_COMPONENT_DIAGNOSTIC_V2,
+  const pyquokka_component_v3 component = {
+      sizeof(pyquokka_component_v3),
+      3,
+      PYQUOKKA_COMPONENT_DIAGNOSTIC_V3,
       "org.pyquokka.diagnostic:conserved_mass",
       &contract,
       &api};

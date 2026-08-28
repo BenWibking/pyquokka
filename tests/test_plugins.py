@@ -19,23 +19,33 @@ from pyquokka.plugins import (
 )
 
 
-def test_three_independent_plugin_distributions_load() -> None:
+def test_dimension_compatible_plugin_distributions_load() -> None:
     distributions = discover_plugin_distributions()
-    assert {item.distribution_name for item in distributions} == {
+    expected_distributions = {
         "pyquokka-advection-upwind",
         "pyquokka-integrator-forward-euler",
         "pyquokka-diagnostic-conserved-mass",
     }
+    expected_components = {
+        "org.pyquokka.advection:upwind",
+        "org.pyquokka.integrator:subcycled_forward_euler",
+        "org.pyquokka.diagnostic:conserved_mass",
+    }
+    if sdk_identity()["dimension"] == 2:
+        expected_distributions.add("pyquokka-advection-vortex-godunov")
+        expected_components.add("org.pyquokka.advection:vortex_godunov")
+    assert {
+        item.distribution_name
+        for item in distributions
+        if read_embedded_manifest(item.library)["dimension"]
+        == sdk_identity()["dimension"]
+    } == expected_distributions
     manager = PluginManager()
     assert all(
         type(plugin._library_handle).__module__ == "pyquokka._native"
         for plugin in manager.load_all()
     )
-    assert set(manager.components()) == {
-        "org.pyquokka.advection:upwind",
-        "org.pyquokka.integrator:subcycled_forward_euler",
-        "org.pyquokka.diagnostic:conserved_mass",
-    }
+    assert set(manager.components()) == expected_components
     assert all(
         record["sdk_build_id"] == sdk_identity()["sdk_build_id"]
         for record in manager.software_records()

@@ -16,6 +16,7 @@
 #include <map>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace pyquokka::runtime {
 
@@ -24,51 +25,54 @@ template <typename Api> Api const &component_api(std::uintptr_t address) {
     throw std::invalid_argument("plugin registered a null component API");
   }
   auto const &api = *reinterpret_cast<Api const *>(address);
-  if (api.api_version != 2 || api.struct_size < sizeof(Api)) {
+  if (api.api_version != 3 || api.struct_size < sizeof(Api)) {
     throw std::invalid_argument(
         "plugin registered an incompatible component API");
   }
   return api;
 }
 
-void invoke_operator_1d(compiler::InvocationBinding const &invocation,
-                        amrex::MultiFab const &old_state,
-                        amrex::MultiFab &next_state, amrex::MultiFab &face_flux,
-                        pyquokka_task_context_1d_v2 context,
-                        pyquokka_runtime_parameters_v2 parameters);
+void invoke_operator(compiler::InvocationBinding const &invocation,
+                     amrex::MultiFab const &old_state,
+                     amrex::MultiFab &next_state,
+                     amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux,
+                     pyquokka_task_context_v3 context,
+                     pyquokka_runtime_parameters_v3 parameters);
 
-amrex::Real operator_timestep_1d(compiler::InvocationBinding const &invocation,
+amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
                                  amrex::MultiFab const &state,
-                                 pyquokka_task_context_1d_v2 context,
-                                 pyquokka_runtime_parameters_v2 parameters);
+                                 pyquokka_task_context_v3 context,
+                                 pyquokka_runtime_parameters_v3 parameters);
 
-void fill_patch_two_levels_1d(
+void fill_patch_two_levels(
     amrex::MultiFab &fine_state, amrex::Real time, amrex::MultiFab &coarse_old,
     amrex::Real coarse_old_time, amrex::MultiFab &coarse_new,
     amrex::Real coarse_new_time, amrex::Real fine_time,
     amrex::Geometry const &coarse_geometry,
     amrex::Geometry const &fine_geometry, int refinement_ratio);
 
-void average_down_1d(amrex::MultiFab const &fine_state,
+void average_down(amrex::MultiFab const &fine_state,
                      amrex::MultiFab &coarse_state,
                      amrex::Geometry const &fine_geometry,
                      amrex::Geometry const &coarse_geometry,
                      int refinement_ratio);
 
-std::map<std::string, amrex::Real> evaluate_diagnostic_1d(
+std::map<std::string, amrex::Real> evaluate_diagnostic(
     compiler::InvocationBinding const &invocation,
-    amrex::MultiFab const &coarse_state, amrex::MultiFab const *fine_state,
-    amrex::Geometry const &coarse_geometry, int refinement_ratio,
-    amrex::Real coarse_cell_volume, pyquokka_runtime_parameters_v2 parameters,
+    std::vector<amrex::MultiFab const *> const &states,
+    std::vector<amrex::Geometry const *> const &geometries,
+    int refinement_ratio, pyquokka_runtime_parameters_v3 parameters,
     std::span<std::byte> diagnostic_state);
 
-class FluxRegister1D {
+class FluxRegister {
 public:
-  FluxRegister1D(amrex::MultiFab const &fine_state, int refinement_ratio);
+  FluxRegister(amrex::MultiFab const &fine_state, int refinement_ratio);
 
   void reset();
-  void add_coarse(amrex::MultiFab const &flux, amrex::Real dt);
-  void add_fine(amrex::MultiFab const &flux, amrex::Real dt);
+  void add_coarse(amrex::MultiFab const &flux, int direction,
+                  amrex::Real time_face_area);
+  void add_fine(amrex::MultiFab const &flux, int direction,
+                amrex::Real time_face_area);
   void reflux(amrex::MultiFab &coarse_state,
               amrex::Geometry const &coarse_geometry);
 

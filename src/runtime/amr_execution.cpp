@@ -13,6 +13,7 @@
 #include <AMReX_PhysBCFunct.H>
 
 #include <limits>
+#include <memory>
 #include <string>
 #include <type_traits>
 
@@ -34,25 +35,25 @@ void require_binding(pyquokka::compiler::ResourceBinding const &binding,
 }
 
 void accumulate_local_diagnostic(
-    pyquokka_diagnostic_api_v2 const &api,
+    pyquokka_diagnostic_api_v3 const &api,
     pyquokka::compiler::InvocationBinding const &invocation,
     amrex::MultiFab const &values, amrex::iMultiFab const &included,
-    amrex::Real cell_volume, pyquokka_runtime_parameters_v2 parameters,
+    amrex::Real cell_volume, pyquokka_runtime_parameters_v3 parameters,
     std::vector<amrex::Real> &accumulator) {
   for (amrex::MFIter iterator(values); iterator.isValid(); ++iterator) {
     auto const valid_box = iterator.validbox();
-    std::vector<pyquokka_named_cell_read_view_1d_v2> reads;
+    std::vector<pyquokka_named_cell_read_view_v3> reads;
     reads.reserve(invocation.reads.size());
     for (auto const &binding : invocation.reads) {
       require_binding(binding, values);
       reads.push_back(
           {binding.semantic_id.c_str(),
-           pyquokka::RealCellReadView1D(
+           pyquokka::RealCellReadView(
                valid_box,
                values.const_array(iterator, binding.component_offset),
                binding.components)});
     }
-    pyquokka::CellMaskReadView1D const included_view(
+    pyquokka::CellMaskReadView const included_view(
         valid_box, included.const_array(iterator));
     int const status =
         api.accumulate({reads.size(), reads.data()}, included_view, cell_volume,
@@ -69,18 +70,18 @@ void accumulate_local_diagnostic(
 
 namespace pyquokka::runtime {
 
-amrex::Real operator_timestep_1d(compiler::InvocationBinding const &invocation,
+amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
                                  amrex::MultiFab const &state,
-                                 pyquokka_task_context_1d_v2 context,
-                                 pyquokka_runtime_parameters_v2 parameters) {
+                                 pyquokka_task_context_v3 context,
+                                 pyquokka_runtime_parameters_v3 parameters) {
   auto const &api =
-      component_api<pyquokka_operator_api_v2>(invocation.api_address);
+      component_api<pyquokka_operator_api_v3>(invocation.api_address);
   if (api.dt_constraint == nullptr) {
     throw std::invalid_argument("operator registered no timestep function");
   }
   amrex::Real constraint = std::numeric_limits<amrex::Real>::infinity();
   auto evaluate = [&](amrex::MFIter const *iterator) {
-    std::vector<pyquokka_named_cell_read_view_1d_v2> reads;
+    std::vector<pyquokka_named_cell_read_view_v3> reads;
     if (iterator != nullptr) {
       auto const valid_box = iterator->validbox();
       for (auto const &binding : invocation.reads) {
@@ -90,7 +91,7 @@ amrex::Real operator_timestep_1d(compiler::InvocationBinding const &invocation,
         }
         reads.push_back(
             {binding.semantic_id.c_str(),
-             pyquokka::RealCellReadView1D(
+             pyquokka::RealCellReadView(
                  amrex::grow(valid_box, binding.ghost_cells),
                  state.const_array(*iterator, binding.component_offset),
                  binding.components)});
@@ -111,30 +112,35 @@ amrex::Real operator_timestep_1d(compiler::InvocationBinding const &invocation,
   return constraint;
 }
 
-void invoke_operator_1d(compiler::InvocationBinding const &invocation,
-                        amrex::MultiFab const &old_state,
-                        amrex::MultiFab &next_state, amrex::MultiFab &face_flux,
-                        pyquokka_task_context_1d_v2 context,
-                        pyquokka_runtime_parameters_v2 parameters) {
+void invoke_operator(compiler::InvocationBinding const &invocation,
+                     amrex::MultiFab const &old_state,
+                     amrex::MultiFab &next_state,
+                     amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux,
+                     pyquokka_task_context_v3 context,
+                     pyquokka_runtime_parameters_v3 parameters) {
   if (old_state.nComp() != next_state.nComp() ||
-      old_state.nComp() != face_flux.nComp() ||
-      old_state.boxArray() != next_state.boxArray() ||
-      face_flux.boxArray() !=
-          amrex::convert(old_state.boxArray(),
-                         amrex::IntVect::TheDimensionVector(0))) {
+      old_state.boxArray() != next_state.boxArray()) {
     throw std::invalid_argument("incompatible MultiFab operator bindings");
   }
+  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+    auto const *flux = face_flux[direction];
+    if (flux == nullptr || old_state.nComp() != flux->nComp() ||
+        flux->boxArray() !=
+            amrex::convert(old_state.boxArray(),
+                           amrex::IntVect::TheDimensionVector(direction))) {
+      throw std::invalid_argument("incompatible directional flux binding");
+    }
+  }
   auto const &api =
-      component_api<pyquokka_operator_api_v2>(invocation.api_address);
+      component_api<pyquokka_operator_api_v3>(invocation.api_address);
   if (api.advance == nullptr) {
     throw std::invalid_argument("operator registered no advance function");
   }
   for (amrex::MFIter iterator(old_state); iterator.isValid(); ++iterator) {
     auto const valid_box = iterator.validbox();
-    auto const flux_box = amrex::surroundingNodes(valid_box, 0);
-    std::vector<pyquokka_named_cell_read_view_1d_v2> reads;
-    std::vector<pyquokka_named_cell_write_view_1d_v2> creates;
-    std::vector<pyquokka_named_face_flux_view_1d_v2> contributes;
+    std::vector<pyquokka_named_cell_read_view_v3> reads;
+    std::vector<pyquokka_named_cell_write_view_v3> creates;
+    std::vector<pyquokka_named_face_flux_view_v3> contributes;
     for (auto const &binding : invocation.reads) {
       require_binding(binding, old_state);
       if (old_state.nGrow() < binding.ghost_cells) {
@@ -143,7 +149,7 @@ void invoke_operator_1d(compiler::InvocationBinding const &invocation,
       auto const region = amrex::grow(valid_box, binding.ghost_cells);
       reads.push_back(
           {binding.semantic_id.c_str(),
-           pyquokka::RealCellReadView1D(
+           pyquokka::RealCellReadView(
                region,
                old_state.const_array(iterator, binding.component_offset),
                binding.components)});
@@ -152,17 +158,21 @@ void invoke_operator_1d(compiler::InvocationBinding const &invocation,
       require_binding(binding, next_state);
       creates.push_back(
           {binding.semantic_id.c_str(),
-           pyquokka::RealCellWriteView1D(
+           pyquokka::RealCellWriteView(
                valid_box, next_state.array(iterator, binding.component_offset),
                binding.components)});
     }
     for (auto const &binding : invocation.contributes) {
-      require_binding(binding, face_flux);
-      contributes.push_back(
-          {binding.semantic_id.c_str(),
-           pyquokka::RealFaceFluxView1D(
-               flux_box, face_flux.array(iterator, binding.component_offset),
-               binding.components)});
+      for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+        auto &flux = *face_flux[direction];
+        require_binding(binding, flux);
+        auto const flux_box = amrex::surroundingNodes(valid_box, direction);
+        contributes.push_back(
+            {binding.semantic_id.c_str(),
+             pyquokka::RealFaceFluxView(
+                 flux_box, flux.array(iterator, binding.component_offset),
+                 binding.components, direction)});
+      }
     }
     int const status = api.advance(
         {reads.size(), reads.data()}, {creates.size(), creates.data()},
@@ -174,7 +184,7 @@ void invoke_operator_1d(compiler::InvocationBinding const &invocation,
   }
 }
 
-void fill_patch_two_levels_1d(
+void fill_patch_two_levels(
     amrex::MultiFab &fine_state, amrex::Real time, amrex::MultiFab &coarse_old,
     amrex::Real coarse_old_time, amrex::MultiFab &coarse_new,
     amrex::Real coarse_new_time, amrex::Real fine_time,
@@ -194,8 +204,10 @@ void fill_patch_two_levels_1d(
   }
   amrex::Vector<amrex::BCRec> boundary_conditions(components);
   for (auto &condition : boundary_conditions) {
-    condition.setLo(0, amrex::BCType::int_dir);
-    condition.setHi(0, amrex::BCType::int_dir);
+    for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+      condition.setLo(direction, amrex::BCType::int_dir);
+      condition.setHi(direction, amrex::BCType::int_dir);
+    }
   }
   amrex::PhysBCFunctNoOp coarse_boundary;
   amrex::PhysBCFunctNoOp fine_boundary;
@@ -206,7 +218,7 @@ void fill_patch_two_levels_1d(
                             &amrex::cell_cons_interp, boundary_conditions, 0);
 }
 
-void average_down_1d(amrex::MultiFab const &fine_state,
+void average_down(amrex::MultiFab const &fine_state,
                      amrex::MultiFab &coarse_state,
                      amrex::Geometry const &fine_geometry,
                      amrex::Geometry const &coarse_geometry,
@@ -215,14 +227,14 @@ void average_down_1d(amrex::MultiFab const &fine_state,
                       0, fine_state.nComp(), amrex::IntVect(refinement_ratio));
 }
 
-std::map<std::string, amrex::Real> evaluate_diagnostic_1d(
+std::map<std::string, amrex::Real> evaluate_diagnostic(
     compiler::InvocationBinding const &invocation,
-    amrex::MultiFab const &coarse_state, amrex::MultiFab const *fine_state,
-    amrex::Geometry const &coarse_geometry, int refinement_ratio,
-    amrex::Real coarse_cell_volume, pyquokka_runtime_parameters_v2 parameters,
+    std::vector<amrex::MultiFab const *> const &states,
+    std::vector<amrex::Geometry const *> const &geometries,
+    int refinement_ratio, pyquokka_runtime_parameters_v3 parameters,
     std::span<std::byte> diagnostic_state) {
   auto const &api =
-      component_api<pyquokka_diagnostic_api_v2>(invocation.api_address);
+      component_api<pyquokka_diagnostic_api_v3>(invocation.api_address);
   if (api.accumulator_size == 0 || api.initialize_accumulator == nullptr ||
       api.accumulate == nullptr || api.combine == nullptr ||
       api.finalize == nullptr || api.result_names.size == 0 ||
@@ -234,27 +246,32 @@ std::map<std::string, amrex::Real> evaluate_diagnostic_1d(
   if (api.initialize_accumulator(parameters, local.data(), local.size()) != 0) {
     throw std::runtime_error("diagnostic accumulator initialization failed");
   }
-  if (fine_state == nullptr) {
-    amrex::iMultiFab included(coarse_state.boxArray(),
-                              coarse_state.DistributionMap(), 1, 0);
-    included.setVal(1);
-    accumulate_local_diagnostic(api, invocation, coarse_state, included,
-                                coarse_cell_volume, parameters, local);
-  } else {
-    if (refinement_ratio <= 0) {
-      throw std::invalid_argument("refinement ratio must be positive");
+  if (states.empty() || states.size() != geometries.size() ||
+      std::any_of(states.begin(), states.end(),
+                  [](auto const *state) { return state == nullptr; }) ||
+      std::any_of(geometries.begin(), geometries.end(),
+                  [](auto const *geometry) { return geometry == nullptr; }) ||
+      refinement_ratio <= 0) {
+    throw std::invalid_argument("diagnostic hierarchy is invalid");
+  }
+  for (std::size_t level = 0; level < states.size(); ++level) {
+    auto const &state = *states[level];
+    std::unique_ptr<amrex::iMultiFab> included;
+    if (level + 1 < states.size()) {
+      included = std::make_unique<amrex::iMultiFab>(amrex::makeFineMask(
+          state, states[level + 1]->boxArray(), amrex::IntVect(refinement_ratio),
+          geometries[level]->periodicity(), 1, 0));
+    } else {
+      included = std::make_unique<amrex::iMultiFab>(
+          state.boxArray(), state.DistributionMap(), 1, 0);
+      included->setVal(1);
     }
-    auto coarse_included = amrex::makeFineMask(
-        coarse_state, fine_state->boxArray(), amrex::IntVect(refinement_ratio),
-        coarse_geometry.periodicity(), 1, 0);
-    amrex::iMultiFab fine_included(fine_state->boxArray(),
-                                   fine_state->DistributionMap(), 1, 0);
-    fine_included.setVal(1);
-    accumulate_local_diagnostic(api, invocation, coarse_state, coarse_included,
-                                coarse_cell_volume, parameters, local);
-    accumulate_local_diagnostic(api, invocation, *fine_state, fine_included,
-                                coarse_cell_volume /
-                                    static_cast<amrex::Real>(refinement_ratio),
+    amrex::Real volume = 1.0;
+    auto const spacing = geometries[level]->CellSizeArray();
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      volume *= spacing[axis];
+    }
+    accumulate_local_diagnostic(api, invocation, state, *included, volume,
                                 parameters, local);
   }
 
@@ -300,7 +317,7 @@ std::map<std::string, amrex::Real> evaluate_diagnostic_1d(
   return named;
 }
 
-FluxRegister1D::FluxRegister1D(amrex::MultiFab const &fine_state,
+FluxRegister::FluxRegister(amrex::MultiFab const &fine_state,
                                int refinement_ratio)
     : register_(fine_state.boxArray(), fine_state.DistributionMap(),
                 amrex::IntVect(refinement_ratio), fine_state.nComp(), 1),
@@ -311,18 +328,20 @@ FluxRegister1D::FluxRegister1D(amrex::MultiFab const &fine_state,
   reset();
 }
 
-void FluxRegister1D::reset() { register_.setVal(0.0); }
+void FluxRegister::reset() { register_.setVal(0.0); }
 
-void FluxRegister1D::add_coarse(amrex::MultiFab const &flux, amrex::Real dt) {
-  register_.CrseInit(flux, 0, 0, 0, components_, -dt,
+void FluxRegister::add_coarse(amrex::MultiFab const &flux, int direction,
+                              amrex::Real time_face_area) {
+  register_.CrseInit(flux, direction, 0, 0, components_, -time_face_area,
                      amrex::FluxRegister::COPY);
 }
 
-void FluxRegister1D::add_fine(amrex::MultiFab const &flux, amrex::Real dt) {
-  register_.FineAdd(flux, 0, 0, 0, components_, dt);
+void FluxRegister::add_fine(amrex::MultiFab const &flux, int direction,
+                            amrex::Real time_face_area) {
+  register_.FineAdd(flux, direction, 0, 0, components_, time_face_area);
 }
 
-void FluxRegister1D::reflux(amrex::MultiFab &coarse_state,
+void FluxRegister::reflux(amrex::MultiFab &coarse_state,
                             amrex::Geometry const &coarse_geometry) {
   register_.Reflux(coarse_state, 1.0, 0, 0, components_, coarse_geometry);
 }

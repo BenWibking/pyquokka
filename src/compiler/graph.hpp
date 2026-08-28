@@ -138,6 +138,7 @@ struct Node {
 
 enum class NodeOp {
   BeginCoarseStep,
+  MaybeRegrid,
   ZeroFluxRegister,
   FillGhosts,
   Advance,
@@ -207,14 +208,16 @@ struct StorageBinding {
 };
 
 struct MeshConfiguration {
-  double lower = 0.0;
-  double upper = 1.0;
-  int base_cells = 0;
+  int dimension = 1;
+  std::vector<double> lower;
+  std::vector<double> upper;
+  std::vector<int> base_cells;
   int max_grid_size = 0;
   int max_level = 0;
   int refinement_ratio = 1;
+  int regrid_interval = -1;
   bool subcycling = true;
-  bool periodic = false;
+  std::vector<int> periodic;
 
   Value canonical() const;
 };
@@ -235,6 +238,7 @@ struct CompileInput {
   std::vector<ComponentInstance> components;
   std::map<std::string, std::string> initial_conditions;
   std::optional<std::string> refinement_policy;
+  std::optional<std::string> refinement_field;
   std::vector<Value::Object> steering_handlers;
   std::vector<Value::Object> plugin_artifacts;
   std::vector<Node> integrator_nodes;

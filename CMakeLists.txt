@@ -3,6 +3,16 @@
 cmake_minimum_required(VERSION 3.25)
 project(PyQuokkaSDK VERSION 0.1.0 LANGUAGES C CXX)
 
+set(PYQUOKKA_SPACEDIM "1" CACHE STRING
+  "AMReX spatial dimension used by this PyQuokka build")
+set_property(CACHE PYQUOKKA_SPACEDIM PROPERTY STRINGS 1 2)
+if(NOT PYQUOKKA_SPACEDIM MATCHES "^[12]$")
+  message(FATAL_ERROR
+    "PYQUOKKA_SPACEDIM must be 1 or 2; 3D is not supported by this project")
+endif()
+set(PYQUOKKA_AMREX_COMPONENT "${PYQUOKKA_SPACEDIM}D")
+set(PYQUOKKA_AMREX_TARGET "AMReX::amrex_${PYQUOKKA_SPACEDIM}d")
+
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
 
@@ -14,7 +24,8 @@ endif()
 
 find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(pybind11 CONFIG REQUIRED)
-find_package(AMReX CONFIG REQUIRED COMPONENTS 1D MPI DOUBLE)
+find_package(AMReX CONFIG REQUIRED
+  COMPONENTS ${PYQUOKKA_AMREX_COMPONENT} MPI DOUBLE)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 file(GLOB_RECURSE PYQUOKKA_PUBLIC_HEADERS
@@ -29,10 +40,10 @@ endforeach()
 string(SHA256 PYQUOKKA_SDK_HEADER_SHA256 "${_header_material}")
 
 set(PYQUOKKA_SDK_IDENTITY_BASE_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":1,\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":2,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
+  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":3,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
 string(SHA256 PYQUOKKA_SDK_BUILD_ID "${PYQUOKKA_SDK_IDENTITY_BASE_JSON}")
 set(PYQUOKKA_SDK_IDENTITY_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":1,\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":2,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_build_id\":\"${PYQUOKKA_SDK_BUILD_ID}\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
+  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":3,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_build_id\":\"${PYQUOKKA_SDK_BUILD_ID}\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
 
 set(_generated_include "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
 file(MAKE_DIRECTORY "${_generated_include}/pyquokka/generated")
@@ -58,7 +69,8 @@ target_include_directories(pyquokka_runtime
     "$<BUILD_INTERFACE:${_generated_include}>"
     "$<INSTALL_INTERFACE:pyquokka/_sdk/include>")
 target_include_directories(pyquokka_runtime PRIVATE src/compiler src/runtime)
-target_link_libraries(pyquokka_runtime PRIVATE OpenSSL::Crypto AMReX::amrex_1d)
+target_link_libraries(pyquokka_runtime PRIVATE OpenSSL::Crypto
+  ${PYQUOKKA_AMREX_TARGET})
 set_target_properties(pyquokka_runtime PROPERTIES EXPORT_NAME RuntimeABI)
 
 add_library(pyquokka_plugin_sdk INTERFACE)
@@ -69,7 +81,8 @@ target_include_directories(pyquokka_plugin_sdk INTERFACE
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<BUILD_INTERFACE:${_generated_include}>"
   "$<INSTALL_INTERFACE:pyquokka/_sdk/include>")
-target_link_libraries(pyquokka_plugin_sdk INTERFACE pyquokka_runtime AMReX::amrex_1d)
+target_link_libraries(pyquokka_plugin_sdk INTERFACE pyquokka_runtime
+  ${PYQUOKKA_AMREX_TARGET})
 
 pybind11_add_module(_native MODULE
   src/python/amr_driver_bindings.cpp
@@ -77,7 +90,7 @@ pybind11_add_module(_native MODULE
   src/python/execution_bindings.cpp
   src/python/pyquokka_module.cpp)
 target_compile_features(_native PRIVATE cxx_std_20)
-target_link_libraries(_native PRIVATE pyquokka_runtime AMReX::amrex_1d)
+target_link_libraries(_native PRIVATE pyquokka_runtime ${PYQUOKKA_AMREX_TARGET})
 target_include_directories(_native PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_generated_include}"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
@@ -123,7 +136,7 @@ target_include_directories(pyquokka_execution_runtime_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
 target_link_libraries(pyquokka_execution_runtime_test PRIVATE
-  pyquokka_runtime AMReX::amrex_1d)
+  pyquokka_runtime ${PYQUOKKA_AMREX_TARGET})
 add_test(NAME execution-runtime-native
   COMMAND pyquokka_execution_runtime_test)
 

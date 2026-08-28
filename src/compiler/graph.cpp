@@ -3,6 +3,8 @@
 // timestep scales.
 #include "graph.hpp"
 
+#include <pyquokka/generated/sdk_build_identity.hpp>
+
 #include <openssl/evp.h>
 
 #include <algorithm>
@@ -75,6 +77,14 @@ std::string canonical_double(double value) {
 }
 
 Value strings(std::vector<std::string> const &values) {
+  Value::Array result;
+  result.reserve(values.size());
+  for (auto const &value : values)
+    result.emplace_back(value);
+  return result;
+}
+
+template <typename T> Value numbers(std::vector<T> const &values) {
   Value::Array result;
   result.reserve(values.size());
   for (auto const &value : values)
@@ -187,9 +197,13 @@ void validate_dependencies(std::vector<Node> const &nodes,
   std::vector<std::string> kinds;
   kinds.reserve(nodes.size());
   bool has_fine_level = false;
+  int finest_scheduled_level = 0;
   for (auto const &node : nodes) {
     kinds.push_back(node.kind);
-    has_fine_level = has_fine_level || (node.level && *node.level == 1);
+    if (node.level) {
+      finest_scheduled_level = std::max(finest_scheduled_level, *node.level);
+      has_fine_level = has_fine_level || *node.level > 0;
+    }
   }
   std::vector<std::string> required{"Diagnostics", "SteeringSafePoint",
                                     "CommitCoarseStep"};
@@ -241,21 +255,37 @@ void validate_dependencies(std::vector<Node> const &nodes,
                              return !task.contributes.empty();
                            });
       });
-  int flux_debt = 0;
+  std::vector<int> flux_debt(
+      static_cast<std::size_t>(finest_scheduled_level), 0);
   for (auto const &node : nodes) {
     if (node.kind == "ZeroFluxRegister") {
-      flux_debt = 0;
+      if (!node.level || *node.level < 0 ||
+          *node.level >= finest_scheduled_level) {
+        throw GraphFailure("flux-register reset has an invalid interface");
+      }
+      flux_debt[static_cast<std::size_t>(*node.level)] = 0;
     } else if (has_fine_level && node.kind == "Advance" &&
                operator_contributes) {
-      ++flux_debt;
+      if (!node.level) {
+        throw GraphFailure("advance node has no level");
+      }
+      if (*node.level < finest_scheduled_level) {
+        ++flux_debt[static_cast<std::size_t>(*node.level)];
+      }
+      if (*node.level > 0) {
+        ++flux_debt[static_cast<std::size_t>(*node.level - 1)];
+      }
     } else if (node.kind == "Reflux") {
-      if (flux_debt == 0) {
+      if (!node.level || *node.level < 0 ||
+          *node.level >= finest_scheduled_level ||
+          flux_debt[static_cast<std::size_t>(*node.level)] == 0) {
         throw GraphFailure("reflux has no accumulated flux contributions");
       }
-      flux_debt = 0;
+      flux_debt[static_cast<std::size_t>(*node.level)] = 0;
     } else if ((node.kind == "Diagnostics" ||
                 node.kind == "OptionalCheckpoint") &&
-               flux_debt != 0) {
+               std::any_of(flux_debt.begin(), flux_debt.end(),
+                           [](int debt) { return debt != 0; })) {
       throw GraphFailure(node.kind +
                          " is scheduled while flux-register debt is live");
     }
@@ -280,6 +310,8 @@ const char *node_op_name(NodeOp op) {
   switch (op) {
   case NodeOp::BeginCoarseStep:
     return "BeginCoarseStep";
+  case NodeOp::MaybeRegrid:
+    return "MaybeRegrid";
   case NodeOp::ZeroFluxRegister:
     return "ZeroFluxRegister";
   case NodeOp::FillGhosts:
@@ -372,6 +404,8 @@ bind_nodes(std::vector<Node> const &nodes,
     BoundNode bound;
     if (node.kind == "BeginCoarseStep") {
       bound.op = NodeOp::BeginCoarseStep;
+    } else if (node.kind == "MaybeRegrid") {
+      bound.op = NodeOp::MaybeRegrid;
     } else if (node.kind == "ZeroFluxRegister") {
       bound.op = NodeOp::ZeroFluxRegister;
     } else if (node.kind == "FillGhosts") {
@@ -743,10 +777,12 @@ Value StorageBinding::canonical() const {
 
 Value MeshConfiguration::canonical() const {
   return Value::Object{
-      {"base_cells", base_cells},       {"lower", lower},
+      {"base_cells", numbers(base_cells)}, {"dimension", dimension},
+      {"lower", numbers(lower)},
       {"max_grid_size", max_grid_size}, {"max_level", max_level},
-      {"periodic", periodic},           {"refinement_ratio", refinement_ratio},
-      {"subcycling", subcycling},       {"upper", upper}};
+      {"periodic", numbers(periodic)},  {"refinement_ratio", refinement_ratio},
+      {"regrid_interval", regrid_interval}, {"subcycling", subcycling},
+      {"upper", numbers(upper)}};
 }
 
 Value RuntimeParameterBinding::canonical() const {
@@ -856,13 +892,27 @@ std::string ExecutionPlan::sha256() const {
 std::string CompiledPlan::plan_hash() const { return execution_plan.sha256(); }
 
 CompiledPlan compile(CompileInput const &input) {
-  if (input.dimension != 1) {
-    throw ContractFailure("the prototype is fixed to AMREX_SPACEDIM=1");
+  if (input.dimension != PYQUOKKA_SPACEDIM ||
+      input.mesh.dimension != input.dimension) {
+    throw ContractFailure("simulation dimension does not match the compiled "
+                          "PyQuokka backend");
   }
-  if (!(input.mesh.upper > input.mesh.lower) || input.mesh.base_cells <= 0 ||
+  auto const dimensions = static_cast<std::size_t>(input.dimension);
+  if (input.mesh.lower.size() != dimensions ||
+      input.mesh.upper.size() != dimensions ||
+      input.mesh.base_cells.size() != dimensions ||
+      input.mesh.periodic.size() != dimensions ||
       input.mesh.max_grid_size <= 0 || input.mesh.max_level < 0 ||
-      input.mesh.refinement_ratio <= 0) {
+      input.mesh.refinement_ratio <= 0 || input.mesh.regrid_interval == 0 ||
+      input.mesh.regrid_interval < -1) {
     throw ContractFailure("compiled mesh configuration is invalid");
+  }
+  for (std::size_t axis = 0; axis < dimensions; ++axis) {
+    if (!(input.mesh.upper[axis] > input.mesh.lower[axis]) ||
+        input.mesh.base_cells[axis] <= 0 ||
+        (input.mesh.periodic[axis] != 0 && input.mesh.periodic[axis] != 1)) {
+      throw ContractFailure("compiled mesh configuration is invalid");
+    }
   }
   std::map<std::string, SemanticDescriptor> semantics;
   std::map<std::string, FieldSchema> fields;
@@ -1022,6 +1072,13 @@ CompiledPlan compile(CompileInput const &input) {
     throw ContractFailure(
         "missing Python initial condition for persistent fields: " + joined);
   }
+  if (input.refinement_field && !persistent.contains(*input.refinement_field)) {
+    throw ContractFailure("refinement policy references unknown persistent field " +
+                          *input.refinement_field);
+  }
+  if (input.refinement_field && !input.refinement_policy) {
+    throw ContractFailure("refinement field requires a refinement policy");
+  }
 
   auto storage = plan_storage(input.components, fields);
   validate_dependencies(input.integrator_nodes, input.components);
@@ -1104,6 +1161,9 @@ CompiledPlan compile(CompileInput const &input) {
                     {"refinement_policy", input.refinement_policy
                                               ? Value(*input.refinement_policy)
                                               : Value(nullptr)},
+                    {"refinement_field", input.refinement_field
+                                             ? Value(*input.refinement_field)
+                                             : Value(nullptr)},
                     {"steering_handlers", std::move(steering)}};
 
   std::vector<std::string> safe_points;

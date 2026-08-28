@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import importlib
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,7 +35,7 @@ def software_manifest(
     try:
         pyamrex_version = importlib.metadata.version("pyamrex")
     except importlib.metadata.PackageNotFoundError:
-        import amrex.space1d as amr
+        amr = importlib.import_module(f"amrex.space{simulation.dimension}d")
 
         pyamrex_version = amr.__version__
     return {

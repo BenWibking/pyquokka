@@ -32,6 +32,7 @@ class CompiledSimulation:
     components: dict[str, ResolvedComponentInstance]
     initial_conditions: dict[str, Any]
     refinement_policy: Any
+    refinement_field: str | None
     steering_handlers: tuple[Any, ...]
     plugin_manager: PluginManager
 
@@ -66,6 +67,16 @@ class GraphCompiler:
             components={item.instance_id: item for item in instances},
             initial_conditions=callbacks,
             refinement_policy=simulation._refinement_policy,
+            refinement_field=(
+                str(
+                    self._field_ref_semantic(
+                        simulation._refinement_field,
+                        {item.instance_id: item for item in instances},
+                    )
+                )
+                if simulation._refinement_field is not None
+                else None
+            ),
             steering_handlers=tuple(simulation._steering_handlers),
             plugin_manager=self.plugins,
         )
@@ -190,14 +201,21 @@ class GraphCompiler:
         return {
             "dimension": simulation.dimension,
             "mesh": {
-                "lower": simulation.domain.lower[0],
-                "upper": simulation.domain.upper[0],
-                "base_cells": simulation.domain.cells_tuple(simulation.dimension)[0],
+                "lower": list(simulation.domain.lower),
+                "upper": list(simulation.domain.upper),
+                "base_cells": list(
+                    simulation.domain.cells_tuple(simulation.dimension)
+                ),
                 "max_grid_size": simulation.amr.max_grid_size,
                 "max_level": simulation.amr.max_level,
                 "refinement_ratio": simulation.amr.refinement_ratio,
+                "regrid_interval": (
+                    simulation.amr.regrid_interval
+                    if simulation.amr.regrid_interval is not None
+                    else -1
+                ),
                 "subcycling": simulation.amr.subcycling,
-                "periodic": simulation.domain.periodic[0],
+                "periodic": [int(value) for value in simulation.domain.periodic],
             },
             "components": component_inputs,
             "initial_conditions": {
@@ -208,6 +226,11 @@ class GraphCompiler:
                 f"{simulation._refinement_policy.__module__}."
                 f"{simulation._refinement_policy.__qualname__}"
                 if simulation._refinement_policy is not None
+                else None
+            ),
+            "refinement_field": (
+                str(self._field_ref_semantic(simulation._refinement_field, by_instance))
+                if simulation._refinement_field is not None
                 else None
             ),
             "steering_handlers": [

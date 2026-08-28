@@ -63,13 +63,38 @@ std::string real_json(double value) {
   return stream.str();
 }
 
-std::string header_json(int coarse_step, double time) {
+std::string header_json(int coarse_step, double time, int finest_level) {
   return "{\"checkpoint_safe_point\":\"AFTER_COARSE_STEP\","
          "\"coarse_step\":" +
          std::to_string(coarse_step) +
+         ",\"finest_level\":" + std::to_string(finest_level) +
          ",\"flux_debt\":0,\"hierarchy_synchronized\":true,"
-         "\"mesh_epoch\":0,\"schema\":3,\"time\":" +
+         "\"mesh_epoch\":0,\"schema\":4,\"time\":" +
          real_json(time) + "}";
+}
+
+int json_integer(std::string const &json, std::string const &key) {
+  std::smatch match;
+  std::regex const pattern("\\\"" + key + "\\\"\\s*:\\s*([0-9]+)");
+  if (!std::regex_search(json, match, pattern)) {
+    throw CheckpointMismatch("checkpoint header has no " + key +
+                             "; field data were not read");
+  }
+  return std::stoi(match[1].str());
+}
+
+amrex::BoxArray read_box_array(Path const &path) {
+  std::ifstream stream(path);
+  if (!stream) {
+    throw CheckpointMismatch("checkpoint has no " + path.filename().string() +
+                             "; field data were not read");
+  }
+  amrex::BoxArray result;
+  if (result.readFrom(stream) == 0) {
+    throw CheckpointMismatch("checkpoint grid layout is malformed; field data "
+                             "were not read");
+  }
+  return result;
 }
 
 std::string level_metadata(
@@ -159,7 +184,7 @@ RestartRecord inspect_impl(Path const &checkpoint,
   std::smatch schema;
   if (!std::regex_search(header, schema,
                          std::regex("\\\"schema\\\"\\s*:\\s*([0-9]+)")) ||
-      schema[1].str() != "3") {
+      schema[1].str() != "4") {
     throw CheckpointMismatch(
         "unsupported checkpoint schema; field data were not read");
   }
@@ -179,19 +204,17 @@ RestartRecord inspect_impl(Path const &checkpoint,
 
 void verify_hierarchy_metadata(Path const &checkpoint,
                                AmrHierarchy const &hierarchy) {
-  require_equal("level 0 metadata",
-                level_metadata(hierarchy.old_state(0).nGrow()),
-                read_text(checkpoint / "Level_0" / "metadata.json"));
-  auto const fine_bounds = hierarchy.fine_coarse_bounds();
-  Path const fine_metadata = checkpoint / "Level_1" / "metadata.json";
-  if (fine_bounds) {
-    require_equal("level 1 metadata",
-                  level_metadata(hierarchy.old_state(1).nGrow(), fine_bounds),
-                  read_text(fine_metadata));
-  } else if (std::filesystem::exists(fine_metadata)) {
-    throw CheckpointMismatch(
-        "checkpoint fine hierarchy does not match the compiled hierarchy; "
-        "field data were not read");
+  for (int level = 0; level < hierarchy.level_count(); ++level) {
+    auto const directory = checkpoint / ("Level_" + std::to_string(level));
+    auto const bounds = level == 1 ? hierarchy.fine_coarse_bounds()
+                                   : std::nullopt;
+    require_equal("level " + std::to_string(level) + " metadata",
+                  level_metadata(hierarchy.old_state(level).nGrow(), bounds),
+                  read_text(directory / "metadata.json"));
+    if (read_box_array(directory / "BoxArray") != hierarchy.box_array(level)) {
+      throw CheckpointMismatch("checkpoint level grid layout does not match; "
+                               "field data were not read");
+    }
   }
 }
 
@@ -233,15 +256,21 @@ CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
     try {
       std::filesystem::create_directories(output_directory_);
       std::filesystem::create_directory(destination);
-      std::filesystem::create_directory(destination / "Level_0");
-      write_text(destination / "Level_0" / "metadata.json",
-                 level_metadata(hierarchy.old_state(0).nGrow()));
-      if (auto const bounds = hierarchy.fine_coarse_bounds()) {
-        std::filesystem::create_directory(destination / "Level_1");
-        write_text(destination / "Level_1" / "metadata.json",
-                   level_metadata(hierarchy.old_state(1).nGrow(), bounds));
+      for (int level = 0; level < hierarchy.level_count(); ++level) {
+        auto const directory = destination / ("Level_" + std::to_string(level));
+        std::filesystem::create_directory(directory);
+        auto const bounds = level == 1 ? hierarchy.fine_coarse_bounds()
+                                       : std::nullopt;
+        write_text(directory / "metadata.json",
+                   level_metadata(hierarchy.old_state(level).nGrow(), bounds));
+        std::ofstream boxes(directory / "BoxArray");
+        if (!boxes) {
+          throw std::runtime_error("could not write checkpoint grid layout");
+        }
+        hierarchy.box_array(level).writeOn(boxes);
       }
-      write_text(destination / "Header.json", header_json(coarse_step, time));
+      write_text(destination / "Header.json",
+                 header_json(coarse_step, time, hierarchy.finest_level()));
       write_text(destination / "SoftwareManifest.json",
                  software_manifest_json_);
       write_text(destination / "SimulationPlan.json", simulation_plan_json_);
@@ -317,6 +346,25 @@ CheckpointManager::restore(std::filesystem::path const &checkpoint,
                            std::string const &expected_simulation_plan_json) {
   RestartRecord record = inspect(checkpoint, expected_software_manifest_json,
                                  expected_simulation_plan_json);
+  int const finest_level = json_integer(record.header_json, "finest_level");
+  if (finest_level < 0 || finest_level > hierarchy.maximum_level()) {
+    throw CheckpointMismatch(
+        "checkpoint finest level exceeds the compiled hierarchy; field data "
+        "were not read");
+  }
+  std::vector<amrex::BoxArray> layouts;
+  layouts.reserve(static_cast<std::size_t>(finest_level + 1));
+  for (int level = 0; level <= finest_level; ++level) {
+    layouts.push_back(read_box_array(
+        checkpoint / ("Level_" + std::to_string(level)) / "BoxArray"));
+  }
+  std::smatch time_match;
+  if (!std::regex_search(record.header_json, time_match,
+                         std::regex("\\\"time\\\"\\s*:\\s*([-+0-9.eE]+)"))) {
+    throw CheckpointMismatch(
+        "checkpoint header has no time; field data were not read");
+  }
+  hierarchy.restore_layouts(layouts, std::stod(time_match[1].str()));
   verify_hierarchy_metadata(checkpoint, hierarchy);
   for (int level = 0; level < hierarchy.level_count(); ++level) {
     amrex::VisMF::Read(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import importlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -23,9 +24,16 @@ class LevelStateSummary:
 
 @dataclass
 class AMRState:
-    coarse: LevelStateSummary
-    fine: LevelStateSummary | None
+    levels: tuple[LevelStateSummary, ...]
     fine_coarse_bounds: tuple[int, int] | None
+
+    @property
+    def coarse(self) -> LevelStateSummary:
+        return self.levels[0]
+
+    @property
+    def fine(self) -> LevelStateSummary | None:
+        return self.levels[1] if len(self.levels) > 1 else None
 
 
 @dataclass
@@ -37,6 +45,7 @@ class RunResult:
     dt_history: list[float]
     steering_log: list[dict[str, Any]]
     checkpoints: list[Path]
+    plotfiles: list[Path]
 
 
 class ExecutionRuntime:
@@ -49,8 +58,11 @@ class ExecutionRuntime:
         self._environment = None
 
     def _start_amrex(self) -> None:
-        import amrex.space1d as amr
         from . import _native
+
+        importlib.import_module(
+            f"amrex.space{self.compiled.execution_plan.mesh.dimension}d"
+        )
 
         self._environment = _native.RuntimeEnvironment(
             self.compiled.execution_plan.mesh.max_grid_size
@@ -77,6 +89,7 @@ class ExecutionRuntime:
             software_manifest_json=manifest_json,
             simulation_plan_json=plan_json,
             plan_hash=self.compiled.plan_hash,
+            plot_interval=(self.simulation.plot_interval or -1),
         )
 
     @staticmethod
@@ -88,11 +101,9 @@ class ExecutionRuntime:
                 fingerprint=str(value["fingerprint"]),
             )
 
-        fine = state["fine"]
         bounds = state["fine_coarse_bounds"]
         return AMRState(
-            coarse=level(state["coarse"]),
-            fine=level(fine) if fine is not None else None,
+            levels=tuple(level(item) for item in state["levels"]),
             fine_coarse_bounds=(tuple(int(item) for item in bounds) if bounds else None),
         )
 
@@ -105,6 +116,7 @@ class ExecutionRuntime:
             dt_history=[float(value) for value in outcome["dt_history"]],
             steering_log=list(outcome["steering_log"]),
             checkpoints=[Path(path) for path in outcome["checkpoints"]],
+            plotfiles=[Path(path) for path in outcome["plotfiles"]],
         )
 
     def _shutdown_amrex(self) -> None:
