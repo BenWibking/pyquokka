@@ -1,4 +1,5 @@
-#include <AMReX_Reduce.H>
+#include <AMReX_ParReduce.H>
+#include <AMReX_ParallelDescriptor.H>
 
 #include <pyquokka/plugin.hpp>
 
@@ -17,80 +18,49 @@ PYQUOKKA_EMBED_MANIFEST(
 
 namespace {
 
-int initialize_accumulator(pyquokka_runtime_parameters_v3,
-                           amrex::Real *accumulator, std::size_t size) {
-  if (accumulator == nullptr || size != 1) {
-    return 1;
-  }
-  accumulator[0] = 0.0;
-  return 0;
-}
+struct ConservedMassState {
+  amrex::Real initialized = 0.0;
+  amrex::Real baseline = 0.0;
+};
 
-int accumulate(pyquokka::plugin::DiagnosticInvocation const &invocation,
-               pyquokka::plugin::SemanticParameter const &field) {
-  auto const &values = invocation.read(field);
-  auto const &included = invocation.included();
-  auto const cell_volume = invocation.cell_volume();
-  auto *accumulator = invocation.accumulator();
-  if (invocation.accumulator_size() != 1) {
-    return 1;
+pyquokka::plugin::DiagnosticResults
+evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
+         pyquokka::plugin::SemanticParameter const &field) {
+  amrex::Real mass = 0.0;
+  for (std::size_t index = 0; index < invocation.level_count(); ++index) {
+    auto const level = invocation.level(index);
+    auto const values = level.read(field);
+    if (values.components() != 1)
+      throw std::invalid_argument("conserved mass requires a scalar field");
+    auto const data = values.multifab().const_arrays();
+    auto const included = level.included().const_arrays();
+    int const component = values.component_offset();
+    mass +=
+        level.cell_volume() *
+        amrex::ParReduce(amrex::TypeList<amrex::ReduceOpSum>{},
+                         amrex::TypeList<amrex::Real>{}, values.multifab(),
+                         amrex::IntVect(0),
+                         [=] AMREX_GPU_DEVICE(
+                             int box, int i, int j,
+                             int k) noexcept -> amrex::GpuTuple<amrex::Real> {
+                           return {included[box](i, j, k) != 0
+                                       ? data[box](i, j, k, component)
+                                       : 0.0};
+                         });
   }
-  if (values.region() != included.region()) {
-    return 1;
-  }
+  amrex::ParallelDescriptor::ReduceRealSum(mass);
 
-  auto const data = values.array();
-  auto const mask = included.array();
-  amrex::Reducer<amrex::ReduceOpSum, amrex::Real> reducer;
-  using Reduction = decltype(reducer)::Result_t;
-  reducer.eval(values.region(),
-               [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept -> Reduction {
-                 return {mask(i, j, k) != 0 ? data(i, j, k) : 0.0};
-               });
-  accumulator[0] += amrex::get<0>(reducer.getResult()) * cell_volume;
-  return 0;
-}
-
-int combine(amrex::Real *accumulator, amrex::Real const *other,
-            std::size_t size) {
-  if (accumulator == nullptr || other == nullptr || size != 1) {
-    return 1;
+  auto state = invocation.load_state<ConservedMassState>();
+  if (state.initialized == 0.0) {
+    state.initialized = 1.0;
+    state.baseline = mass;
   }
-  accumulator[0] += other[0];
-  return 0;
-}
-
-int initialize_state(pyquokka_runtime_parameters_v3, void *state,
-                     std::size_t size) {
-  if (state == nullptr || size != 2 * sizeof(amrex::Real)) {
-    return 1;
-  }
-  auto *values = static_cast<amrex::Real *>(state);
-  values[0] = 0.0;
-  values[1] = 0.0;
-  return 0;
-}
-
-int finalize(amrex::Real const *accumulator, std::size_t accumulator_size,
-             pyquokka_runtime_parameters_v3, void *state,
-             std::size_t state_size, amrex::Real *results,
-             std::size_t result_count) {
-  if (accumulator == nullptr || accumulator_size != 1 || state == nullptr ||
-      state_size != 2 * sizeof(amrex::Real) || results == nullptr ||
-      result_count != 2) {
-    return 1;
-  }
-  auto *diagnostic_state = static_cast<amrex::Real *>(state);
-  amrex::Real const mass = accumulator[0];
-  if (diagnostic_state[0] == 0.0) {
-    diagnostic_state[0] = 1.0;
-    diagnostic_state[1] = mass;
-  }
-  amrex::Real const baseline = diagnostic_state[1];
-  results[0] = mass;
-  results[1] = baseline == 0.0 ? std::abs(mass - baseline)
-                               : std::abs(mass - baseline) / std::abs(baseline);
-  return 0;
+  amrex::Real const relative_error =
+      state.baseline == 0.0
+          ? std::abs(mass - state.baseline)
+          : std::abs(mass - state.baseline) / std::abs(state.baseline);
+  invocation.store_state(state);
+  return {{"mass", mass}, {"relative_mass_error", relative_error}};
 }
 
 struct ConservedMassComponent;
@@ -111,13 +81,8 @@ pyquokka::plugin::Plugin plugin_definition() {
   auto &component =
       plugin.add(Component::diagnostic_component<ConservedMassComponent>(
           "org.pyquokka.diagnostic:conserved_mass",
-          {{"mass", "relative_mass_error"},
-           1,
-           2 * sizeof(amrex::Real),
-           initialize_accumulator,
-           combine,
-           initialize_state,
-           finalize}));
+          DiagnosticDefinition({"mass", "relative_mass_error"})
+              .state(ConservedMassState{})));
   component.semantic(mass)
       .provides({Capability::diagnostic(mass)})
       .requirements({Capability::field(field.resource()),
@@ -126,8 +91,8 @@ pyquokka::plugin::Plugin plugin_definition() {
                 .reads({field.resource()})
                 .scope(Scope::hierarchy)
                 .requires_synchronized_hierarchy()
-                .accumulate([field](DiagnosticInvocation const &call) {
-                  return accumulate(call, field);
+                .evaluate([field](DiagnosticInvocation const &call) {
+                  return evaluate(call, field);
                 }))
       .parameter(every)
       .parameter(field);

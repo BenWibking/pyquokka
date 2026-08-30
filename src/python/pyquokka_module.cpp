@@ -532,7 +532,7 @@ PYBIND11_MODULE(_native, module) {
             }
             return result;
           });
-  module.def("load_plugin_v3", &pyquokka::runtime::load_plugin,
+  module.def("load_plugin_v1", &pyquokka::runtime::load_plugin,
              py::arg("distribution"), py::arg("path"));
   module.def("runtime_sdk_build_id", [] { return PYQUOKKA_SDK_BUILD_ID; });
   module.def("runtime_identity_json",

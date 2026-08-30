@@ -51,7 +51,7 @@ std::string json_string(std::string const &json, std::string const &key) {
   return match[1].str();
 }
 
-std::vector<std::string> span_strings(pyquokka_string_span_v3 span) {
+std::vector<std::string> span_strings(pyquokka_string_span_v1 span) {
   if (span.size != 0 && span.data == nullptr) {
     throw std::runtime_error("plugin contract contains a null string span");
   }
@@ -66,35 +66,35 @@ std::vector<std::string> span_strings(pyquokka_string_span_v3 span) {
   return result;
 }
 
-std::string centering(pyquokka_centering_v3 value) {
+std::string centering(pyquokka_centering_v1 value) {
   switch (value) {
-  case PYQUOKKA_CENTERING_CELL_V3:
+  case PYQUOKKA_CENTERING_CELL_V1:
     return "cell";
-  case PYQUOKKA_CENTERING_FACE_V3:
+  case PYQUOKKA_CENTERING_FACE_V1:
     return "face";
   }
   throw std::runtime_error("plugin contract has an invalid centering");
 }
 
-std::string persistence(pyquokka_persistence_v3 value) {
+std::string persistence(pyquokka_persistence_v1 value) {
   switch (value) {
-  case PYQUOKKA_PERSISTENCE_CHECKPOINTED_V3:
+  case PYQUOKKA_PERSISTENCE_CHECKPOINTED_V1:
     return "checkpointed";
-  case PYQUOKKA_PERSISTENCE_TRANSIENT_V3:
+  case PYQUOKKA_PERSISTENCE_TRANSIENT_V1:
     return "transient";
   }
   throw std::runtime_error("plugin contract has an invalid persistence");
 }
 
-compiler::Value parameter_default(pyquokka_parameter_v3 const &value) {
+compiler::Value parameter_default(pyquokka_parameter_v1 const &value) {
   switch (value.kind) {
-  case PYQUOKKA_PARAMETER_NULL_V3:
+  case PYQUOKKA_PARAMETER_NULL_V1:
     return nullptr;
-  case PYQUOKKA_PARAMETER_INT_V3:
+  case PYQUOKKA_PARAMETER_INT_V1:
     return value.default_int;
-  case PYQUOKKA_PARAMETER_REAL_V3:
+  case PYQUOKKA_PARAMETER_REAL_V1:
     return value.default_real;
-  case PYQUOKKA_PARAMETER_REAL_VECTOR_V3: {
+  case PYQUOKKA_PARAMETER_REAL_VECTOR_V1: {
     if (value.default_real_vector.size != 0 &&
         value.default_real_vector.data == nullptr) {
       throw std::runtime_error("plugin parameter has a null vector default");
@@ -106,7 +106,7 @@ compiler::Value parameter_default(pyquokka_parameter_v3 const &value) {
     }
     return result;
   }
-  case PYQUOKKA_PARAMETER_SEMANTIC_V3:
+  case PYQUOKKA_PARAMETER_SEMANTIC_V1:
     return value.default_semantic == nullptr
                ? compiler::Value(nullptr)
                : compiler::Value(value.default_semantic);
@@ -114,27 +114,27 @@ compiler::Value parameter_default(pyquokka_parameter_v3 const &value) {
   throw std::runtime_error("plugin parameter has an invalid default kind");
 }
 
-std::string parameter_kind(pyquokka_parameter_kind_v3 kind) {
+std::string parameter_kind(pyquokka_parameter_kind_v1 kind) {
   switch (kind) {
-  case PYQUOKKA_PARAMETER_NULL_V3:
+  case PYQUOKKA_PARAMETER_NULL_V1:
     return "null";
-  case PYQUOKKA_PARAMETER_INT_V3:
+  case PYQUOKKA_PARAMETER_INT_V1:
     return "int";
-  case PYQUOKKA_PARAMETER_REAL_V3:
+  case PYQUOKKA_PARAMETER_REAL_V1:
     return "real";
-  case PYQUOKKA_PARAMETER_REAL_VECTOR_V3:
+  case PYQUOKKA_PARAMETER_REAL_VECTOR_V1:
     return "real_vector";
-  case PYQUOKKA_PARAMETER_SEMANTIC_V3:
+  case PYQUOKKA_PARAMETER_SEMANTIC_V1:
     return "semantic";
   }
   throw std::runtime_error("plugin parameter has an invalid kind");
 }
 
 compiler::ComponentContract
-copy_contract(pyquokka_component_v3 const &component) {
-  if (component.contract == nullptr || component.contract->api_version != 3 ||
+copy_contract(pyquokka_component_v1 const &component) {
+  if (component.contract == nullptr || component.contract->api_version != 1 ||
       component.contract->struct_size <
-          sizeof(pyquokka_component_contract_v3)) {
+          sizeof(pyquokka_component_contract_v1)) {
     throw std::runtime_error(
         "plugin registered an incompatible typed contract");
   }
@@ -145,13 +145,13 @@ copy_contract(pyquokka_component_v3 const &component) {
   }
   result.component_id = component.component_id;
   switch (component.kind) {
-  case PYQUOKKA_COMPONENT_OPERATOR_V3:
+  case PYQUOKKA_COMPONENT_OPERATOR_V1:
     result.kind = "operator";
     break;
-  case PYQUOKKA_COMPONENT_INTEGRATOR_V3:
+  case PYQUOKKA_COMPONENT_INTEGRATOR_V1:
     result.kind = "integrator";
     break;
-  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V3:
+  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V1:
     result.kind = "diagnostic";
     break;
   default:
@@ -252,11 +252,11 @@ struct RegistrationContext {
 };
 
 int accept_component(void *raw_context,
-                     pyquokka_component_v3 const *component) {
+                     pyquokka_component_v1 const *component) {
   auto &context = *static_cast<RegistrationContext *>(raw_context);
   try {
-    if (component == nullptr || component->api_version != 3 ||
-        component->struct_size < sizeof(pyquokka_component_v3)) {
+    if (component == nullptr || component->api_version != 1 ||
+        component->struct_size < sizeof(pyquokka_component_v1)) {
       return 2;
     }
     auto contract = copy_contract(*component);
@@ -274,7 +274,7 @@ int accept_component(void *raw_context,
   }
 }
 
-compiler::Node resolved_node(pyquokka_graph_node_v3 const &source,
+compiler::Node resolved_node(pyquokka_graph_node_v1 const &source,
                              std::int64_t index) {
   compiler::Node node;
   node.index = index;
@@ -282,13 +282,13 @@ compiler::Node resolved_node(pyquokka_graph_node_v3 const &source,
     node.level = source.level;
   auto time = [&]() -> std::optional<std::string> {
     switch (source.time) {
-    case PYQUOKKA_TIME_NONE_V3:
+    case PYQUOKKA_TIME_NONE_V1:
       return std::nullopt;
-    case PYQUOKKA_TIME_T_V3:
+    case PYQUOKKA_TIME_T_V1:
       return "t";
-    case PYQUOKKA_TIME_HALF_V3:
+    case PYQUOKKA_TIME_HALF_V1:
       return "t+dt/2";
-    case PYQUOKKA_TIME_FULL_V3:
+    case PYQUOKKA_TIME_FULL_V1:
       return "t+dt";
     }
     throw std::runtime_error("integrator emitted an invalid time point");
@@ -300,48 +300,48 @@ compiler::Node resolved_node(pyquokka_graph_node_v3 const &source,
                   : "dt/" + std::to_string(source.dt_divisor);
   }
   switch (source.kind) {
-  case PYQUOKKA_NODE_BEGIN_COARSE_STEP_V3:
+  case PYQUOKKA_NODE_BEGIN_COARSE_STEP_V1:
     node.kind = "BeginCoarseStep";
     break;
-  case PYQUOKKA_NODE_MAYBE_REGRID_V3:
+  case PYQUOKKA_NODE_MAYBE_REGRID_V1:
     node.kind = "MaybeRegrid";
     break;
-  case PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V3:
+  case PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V1:
     node.kind = "ZeroFluxRegister";
     break;
-  case PYQUOKKA_NODE_FILL_GHOSTS_V3:
+  case PYQUOKKA_NODE_FILL_GHOSTS_V1:
     node.kind = "FillGhosts";
     break;
-  case PYQUOKKA_NODE_ADVANCE_V3: {
+  case PYQUOKKA_NODE_ADVANCE_V1: {
     node.kind = "Advance";
     break;
   }
-  case PYQUOKKA_NODE_FILL_PATCH_V3:
+  case PYQUOKKA_NODE_FILL_PATCH_V1:
     node.kind = "FillPatch";
     if (source.coarse_temporal_interpolation != 0) {
       node.metadata["coarse_temporal_interpolation"] = true;
     }
     break;
-  case PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V3:
+  case PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V1:
     node.kind = "CommitFineSubstep";
     break;
-  case PYQUOKKA_NODE_REFLUX_V3:
+  case PYQUOKKA_NODE_REFLUX_V1:
     node.kind = "Reflux";
     break;
-  case PYQUOKKA_NODE_AVERAGE_DOWN_V3:
+  case PYQUOKKA_NODE_AVERAGE_DOWN_V1:
     node.kind = "AverageDown";
     break;
-  case PYQUOKKA_NODE_DIAGNOSTICS_V3:
+  case PYQUOKKA_NODE_DIAGNOSTICS_V1:
     node.kind = "Diagnostics";
     break;
-  case PYQUOKKA_NODE_STEERING_SAFE_POINT_V3:
+  case PYQUOKKA_NODE_STEERING_SAFE_POINT_V1:
     node.kind = "SteeringSafePoint";
     node.metadata["safe_point"] = "AFTER_COARSE_STEP";
     break;
-  case PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V3:
+  case PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V1:
     node.kind = "OptionalCheckpoint";
     break;
-  case PYQUOKKA_NODE_COMMIT_COARSE_STEP_V3:
+  case PYQUOKKA_NODE_COMMIT_COARSE_STEP_V1:
     node.kind = "CommitCoarseStep";
     break;
   default:
@@ -385,15 +385,15 @@ std::shared_ptr<LoadedPlugin> load_plugin(std::string const &distribution,
     throw std::runtime_error("failed to load plugin " + path + ": " +
                              dlerror());
   }
-  auto register_plugin = reinterpret_cast<pyquokka_register_plugin_fn_v3>(
-      dlsym(handle, "pyquokka_register_plugin_v3"));
+  auto register_plugin = reinterpret_cast<pyquokka_register_plugin_fn_v1>(
+      dlsym(handle, "pyquokka_register_plugin_v1"));
   if (register_plugin == nullptr) {
     dlclose(handle);
     throw std::runtime_error(path +
-                             " does not export pyquokka_register_plugin_v3");
+                             " does not export pyquokka_register_plugin_v1");
   }
   RegistrationContext context;
-  pyquokka_plugin_registry_v3 registry{sizeof(registry), 3, &context,
+  pyquokka_plugin_registry_v1 registry{sizeof(registry), 1, &context,
                                        accept_component};
   int const status = register_plugin(&registry);
   if (status != 0 || !context.error.empty()) {
@@ -420,20 +420,20 @@ std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
   if (api_pointer == 0)
     throw std::runtime_error("integrator has a null API");
   auto const &api =
-      *reinterpret_cast<pyquokka_integrator_api_v3 const *>(api_pointer);
-  if (api.api_version != 3 || api.struct_size < sizeof(api) ||
+      *reinterpret_cast<pyquokka_integrator_api_v1 const *>(api_pointer);
+  if (api.api_version != 1 || api.struct_size < sizeof(api) ||
       api.expand == nullptr) {
     throw std::runtime_error("integrator registered an incompatible API");
   }
-  std::vector<pyquokka_graph_node_v3> logical;
-  auto append = [](void *context, pyquokka_graph_node_v3 const *node) {
+  std::vector<pyquokka_graph_node_v1> logical;
+  auto append = [](void *context, pyquokka_graph_node_v1 const *node) {
     if (node == nullptr)
       return 1;
-    static_cast<std::vector<pyquokka_graph_node_v3> *>(context)->push_back(
+    static_cast<std::vector<pyquokka_graph_node_v1> *>(context)->push_back(
         *node);
     return 0;
   };
-  pyquokka_graph_builder_v3 builder{sizeof(builder), 3, &logical, append};
+  pyquokka_graph_builder_v1 builder{sizeof(builder), 1, &logical, append};
   int const status = api.expand(max_level, refinement_ratio,
                                 static_cast<int>(subcycling), &builder);
   if (status != 0) {

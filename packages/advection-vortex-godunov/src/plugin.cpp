@@ -25,7 +25,7 @@ using amrex::Array4;
 using amrex::Real;
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
-psi(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
+psi(int i, int j, pyquokka_task_context_v1 const &context) noexcept {
   constexpr Real pi = std::numbers::pi_v<Real>;
   Real const x =
       context.lower_bound[0] + (static_cast<Real>(i) + 0.5) * context.dx[0];
@@ -37,14 +37,14 @@ psi(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
-velocity_x(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
+velocity_x(int i, int j, pyquokka_task_context_v1 const &context) noexcept {
   return -((psi(i, j + 1, context) + psi(i - 1, j + 1, context)) -
            (psi(i, j - 1, context) + psi(i - 1, j - 1, context))) *
          (0.25 / context.dx[1]);
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
-velocity_y(int i, int j, pyquokka_task_context_v3 const &context) noexcept {
+velocity_y(int i, int j, pyquokka_task_context_v1 const &context) noexcept {
   return ((psi(i + 1, j, context) + psi(i + 1, j - 1, context)) -
           (psi(i - 1, j, context) + psi(i - 1, j - 1, context))) *
          (0.25 / context.dx[0]);

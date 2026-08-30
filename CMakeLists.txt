@@ -40,10 +40,10 @@ endforeach()
 string(SHA256 PYQUOKKA_SDK_HEADER_SHA256 "${_header_material}")
 
 set(PYQUOKKA_SDK_IDENTITY_BASE_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":3,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
+  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":1,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
 string(SHA256 PYQUOKKA_SDK_BUILD_ID "${PYQUOKKA_SDK_IDENTITY_BASE_JSON}")
 set(PYQUOKKA_SDK_IDENTITY_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":3,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_build_id\":\"${PYQUOKKA_SDK_BUILD_ID}\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
+  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":1,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_build_id\":\"${PYQUOKKA_SDK_BUILD_ID}\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
 
 set(_generated_include "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
 file(MAKE_DIRECTORY "${_generated_include}/pyquokka/generated")

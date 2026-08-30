@@ -28,21 +28,24 @@ Python IR or Python compiler implementation.
 
 ## Native boundary
 
-Every plugin exposes only `pyquokka_register_plugin_v3`. Registration passes a
+Every plugin exposes only `pyquokka_register_plugin_v1`. Registration passes a
 typed, versioned C ABI contract and a kind-specific function table to the
 runtime. Integrators emit typed graph-node records through a builder callback;
 they do not return JSON or another compiler-source representation.
-Numerical entries in that table receive strongly typed resolved views carrying
+Operator entries in that table receive strongly typed resolved views carrying
 an AMReX `Box` and `Array4`, grouped by semantic ID according to the compiled
 invocation. Operator callbacks also receive task identity, level, time,
 timestep, cell size, physical bounds, and periodicity. Timestep callbacks see
 their declared state reads, and the runtime takes the minimum constraint over
 all boxes, levels, tasks, components, and MPI ranks. Operators return through
-declared create/contribute views. Diagnostic plugins define their accumulator,
-combine operation, finalization, result names, and opaque restart state; the
-runtime only schedules evaluations and persists their bytes and generic result
-history. Plugin kernels never receive NumPy data pointers or unrestricted
-packed state. The DSO also contains a read-only, delimited manifest in a
+declared create/contribute views. A diagnostic function receives the
+synchronized composite hierarchy once as callback-scoped, read-only AMReX
+`MultiFab` aliases, coverage masks, and geometries. The diagnostic plugin owns
+its AMReX device reduction, global reduction, result calculation, and opaque
+restart state; the runtime only schedules evaluations, constructs aliases and
+masks, and persists state bytes and generic result history. Plugin kernels
+never receive NumPy data pointers or unrestricted packed state. The DSO also
+contains a read-only, delimited manifest in a
 dedicated binary section.
 The loader scans the bytes and verifies the exact SDK build ID before calling
 the platform loader, then checks the DSO hash across MPI ranks.
@@ -63,7 +66,8 @@ distributed `MultiFab`s are the authoritative execution state.
 
 The C++ `RunSession` owns timestep selection, execution-plan traversal,
 subcycling, FillPatch, flux-register accounting, reflux, average-down,
-diagnostic scheduling and output history, steering command validation and
+diagnostic scheduling, composite-mask construction and output history,
+steering command validation and
 replay, MPI consensus, checkpoint ordering, state commits, native restart
 decoding, progression, and result construction. Diagnostic reduction algebra
 and state remain plugin-owned. Native RAII also owns AMReX process

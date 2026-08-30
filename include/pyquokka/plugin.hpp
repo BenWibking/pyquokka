@@ -11,6 +11,7 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -20,14 +21,14 @@
 
 namespace pyquokka::plugin {
 
-using CellReads = pyquokka_cell_read_span_v3;
-using CellWrites = pyquokka_cell_write_span_v3;
-using FaceFluxes = pyquokka_face_flux_span_v3;
-using TaskContext = pyquokka_task_context_v3;
-using Parameters = pyquokka_runtime_parameters_v3;
-using ParameterValue = pyquokka_runtime_parameter_value_v3;
-using GraphBuilder = pyquokka_graph_builder_v3;
-using GraphNode = pyquokka_graph_node_v3;
+using CellReads = pyquokka_cell_read_span_v1;
+using CellWrites = pyquokka_cell_write_span_v1;
+using FaceFluxes = pyquokka_face_flux_span_v1;
+using TaskContext = pyquokka_task_context_v1;
+using Parameters = pyquokka_runtime_parameters_v1;
+using ParameterValue = pyquokka_runtime_parameter_value_v1;
+using GraphBuilder = pyquokka_graph_builder_v1;
+using GraphNode = pyquokka_graph_node_v1;
 
 enum class Centering { cell, face };
 enum class Persistence { checkpointed, transient };
@@ -163,19 +164,19 @@ private:
 class Parameter {
 public:
   static Parameter integer(std::string n, std::int64_t v) {
-    return Parameter(std::move(n), PYQUOKKA_PARAMETER_INT_V3, v, 0);
+    return Parameter(std::move(n), PYQUOKKA_PARAMETER_INT_V1, v, 0);
   }
   static Parameter real(std::string n, amrex::Real v) {
-    return Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_V3, 0, v);
+    return Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_V1, 0, v);
   }
   static Parameter real_vector(std::string n,
                                std::initializer_list<amrex::Real> v) {
-    Parameter p(std::move(n), PYQUOKKA_PARAMETER_REAL_VECTOR_V3, 0, 0);
+    Parameter p(std::move(n), PYQUOKKA_PARAMETER_REAL_VECTOR_V1, 0, 0);
     p.default_real_vector_ = v;
     return p;
   }
   static Parameter semantic(std::string n, std::string v = {}) {
-    Parameter p(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V3, 0, 0);
+    Parameter p(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V1, 0, 0);
     p.default_semantic_ = std::move(v);
     return p;
   }
@@ -186,7 +187,7 @@ public:
   [[nodiscard]] std::string const &name() const { return name_; }
 
 protected:
-  Parameter(std::string n, pyquokka_parameter_kind_v3 k, std::int64_t i,
+  Parameter(std::string n, pyquokka_parameter_kind_v1 k, std::int64_t i,
             amrex::Real r)
       : name_(std::move(n)), kind_(k), default_int_(i), default_real_(r) {}
   std::vector<amrex::Real> &default_vector() { return default_real_vector_; }
@@ -195,7 +196,7 @@ protected:
 private:
   friend class Component;
   std::string name_;
-  pyquokka_parameter_kind_v3 kind_;
+  pyquokka_parameter_kind_v1 kind_;
   std::int64_t default_int_;
   amrex::Real default_real_;
   std::vector<amrex::Real> default_real_vector_;
@@ -205,7 +206,7 @@ private:
 class IntegerParameter : public Parameter {
 public:
   IntegerParameter(std::string n, std::int64_t v)
-      : Parameter(std::move(n), PYQUOKKA_PARAMETER_INT_V3, v, 0) {}
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_INT_V1, v, 0) {}
   IntegerParameter &mutable_at(std::string v) {
     Parameter::mutable_at(std::move(v));
     return *this;
@@ -214,7 +215,7 @@ public:
 class RealParameter : public Parameter {
 public:
   RealParameter(std::string n, amrex::Real v)
-      : Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_V3, 0, v) {}
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_V1, 0, v) {}
   RealParameter &mutable_at(std::string v) {
     Parameter::mutable_at(std::move(v));
     return *this;
@@ -223,7 +224,7 @@ public:
 template <std::size_t N> class RealVectorParameter : public Parameter {
 public:
   RealVectorParameter(std::string n, std::array<amrex::Real, N> v)
-      : Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_VECTOR_V3, 0, 0) {
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_REAL_VECTOR_V1, 0, 0) {
     default_vector().assign(v.begin(), v.end());
   }
   RealVectorParameter &mutable_at(std::string v) {
@@ -234,7 +235,7 @@ public:
 class SemanticParameter : public Parameter {
 public:
   explicit SemanticParameter(std::string n, std::string v = {})
-      : Parameter(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V3, 0, 0),
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V1, 0, 0),
         default_(std::move(v)) {
     semantic_default() = default_;
   }
@@ -253,15 +254,15 @@ public:
   }
   [[nodiscard]] std::int64_t get(IntegerParameter const &p) const {
     auto const &v = find(p.name());
-    if (v.kind != PYQUOKKA_PARAMETER_INT_V3)
+    if (v.kind != PYQUOKKA_PARAMETER_INT_V1)
       throw std::invalid_argument("parameter kind mismatch");
     return v.integer;
   }
   [[nodiscard]] amrex::Real get(RealParameter const &p) const {
     auto const &v = find(p.name());
-    if (v.kind == PYQUOKKA_PARAMETER_REAL_V3)
+    if (v.kind == PYQUOKKA_PARAMETER_REAL_V1)
       return v.real;
-    if (v.kind == PYQUOKKA_PARAMETER_INT_V3)
+    if (v.kind == PYQUOKKA_PARAMETER_INT_V1)
       return static_cast<amrex::Real>(v.integer);
     throw std::invalid_argument("parameter kind mismatch");
   }
@@ -269,7 +270,7 @@ public:
   [[nodiscard]] std::array<amrex::Real, N>
   get(RealVectorParameter<N> const &p) const {
     auto const &v = find(p.name());
-    if (v.kind != PYQUOKKA_PARAMETER_REAL_VECTOR_V3 ||
+    if (v.kind != PYQUOKKA_PARAMETER_REAL_VECTOR_V1 ||
         v.real_vector.size != N || !v.real_vector.data)
       throw std::invalid_argument("parameter vector mismatch");
     std::array<amrex::Real, N> r{};
@@ -278,10 +279,11 @@ public:
   }
   [[nodiscard]] std::string_view get(SemanticParameter const &p) const {
     auto const &v = find(p.name());
-    if (v.kind != PYQUOKKA_PARAMETER_SEMANTIC_V3 || !v.semantic)
+    if (v.kind != PYQUOKKA_PARAMETER_SEMANTIC_V1 || !v.semantic)
       throw std::invalid_argument("semantic parameter mismatch");
     return v.semantic;
   }
+  [[nodiscard]] Parameters view() const { return values_; }
 
 private:
   ParameterValue const &find(std::string const &n) const {
@@ -340,7 +342,7 @@ public:
                                                        int d) const {
     if (d < 0 || d >= AMREX_SPACEDIM)
       throw std::invalid_argument("invalid direction");
-    pyquokka_named_face_flux_view_v3 const *r = nullptr;
+    pyquokka_named_face_flux_view_v1 const *r = nullptr;
     auto id = v.semantic_id();
     for (std::size_t i = 0; i < fluxes_.size; ++i) {
       auto const &n = fluxes_.data[i];
@@ -383,59 +385,124 @@ private:
   ParameterLookup parameters_;
 };
 
-class DiagnosticInvocation {
+class MultiFabRead {
 public:
-  DiagnosticInvocation(CellReads r, pyquokka::CellMaskReadView const &m,
-                       amrex::Real v, Parameters p, amrex::Real *a,
-                       std::size_t n)
-      : reads_(r), included_(m), volume_(v), parameters_(p), accumulator_(a),
-        size_(n) {
-    if (r.size && !r.data)
-      throw std::invalid_argument("null reads");
+  explicit MultiFabRead(pyquokka_named_multifab_read_v1 const &read)
+      : read_(&read) {
+    if (read.values == nullptr || read.component_offset < 0 ||
+        read.components <= 0 ||
+        read.component_offset + read.components > read.values->nComp()) {
+      throw std::invalid_argument("invalid diagnostic MultiFab read");
+    }
   }
-  [[nodiscard]] pyquokka::RealCellReadView const &
-  read(SemanticParameter const &p) const {
-    auto id = parameters_.get(p);
-    pyquokka_named_cell_read_view_v3 const *r = nullptr;
-    for (std::size_t i = 0; i < reads_.size; ++i) {
-      auto const &n = reads_.data[i];
-      if (n.semantic_id && id == n.semantic_id) {
-        if (r)
+  [[nodiscard]] amrex::MultiFab const &multifab() const {
+    return *read_->values;
+  }
+  [[nodiscard]] int component_offset() const { return read_->component_offset; }
+  [[nodiscard]] int components() const { return read_->components; }
+
+private:
+  pyquokka_named_multifab_read_v1 const *read_;
+};
+
+class DiagnosticLevel {
+public:
+  DiagnosticLevel(pyquokka_diagnostic_level_v1 const &level, Parameters p)
+      : level_(&level), parameters_(p) {
+    if ((level.reads.size != 0 && level.reads.data == nullptr) ||
+        level.included == nullptr || level.geometry == nullptr ||
+        level.cell_volume <= 0) {
+      throw std::invalid_argument("invalid diagnostic level");
+    }
+  }
+  [[nodiscard]] int level() const { return level_->level; }
+  [[nodiscard]] MultiFabRead read(SemanticParameter const &p) const {
+    auto const id = parameters_.get(p);
+    pyquokka_named_multifab_read_v1 const *found = nullptr;
+    for (std::size_t index = 0; index < level_->reads.size; ++index) {
+      auto const &read = level_->reads.data[index];
+      if (read.semantic_id != nullptr && id == read.semantic_id) {
+        if (found != nullptr)
           throw std::invalid_argument("duplicate diagnostic read");
-        r = &n;
+        found = &read;
       }
     }
-    if (!r || !r->view.ok())
+    if (found == nullptr)
       throw std::invalid_argument("missing diagnostic read");
-    return r->view;
+    return MultiFabRead(*found);
   }
-  [[nodiscard]] pyquokka::CellMaskReadView const &included() const {
-    if (!included_.ok())
-      throw std::invalid_argument("invalid mask");
-    return included_;
+  [[nodiscard]] amrex::iMultiFab const &included() const {
+    return *level_->included;
   }
-  [[nodiscard]] amrex::Real cell_volume() const {
-    if (volume_ <= 0)
-      throw std::invalid_argument("invalid volume");
-    return volume_;
+  [[nodiscard]] amrex::Geometry const &geometry() const {
+    return *level_->geometry;
   }
-  [[nodiscard]] amrex::Real *accumulator() const {
-    if (!accumulator_)
-      throw std::invalid_argument("null accumulator");
-    return accumulator_;
+  [[nodiscard]] amrex::Real cell_volume() const { return level_->cell_volume; }
+
+private:
+  pyquokka_diagnostic_level_v1 const *level_;
+  ParameterLookup parameters_;
+};
+
+class DiagnosticResults {
+public:
+  using Entry = std::pair<std::string, amrex::Real>;
+  DiagnosticResults(std::initializer_list<Entry> entries) : entries_(entries) {}
+  explicit DiagnosticResults(std::vector<Entry> entries)
+      : entries_(std::move(entries)) {}
+  [[nodiscard]] std::vector<Entry> const &entries() const { return entries_; }
+
+private:
+  std::vector<Entry> entries_;
+};
+
+class DiagnosticInvocation {
+public:
+  DiagnosticInvocation(pyquokka_diagnostic_hierarchy_v1 const &hierarchy,
+                       Parameters parameters, void *state,
+                       std::size_t state_size)
+      : hierarchy_(&hierarchy), parameters_(parameters), state_(state),
+        state_size_(state_size) {
+    if (hierarchy.levels.size == 0 || hierarchy.levels.data == nullptr ||
+        hierarchy.refinement_ratio <= 0 ||
+        (state_size != 0 && state == nullptr)) {
+      throw std::invalid_argument("invalid diagnostic hierarchy");
+    }
   }
-  [[nodiscard]] std::size_t accumulator_size() const { return size_; }
-  template <class H> [[nodiscard]] auto get(H const &h) const {
-    return parameters_.get(h);
+  [[nodiscard]] std::size_t level_count() const {
+    return hierarchy_->levels.size;
+  }
+  [[nodiscard]] DiagnosticLevel level(std::size_t index) const {
+    if (index >= level_count())
+      throw std::out_of_range("diagnostic level index");
+    return DiagnosticLevel(hierarchy_->levels.data[index], parameters_.view());
+  }
+  [[nodiscard]] int refinement_ratio() const {
+    return hierarchy_->refinement_ratio;
+  }
+  template <class State> [[nodiscard]] State load_state() const {
+    static_assert(std::is_trivially_copyable_v<State>);
+    if (state_ == nullptr || state_size_ != sizeof(State))
+      throw std::invalid_argument("diagnostic state type mismatch");
+    State value;
+    std::memcpy(&value, state_, sizeof(State));
+    return value;
+  }
+  template <class State> void store_state(State const &value) const {
+    static_assert(std::is_trivially_copyable_v<State>);
+    if (state_ == nullptr || state_size_ != sizeof(State))
+      throw std::invalid_argument("diagnostic state type mismatch");
+    std::memcpy(state_, &value, sizeof(State));
+  }
+  template <class H> [[nodiscard]] auto get(H const &handle) const {
+    return parameters_.get(handle);
   }
 
 private:
-  CellReads reads_;
-  pyquokka::CellMaskReadView const &included_;
-  amrex::Real volume_;
+  pyquokka_diagnostic_hierarchy_v1 const *hierarchy_;
   ParameterLookup parameters_;
-  amrex::Real *accumulator_;
-  std::size_t size_;
+  void *state_;
+  std::size_t state_size_;
 };
 
 enum class TimePoint { none, start, midpoint, end };
@@ -479,82 +546,82 @@ public:
   ScheduleBuilder &operator=(ScheduleBuilder const &) = delete;
 
   ScheduleBuilder &begin_coarse_step() {
-    return append(PYQUOKKA_NODE_BEGIN_COARSE_STEP_V3);
+    return append(PYQUOKKA_NODE_BEGIN_COARSE_STEP_V1);
   }
   ScheduleBuilder &maybe_regrid(int level) {
-    return append_interface(PYQUOKKA_NODE_MAYBE_REGRID_V3, level);
+    return append_interface(PYQUOKKA_NODE_MAYBE_REGRID_V1, level);
   }
   ScheduleBuilder &zero_flux_register(int level) {
-    return append_interface(PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V3, level);
+    return append_interface(PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V1, level);
   }
   ScheduleBuilder &fill_ghosts(int level, TimePoint time = TimePoint::none) {
-    return append_level(PYQUOKKA_NODE_FILL_GHOSTS_V3, level, time);
+    return append_level(PYQUOKKA_NODE_FILL_GHOSTS_V1, level, time);
   }
   ScheduleBuilder &fill_patch(int level, TimePoint time = TimePoint::none,
                               bool coarse_temporal_interpolation = false) {
     require_fine_level(level);
-    return append(PYQUOKKA_NODE_FILL_PATCH_V3, level, time, 0,
+    return append(PYQUOKKA_NODE_FILL_PATCH_V1, level, time, 0,
                   coarse_temporal_interpolation);
   }
   ScheduleBuilder &advance(int level, Timestep timestep,
                            TimePoint time = TimePoint::none) {
-    return append_level(PYQUOKKA_NODE_ADVANCE_V3, level, time,
+    return append_level(PYQUOKKA_NODE_ADVANCE_V1, level, time,
                         timestep.divisor_);
   }
   ScheduleBuilder &commit_fine_substep(int level) {
     require_fine_level(level);
-    return append(PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V3, level);
+    return append(PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V1, level);
   }
   ScheduleBuilder &reflux(int level) {
-    return append_interface(PYQUOKKA_NODE_REFLUX_V3, level);
+    return append_interface(PYQUOKKA_NODE_REFLUX_V1, level);
   }
   ScheduleBuilder &average_down(int level) {
-    return append_interface(PYQUOKKA_NODE_AVERAGE_DOWN_V3, level);
+    return append_interface(PYQUOKKA_NODE_AVERAGE_DOWN_V1, level);
   }
   ScheduleBuilder &diagnostics() {
-    return append(PYQUOKKA_NODE_DIAGNOSTICS_V3);
+    return append(PYQUOKKA_NODE_DIAGNOSTICS_V1);
   }
   ScheduleBuilder &steering_safe_point() {
-    return append(PYQUOKKA_NODE_STEERING_SAFE_POINT_V3);
+    return append(PYQUOKKA_NODE_STEERING_SAFE_POINT_V1);
   }
   ScheduleBuilder &optional_checkpoint() {
-    return append(PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V3);
+    return append(PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V1);
   }
   ScheduleBuilder &commit_coarse_step() {
-    return append_level(PYQUOKKA_NODE_COMMIT_COARSE_STEP_V3, 0);
+    return append_level(PYQUOKKA_NODE_COMMIT_COARSE_STEP_V1, 0);
   }
 
 private:
   friend class Component;
   ScheduleBuilder(GraphBuilder *builder, IntegratorContext const &context)
       : builder_(builder), max_level_(context.max_level()) {
-    if (builder_ == nullptr || builder_->api_version != 3 ||
+    if (builder_ == nullptr || builder_->api_version != 1 ||
         builder_->struct_size < sizeof(GraphBuilder) ||
         builder_->append == nullptr) {
       throw std::invalid_argument("invalid graph builder");
     }
   }
-  static pyquokka_time_point_v3 lower(TimePoint value) {
+  static pyquokka_time_point_v1 lower(TimePoint value) {
     switch (value) {
     case TimePoint::none:
-      return PYQUOKKA_TIME_NONE_V3;
+      return PYQUOKKA_TIME_NONE_V1;
     case TimePoint::start:
-      return PYQUOKKA_TIME_T_V3;
+      return PYQUOKKA_TIME_T_V1;
     case TimePoint::midpoint:
-      return PYQUOKKA_TIME_HALF_V3;
+      return PYQUOKKA_TIME_HALF_V1;
     case TimePoint::end:
-      return PYQUOKKA_TIME_FULL_V3;
+      return PYQUOKKA_TIME_FULL_V1;
     }
     throw std::invalid_argument("invalid time point");
   }
-  ScheduleBuilder &append_level(pyquokka_graph_node_kind_v3 kind, int level,
+  ScheduleBuilder &append_level(pyquokka_graph_node_kind_v1 kind, int level,
                                 TimePoint time = TimePoint::none,
                                 int dt_divisor = 0,
                                 bool coarse_interpolation = false) {
     require_level(level);
     return append(kind, level, time, dt_divisor, coarse_interpolation);
   }
-  ScheduleBuilder &append_interface(pyquokka_graph_node_kind_v3 kind,
+  ScheduleBuilder &append_interface(pyquokka_graph_node_kind_v1 kind,
                                     int level) {
     require_level(level);
     if (level >= max_level_)
@@ -570,7 +637,7 @@ private:
     if (level == 0)
       throw std::invalid_argument("schedule operation requires a fine level");
   }
-  ScheduleBuilder &append(pyquokka_graph_node_kind_v3 kind, int level = -1,
+  ScheduleBuilder &append(pyquokka_graph_node_kind_v1 kind, int level = -1,
                           TimePoint time = TimePoint::none, int dt_divisor = 0,
                           bool coarse_interpolation = false) {
     GraphNode const node{kind, level, lower(time), dt_divisor,
@@ -631,8 +698,9 @@ public:
     advance_ = std::move(v);
     return *this;
   }
-  Task &accumulate(std::function<int(DiagnosticInvocation const &)> v) {
-    accumulate_ = std::move(v);
+  Task &
+  evaluate(std::function<DiagnosticResults(DiagnosticInvocation const &)> v) {
+    diagnostic_ = std::move(v);
     return *this;
   }
 
@@ -655,32 +723,39 @@ private:
   bool requires_synchronized_hierarchy_ = false;
   std::function<amrex::Real(OperatorInvocation const &)> timestep_;
   std::function<int(OperatorInvocation const &)> advance_;
-  std::function<int(DiagnosticInvocation const &)> accumulate_;
+  std::function<DiagnosticResults(DiagnosticInvocation const &)> diagnostic_;
 };
 
 struct OperatorCallbacks {
-  pyquokka_dt_constraint_fn_v3 timestep;
-  pyquokka_advance_fn_v3 advance;
+  pyquokka_dt_constraint_fn_v1 timestep;
+  pyquokka_advance_fn_v1 advance;
 };
 struct IntegratorCallbacks {
-  pyquokka_expand_integrator_fn_v3 expand;
+  pyquokka_expand_integrator_fn_v1 expand;
 };
-struct DiagnosticCallbacks {
-  std::vector<std::string> result_names;
-  std::size_t accumulator_size, state_size;
-  pyquokka_diagnostic_initialize_accumulator_fn_v3 initialize_accumulator;
-  pyquokka_diagnostic_accumulate_fn_v3 accumulate;
-  pyquokka_diagnostic_combine_fn_v3 combine;
-  pyquokka_diagnostic_initialize_state_fn_v3 initialize_state;
-  pyquokka_diagnostic_finalize_fn_v3 finalize;
-};
-struct DiagnosticLifecycle {
-  std::vector<std::string> result_names;
-  std::size_t accumulator_size, state_size;
-  pyquokka_diagnostic_initialize_accumulator_fn_v3 initialize_accumulator;
-  pyquokka_diagnostic_combine_fn_v3 combine;
-  pyquokka_diagnostic_initialize_state_fn_v3 initialize_state;
-  pyquokka_diagnostic_finalize_fn_v3 finalize;
+class DiagnosticDefinition {
+public:
+  explicit DiagnosticDefinition(std::initializer_list<std::string> names)
+      : result_names_(names) {}
+  explicit DiagnosticDefinition(std::vector<std::string> names)
+      : result_names_(std::move(names)) {}
+
+  template <class State> DiagnosticDefinition &state(State initial = {}) {
+    static_assert(std::is_trivially_copyable_v<State>);
+    state_size_ = sizeof(State);
+    initialize_state_ = [initial](Parameters, std::span<std::byte> bytes) {
+      if (bytes.size() != sizeof(State))
+        throw std::invalid_argument("diagnostic state size mismatch");
+      std::memcpy(bytes.data(), &initial, sizeof(State));
+    };
+    return *this;
+  }
+
+private:
+  friend class Component;
+  std::vector<std::string> result_names_;
+  std::size_t state_size_ = 0;
+  std::function<void(Parameters, std::span<std::byte>)> initialize_state_;
 };
 
 class Component;
@@ -689,19 +764,19 @@ template <class Tag> struct TypedAdapter;
 class Component {
 public:
   static Component operator_component(std::string id, OperatorCallbacks c) {
-    Component r(PYQUOKKA_COMPONENT_OPERATOR_V3, std::move(id));
+    Component r(PYQUOKKA_COMPONENT_OPERATOR_V1, std::move(id));
     r.operator_callbacks_ = c;
     return r;
   }
   template <class Tag> static Component operator_component(std::string id) {
-    Component r(PYQUOKKA_COMPONENT_OPERATOR_V3, std::move(id));
+    Component r(PYQUOKKA_COMPONENT_OPERATOR_V1, std::move(id));
     r.operator_callbacks_ = {TypedAdapter<Tag>::timestep,
                              TypedAdapter<Tag>::advance};
     r.bind_ = TypedAdapter<Tag>::bind;
     return r;
   }
   static Component integrator_component(std::string id, IntegratorCallbacks c) {
-    Component r(PYQUOKKA_COMPONENT_INTEGRATOR_V3, std::move(id));
+    Component r(PYQUOKKA_COMPONENT_INTEGRATOR_V1, std::move(id));
     r.integrator_callbacks_ = c;
     return r;
   }
@@ -710,28 +785,22 @@ public:
       std::string id,
       std::function<void(IntegratorContext const &, ScheduleBuilder &)>
           expand) {
-    Component result(PYQUOKKA_COMPONENT_INTEGRATOR_V3, std::move(id));
+    Component result(PYQUOKKA_COMPONENT_INTEGRATOR_V1, std::move(id));
     result.integrator_callbacks_ = {TypedAdapter<Tag>::expand};
     result.integrator_expansion_ = std::move(expand);
     result.bind_ = TypedAdapter<Tag>::bind;
     return result;
   }
-  static Component diagnostic_component(std::string id, DiagnosticCallbacks c) {
-    Component r(PYQUOKKA_COMPONENT_DIAGNOSTIC_V3, std::move(id));
-    r.diagnostic_callbacks_ = std::move(c);
-    return r;
-  }
   template <class Tag>
-  static Component diagnostic_component(std::string id, DiagnosticLifecycle l) {
-    Component r(PYQUOKKA_COMPONENT_DIAGNOSTIC_V3, std::move(id));
-    r.diagnostic_callbacks_ = {std::move(l.result_names),
-                               l.accumulator_size,
-                               l.state_size,
-                               l.initialize_accumulator,
-                               TypedAdapter<Tag>::accumulate,
-                               l.combine,
-                               l.initialize_state,
-                               l.finalize};
+  static Component diagnostic_component(std::string id,
+                                        DiagnosticDefinition definition) {
+    Component r(PYQUOKKA_COMPONENT_DIAGNOSTIC_V1, std::move(id));
+    r.diagnostic_result_names_ = std::move(definition.result_names_);
+    r.diagnostic_state_size_ = definition.state_size_;
+    r.diagnostic_initialize_state_ = std::move(definition.initialize_state_);
+    r.diagnostic_initialize_state_v1_ =
+        TypedAdapter<Tag>::initialize_diagnostic_state;
+    r.diagnostic_evaluate_v1_ = TypedAdapter<Tag>::evaluate_diagnostic;
     r.bind_ = TypedAdapter<Tag>::bind;
     return r;
   }
@@ -795,20 +864,20 @@ private:
   struct LoweredTaskStrings {
     std::vector<const char *> reads, creates, contributes;
   };
-  Component(pyquokka_component_kind_v3 k, std::string id)
+  Component(pyquokka_component_kind_v1 k, std::string id)
       : kind_(k), id_(std::move(id)) {}
   static void append(std::vector<std::string> &to,
                      std::initializer_list<std::string_view> v) {
     for (auto x : v)
       to.emplace_back(x);
   }
-  static pyquokka_centering_v3 lower(Centering v) {
-    return v == Centering::cell ? PYQUOKKA_CENTERING_CELL_V3
-                                : PYQUOKKA_CENTERING_FACE_V3;
+  static pyquokka_centering_v1 lower(Centering v) {
+    return v == Centering::cell ? PYQUOKKA_CENTERING_CELL_V1
+                                : PYQUOKKA_CENTERING_FACE_V1;
   }
-  static pyquokka_persistence_v3 lower(Persistence v) {
-    return v == Persistence::checkpointed ? PYQUOKKA_PERSISTENCE_CHECKPOINTED_V3
-                                          : PYQUOKKA_PERSISTENCE_TRANSIENT_V3;
+  static pyquokka_persistence_v1 lower(Persistence v) {
+    return v == Persistence::checkpointed ? PYQUOKKA_PERSISTENCE_CHECKPOINTED_V1
+                                          : PYQUOKKA_PERSISTENCE_TRANSIENT_V1;
   }
   static void lower_strings(std::vector<std::string> const &from,
                             std::vector<const char *> &to) {
@@ -822,7 +891,7 @@ private:
       if (std::none_of(to.begin(), to.end(), [&](auto p) { return v == p; }))
         to.push_back(v.c_str());
   }
-  static pyquokka_string_span_v3 span(std::vector<const char *> const &v) {
+  static pyquokka_string_span_v1 span(std::vector<const char *> const &v) {
     return {v.size(), v.empty() ? nullptr : v.data()};
   }
   Task const &operator_task(TaskContext const &x) const {
@@ -852,19 +921,66 @@ private:
       throw std::invalid_argument("missing advance callback");
     return t.advance_(OperatorInvocation(r, c, f, x, p));
   }
-  int invoke_accumulate(CellReads r, pyquokka::CellMaskReadView const &m,
-                        amrex::Real v, Parameters p, amrex::Real *a,
-                        std::size_t n) const {
+  int invoke_initialize_diagnostic_state(Parameters parameters, void *state,
+                                         std::size_t state_size) const {
+    if (state_size != diagnostic_state_size_ ||
+        (state_size != 0 && state == nullptr))
+      throw std::invalid_argument("diagnostic state size mismatch");
+    if (diagnostic_initialize_state_) {
+      diagnostic_initialize_state_(parameters,
+                                   {static_cast<std::byte *>(state),
+                                    static_cast<std::size_t>(state_size)});
+    }
+    return 0;
+  }
+  int invoke_diagnostic(pyquokka_diagnostic_hierarchy_v1 const &hierarchy,
+                        Parameters parameters, void *state,
+                        std::size_t state_size, amrex::Real *results,
+                        std::size_t result_count) const {
     Task const *t = nullptr;
     for (auto const &x : tasks_)
-      if (x.accumulate_) {
+      if (x.diagnostic_) {
         if (t)
           throw std::invalid_argument("multiple diagnostic callbacks");
         t = &x;
       }
     if (!t)
       throw std::invalid_argument("missing diagnostic callback");
-    return t->accumulate_(DiagnosticInvocation(r, m, v, p, a, n));
+    if (state_size != diagnostic_state_size_ ||
+        result_count != diagnostic_result_names_.size() ||
+        (result_count != 0 && results == nullptr))
+      throw std::invalid_argument("diagnostic output size mismatch");
+    std::vector<std::byte> next_state(state_size);
+    if (state_size != 0) {
+      if (state == nullptr)
+        throw std::invalid_argument("null diagnostic state");
+      std::memcpy(next_state.data(), state, state_size);
+    }
+    auto const values = t->diagnostic_(DiagnosticInvocation(
+        hierarchy, parameters, next_state.empty() ? nullptr : next_state.data(),
+        next_state.size()));
+    if (values.entries().size() != result_count)
+      throw std::invalid_argument("diagnostic returned the wrong result count");
+    std::vector<bool> assigned(result_count, false);
+    std::vector<amrex::Real> lowered(result_count);
+    for (auto const &[name, value] : values.entries()) {
+      auto const found = std::find(diagnostic_result_names_.begin(),
+                                   diagnostic_result_names_.end(), name);
+      if (found == diagnostic_result_names_.end())
+        throw std::invalid_argument("diagnostic returned an unknown result");
+      auto const index = static_cast<std::size_t>(
+          std::distance(diagnostic_result_names_.begin(), found));
+      if (assigned[index])
+        throw std::invalid_argument("diagnostic returned a duplicate result");
+      assigned[index] = true;
+      lowered[index] = value;
+    }
+    if (std::find(assigned.begin(), assigned.end(), false) != assigned.end())
+      throw std::invalid_argument("diagnostic omitted a result");
+    if (state_size != 0)
+      std::memcpy(state, next_state.data(), state_size);
+    std::copy(lowered.begin(), lowered.end(), results);
+    return 0;
   }
   int invoke_integrator(int max_level, int refinement_ratio, bool subcycling,
                         GraphBuilder *builder) const {
@@ -876,13 +992,19 @@ private:
     return 0;
   }
   void prepare() const;
-  pyquokka_component_kind_v3 kind_;
+  pyquokka_component_kind_v1 kind_;
   std::string id_;
   OperatorCallbacks operator_callbacks_{};
   IntegratorCallbacks integrator_callbacks_{};
   std::function<void(IntegratorContext const &, ScheduleBuilder &)>
       integrator_expansion_;
-  DiagnosticCallbacks diagnostic_callbacks_{};
+  std::vector<std::string> diagnostic_result_names_;
+  std::size_t diagnostic_state_size_ = 0;
+  std::function<void(Parameters, std::span<std::byte>)>
+      diagnostic_initialize_state_;
+  pyquokka_diagnostic_initialize_state_fn_v1 diagnostic_initialize_state_v1_ =
+      nullptr;
+  pyquokka_diagnostic_evaluate_fn_v1 diagnostic_evaluate_v1_ = nullptr;
   void (*bind_)(Component const *) = nullptr;
   std::vector<Semantic> semantics_;
   std::vector<Field> fields_;
@@ -890,20 +1012,20 @@ private:
   std::vector<Task> tasks_;
   std::vector<Parameter> parameters_;
   std::vector<ExposedField> exposed_fields_;
-  mutable std::vector<pyquokka_semantic_descriptor_v3> lowered_semantics_;
-  mutable std::vector<pyquokka_field_schema_v3> lowered_fields_;
+  mutable std::vector<pyquokka_semantic_descriptor_v1> lowered_semantics_;
+  mutable std::vector<pyquokka_field_schema_v1> lowered_fields_;
   mutable std::vector<const char *> lowered_owns_, lowered_provides_,
       lowered_requirements_, lowered_create_authority_,
       lowered_contribute_authority_;
   mutable std::vector<LoweredTaskStrings> lowered_task_strings_;
-  mutable std::vector<pyquokka_task_contract_v3> lowered_tasks_;
-  mutable std::vector<pyquokka_parameter_v3> lowered_parameters_;
-  mutable std::vector<pyquokka_exposed_field_v3> lowered_exposed_fields_;
+  mutable std::vector<pyquokka_task_contract_v1> lowered_tasks_;
+  mutable std::vector<pyquokka_parameter_v1> lowered_parameters_;
+  mutable std::vector<pyquokka_exposed_field_v1> lowered_exposed_fields_;
   mutable std::vector<const char *> lowered_result_names_;
-  mutable pyquokka_component_contract_v3 lowered_contract_{};
-  mutable pyquokka_operator_api_v3 lowered_operator_api_{};
-  mutable pyquokka_integrator_api_v3 lowered_integrator_api_{};
-  mutable pyquokka_diagnostic_api_v3 lowered_diagnostic_api_{};
+  mutable pyquokka_component_contract_v1 lowered_contract_{};
+  mutable pyquokka_operator_api_v1 lowered_operator_api_{};
+  mutable pyquokka_integrator_api_v1 lowered_integrator_api_{};
+  mutable pyquokka_diagnostic_api_v1 lowered_diagnostic_api_v1_{};
   mutable void const *lowered_api_ = nullptr;
 };
 
@@ -926,11 +1048,27 @@ template <class Tag> struct TypedAdapter {
       return 1;
     }
   }
-  static int accumulate(CellReads r, pyquokka::CellMaskReadView const &m,
-                        amrex::Real v, Parameters p, amrex::Real *a,
-                        std::size_t n) noexcept {
+  static int initialize_diagnostic_state(Parameters parameters, void *state,
+                                         std::size_t state_size) noexcept {
     try {
-      return component ? component->invoke_accumulate(r, m, v, p, a, n) : 1;
+      return component ? component->invoke_initialize_diagnostic_state(
+                             parameters, state, state_size)
+                       : 1;
+    } catch (...) {
+      return 1;
+    }
+  }
+  static int
+  evaluate_diagnostic(pyquokka_diagnostic_hierarchy_v1 const *hierarchy,
+                      Parameters parameters, void *state,
+                      std::size_t state_size, amrex::Real *results,
+                      std::size_t result_count) noexcept {
+    try {
+      return component && hierarchy
+                 ? component->invoke_diagnostic(*hierarchy, parameters, state,
+                                                state_size, results,
+                                                result_count)
+                 : 1;
     } catch (...) {
       return 1;
     }
@@ -1010,8 +1148,8 @@ inline void Component::prepare() const {
   for (auto const &v : exposed_fields_)
     lowered_exposed_fields_.push_back({v.name.c_str(), v.semantic_id.c_str()});
   lowered_contract_ = {
-      sizeof(pyquokka_component_contract_v3),
-      3,
+      sizeof(pyquokka_component_contract_v1),
+      1,
       lowered_semantics_.empty() ? nullptr : lowered_semantics_.data(),
       lowered_semantics_.size(),
       lowered_fields_.empty() ? nullptr : lowered_fields_.data(),
@@ -1029,32 +1167,26 @@ inline void Component::prepare() const {
                                       : lowered_exposed_fields_.data(),
       lowered_exposed_fields_.size()};
   switch (kind_) {
-  case PYQUOKKA_COMPONENT_OPERATOR_V3:
-    lowered_operator_api_ = {sizeof(pyquokka_operator_api_v3), 3,
+  case PYQUOKKA_COMPONENT_OPERATOR_V1:
+    lowered_operator_api_ = {sizeof(pyquokka_operator_api_v1), 1,
                              operator_callbacks_.timestep,
                              operator_callbacks_.advance};
     lowered_api_ = &lowered_operator_api_;
     break;
-  case PYQUOKKA_COMPONENT_INTEGRATOR_V3:
-    lowered_integrator_api_ = {sizeof(pyquokka_integrator_api_v3), 3,
+  case PYQUOKKA_COMPONENT_INTEGRATOR_V1:
+    lowered_integrator_api_ = {sizeof(pyquokka_integrator_api_v1), 1,
                                integrator_callbacks_.expand};
     lowered_api_ = &lowered_integrator_api_;
     break;
-  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V3:
+  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V1:
     lowered_result_names_.clear();
-    for (auto const &v : diagnostic_callbacks_.result_names)
+    for (auto const &v : diagnostic_result_names_)
       lowered_result_names_.push_back(v.c_str());
-    lowered_diagnostic_api_ = {sizeof(pyquokka_diagnostic_api_v3),
-                               3,
-                               span(lowered_result_names_),
-                               diagnostic_callbacks_.accumulator_size,
-                               diagnostic_callbacks_.state_size,
-                               diagnostic_callbacks_.initialize_accumulator,
-                               diagnostic_callbacks_.accumulate,
-                               diagnostic_callbacks_.combine,
-                               diagnostic_callbacks_.initialize_state,
-                               diagnostic_callbacks_.finalize};
-    lowered_api_ = &lowered_diagnostic_api_;
+    lowered_diagnostic_api_v1_ = {
+        sizeof(pyquokka_diagnostic_api_v1), 1,
+        span(lowered_result_names_),        diagnostic_state_size_,
+        diagnostic_initialize_state_v1_,    diagnostic_evaluate_v1_};
+    lowered_api_ = &lowered_diagnostic_api_v1_;
     break;
   }
 }
@@ -1065,9 +1197,9 @@ public:
     components_.push_back(std::move(c));
     return components_.back();
   }
-  int register_with(pyquokka_plugin_registry_v3 *r) const {
-    if (!r || r->api_version != 3 ||
-        r->struct_size < sizeof(pyquokka_plugin_registry_v3) ||
+  int register_with(pyquokka_plugin_registry_v1 *r) const {
+    if (!r || r->api_version != 1 ||
+        r->struct_size < sizeof(pyquokka_plugin_registry_v1) ||
         !r->register_component)
       return 1;
     if (std::strcmp(pyquokka_runtime_sdk_build_id_v1(),
@@ -1076,8 +1208,8 @@ public:
     try {
       for (auto const &c : components_) {
         c.prepare();
-        pyquokka_component_v3 const v = {sizeof(pyquokka_component_v3),
-                                         3,
+        pyquokka_component_v1 const v = {sizeof(pyquokka_component_v1),
+                                         1,
                                          c.kind_,
                                          c.id_.c_str(),
                                          &c.lowered_contract_,
@@ -1099,8 +1231,8 @@ private:
 } // namespace pyquokka::plugin
 
 #define PYQUOKKA_PLUGIN(FACTORY)                                               \
-  extern "C" PYQUOKKA_EXPORT int pyquokka_register_plugin_v3(                  \
-      pyquokka_plugin_registry_v3 *registry) {                                 \
+  extern "C" PYQUOKKA_EXPORT int pyquokka_register_plugin_v1(                  \
+      pyquokka_plugin_registry_v1 *registry) {                                 \
     try {                                                                      \
       static const ::pyquokka::plugin::Plugin definition = FACTORY();          \
       return definition.register_with(registry);                               \

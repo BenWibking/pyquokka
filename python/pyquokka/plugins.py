@@ -117,7 +117,7 @@ def load_plugin(distribution: PluginDistribution) -> LoadedPlugin:
     from . import _native
 
     try:
-        loaded = _native.load_plugin_v3(
+        loaded = _native.load_plugin_v1(
             distribution.distribution_name, os.fspath(distribution.library)
         )
     except RuntimeError as exc:

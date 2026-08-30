@@ -10,12 +10,13 @@
 #include <AMReX_Gpu.H>
 #include <AMReX_GpuLaunch.H>
 #include <AMReX_MultiFab.H>
+#include <AMReX_ParReduce.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_Reduce.H>
 #include <AMReX_TagBox.H>
 
-#include <cassert>
 #include <array>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -28,16 +29,15 @@
 
 namespace {
 
-template <typename T>
-std::array<T, AMREX_SPACEDIM> uniform_array(T value) {
+template <typename T> std::array<T, AMREX_SPACEDIM> uniform_array(T value) {
   std::array<T, AMREX_SPACEDIM> result{};
   result.fill(value);
   return result;
 }
 
-amrex::Real timestep(pyquokka_cell_read_span_v3 reads,
-                     pyquokka_task_context_v3 context,
-                     pyquokka_runtime_parameters_v3 parameters) {
+amrex::Real timestep(pyquokka_cell_read_span_v1 reads,
+                     pyquokka_task_context_v1 context,
+                     pyquokka_runtime_parameters_v1 parameters) {
   if (reads.size != 1 || !reads.data[0].view.ok() ||
       context.task_id == nullptr ||
       std::string_view(context.task_id) != "advance" || context.level < 0 ||
@@ -45,8 +45,8 @@ amrex::Real timestep(pyquokka_cell_read_span_v3 reads,
     return -1.0;
   }
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-    if (context.lower_bound[axis] != 0.0 ||
-        context.upper_bound[axis] != 1.0 || context.periodic[axis] != 1) {
+    if (context.lower_bound[axis] != 0.0 || context.upper_bound[axis] != 1.0 ||
+        context.periodic[axis] != 1) {
       return -1.0;
     }
   }
@@ -58,11 +58,11 @@ amrex::Real timestep(pyquokka_cell_read_span_v3 reads,
   return -1.0;
 }
 
-int advance(pyquokka_cell_read_span_v3 reads,
-            pyquokka_cell_write_span_v3 creates,
-            pyquokka_face_flux_span_v3 contributes,
-            pyquokka_task_context_v3 context,
-            pyquokka_runtime_parameters_v3 parameters) {
+int advance(pyquokka_cell_read_span_v1 reads,
+            pyquokka_cell_write_span_v1 creates,
+            pyquokka_face_flux_span_v1 contributes,
+            pyquokka_task_context_v1 context,
+            pyquokka_runtime_parameters_v1 parameters) {
   if (reads.size != 1 || creates.size != 1 ||
       contributes.size != AMREX_SPACEDIM) {
     return 1;
@@ -76,10 +76,9 @@ int advance(pyquokka_cell_read_span_v3 reads,
     } else {
       auto const other = contributes.data[index].view;
       auto const other_flux = other.array();
-      amrex::ParallelFor(other.region(),
-                         [=](int i, int j, int k) noexcept {
-                           other_flux(i, j, k) = 0.0;
-                         });
+      amrex::ParallelFor(other.region(), [=](int i, int j, int k) noexcept {
+        other_flux(i, j, k) = 0.0;
+      });
     }
   }
   if (face_flux == nullptr || !face_flux->ok()) {
@@ -107,49 +106,10 @@ int advance(pyquokka_cell_read_span_v3 reads,
   return 0;
 }
 
-pyquokka_operator_api_v3 const test_operator{sizeof(pyquokka_operator_api_v3),
-                                             3, &timestep, &advance};
+pyquokka_operator_api_v1 const test_operator{sizeof(pyquokka_operator_api_v1),
+                                             1, &timestep, &advance};
 
-int diagnostic_initialize(pyquokka_runtime_parameters_v3,
-                          amrex::Real *accumulator, std::size_t size) {
-  if (accumulator == nullptr || size != 1) {
-    return 1;
-  }
-  accumulator[0] = 0.0;
-  return 0;
-}
-
-int diagnostic_accumulate(pyquokka_cell_read_span_v3 reads,
-                          pyquokka::CellMaskReadView const &included,
-                          amrex::Real cell_volume,
-                          pyquokka_runtime_parameters_v3,
-                          amrex::Real *accumulator, std::size_t size) {
-  if (reads.size != 1 || accumulator == nullptr || size != 1) {
-    return 1;
-  }
-  auto const &values = reads.data[0].view;
-  auto const data = values.array();
-  auto const mask = included.array();
-  amrex::Reducer<amrex::ReduceOpSum, amrex::Real> reducer;
-  using Reduction = decltype(reducer)::Result_t;
-  reducer.eval(values.region(),
-               [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept -> Reduction {
-                 return {mask(i, j, k) != 0 ? data(i, j, k) : 0.0};
-               });
-  accumulator[0] += amrex::get<0>(reducer.getResult()) * cell_volume;
-  return 0;
-}
-
-int diagnostic_combine(amrex::Real *accumulator, amrex::Real const *other,
-                       std::size_t size) {
-  if (accumulator == nullptr || other == nullptr || size != 1) {
-    return 1;
-  }
-  accumulator[0] += other[0];
-  return 0;
-}
-
-int diagnostic_initialize_state(pyquokka_runtime_parameters_v3, void *state,
+int diagnostic_initialize_state(pyquokka_runtime_parameters_v1, void *state,
                                 std::size_t size) {
   if (state == nullptr || size != sizeof(amrex::Real)) {
     return 1;
@@ -158,34 +118,51 @@ int diagnostic_initialize_state(pyquokka_runtime_parameters_v3, void *state,
   return 0;
 }
 
-int diagnostic_finalize(amrex::Real const *accumulator, std::size_t size,
-                        pyquokka_runtime_parameters_v3, void *state,
-                        std::size_t state_size, amrex::Real *results,
-                        std::size_t result_count) {
-  if (accumulator == nullptr || size != 1 || state == nullptr ||
+constexpr char const *diagnostic_results[] = {"mass", "evaluations"};
+int diagnostic_evaluate_v1(pyquokka_diagnostic_hierarchy_v1 const *hierarchy,
+                           pyquokka_runtime_parameters_v1, void *state,
+                           std::size_t state_size, amrex::Real *results,
+                           std::size_t result_count) {
+  if (hierarchy == nullptr || hierarchy->levels.size == 0 || state == nullptr ||
       state_size != sizeof(amrex::Real) || results == nullptr ||
-      result_count != 2) {
+      result_count != 2)
     return 1;
+  amrex::Real mass = 0.0;
+  for (std::size_t level = 0; level < hierarchy->levels.size; ++level) {
+    auto const &entry = hierarchy->levels.data[level];
+    if (entry.reads.size != 1 || entry.reads.data == nullptr ||
+        entry.reads.data[0].values == nullptr || entry.included == nullptr)
+      return 1;
+    auto const &read = entry.reads.data[0];
+    auto const data = read.values->const_arrays();
+    auto const included = entry.included->const_arrays();
+    int const component = read.component_offset;
+    mass += entry.cell_volume *
+            amrex::ParReduce(
+                amrex::TypeList<amrex::ReduceOpSum>{},
+                amrex::TypeList<amrex::Real>{}, *read.values, amrex::IntVect(0),
+                [=] AMREX_GPU_DEVICE(int box, int i, int j, int k) noexcept
+                    -> amrex::GpuTuple<amrex::Real> {
+                  return {included[box](i, j, k) != 0
+                              ? data[box](i, j, k, component)
+                              : 0.0};
+                });
   }
+  amrex::ParallelDescriptor::ReduceRealSum(mass);
   auto &evaluations = *static_cast<amrex::Real *>(state);
   evaluations += 1.0;
-  results[0] = accumulator[0];
+  results[0] = mass;
   results[1] = evaluations;
   return 0;
 }
 
-constexpr char const *diagnostic_results[] = {"mass", "evaluations"};
-pyquokka_diagnostic_api_v3 const test_diagnostic{
-    sizeof(pyquokka_diagnostic_api_v3),
-    3,
-    {2, diagnostic_results},
+pyquokka_diagnostic_api_v1 const test_diagnostic_v1{
+    sizeof(pyquokka_diagnostic_api_v1),
     1,
+    {2, diagnostic_results},
     sizeof(amrex::Real),
-    &diagnostic_initialize,
-    &diagnostic_accumulate,
-    &diagnostic_combine,
     &diagnostic_initialize_state,
-    &diagnostic_finalize};
+    &diagnostic_evaluate_v1};
 
 pyquokka::compiler::InvocationBinding operator_invocation(
     std::uintptr_t api = reinterpret_cast<std::uintptr_t>(&test_operator)) {
@@ -197,13 +174,12 @@ pyquokka::compiler::InvocationBinding operator_invocation(
           {{"flux", "face_flux", 0, 1, 0}}};
 }
 
-pyquokka::compiler::InvocationBinding diagnostic_invocation() {
-  return {"diagnostic",
-          "diagnostic",
-          reinterpret_cast<std::uintptr_t>(&test_diagnostic),
-          {{"scalar", "cell_state", 0, 1, 0}},
-          {},
-          {}};
+pyquokka::compiler::InvocationBinding
+diagnostic_invocation(std::uintptr_t api = reinterpret_cast<std::uintptr_t>(
+                          &test_diagnostic_v1)) {
+  return {"diagnostic", "diagnostic",
+          api,          {{"scalar", "cell_state", 0, 1, 0}},
+          {},           {}};
 }
 
 pyquokka::runtime::AmrHierarchy make_hierarchy() {
@@ -211,8 +187,7 @@ pyquokka::runtime::AmrHierarchy make_hierarchy() {
   callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
                             amrex::MultiFab &state) { state.setVal(1.0); };
   callbacks.tag_cells = [](int level, amrex::Geometry const &,
-                           amrex::MultiFab const &,
-                           amrex::TagBoxArray &tags) {
+                           amrex::MultiFab const &, amrex::TagBoxArray &tags) {
     if (level == 0) {
       tags.setVal(amrex::TagBox::SET,
                   amrex::Box(amrex::IntVect(16), amrex::IntVect(47)), 0);
@@ -483,8 +458,7 @@ int main(int argc, char **argv) {
     assert(hierarchy.old_state(0).min(1) == 1.0);
     assert(hierarchy.old_state(1).max(1) == 1.0);
 
-    auto const continued =
-        session.run(0.018, restored.first, restored.second);
+    auto const continued = session.run(0.018, restored.first, restored.second);
     assert(continued.coarse_steps == 2);
     assert(continued.diagnostics.size() == 3);
     assert(continued.diagnostics.back().values.at("evaluations") == 3.0);
