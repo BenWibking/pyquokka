@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..canonical import canonical_value
 from ..errors import ContractError, GraphValidationError
-from ..plugins import NativeComponent, PluginManager
+from ..components import ComponentCatalog, NativeComponent
 from ..semantics import SemanticId
 
 if TYPE_CHECKING:
@@ -34,7 +34,7 @@ class CompiledSimulation:
     refinement_policy: Any
     refinement_field: str | None
     steering_handlers: tuple[Any, ...]
-    plugin_manager: PluginManager
+    component_catalog: ComponentCatalog
 
     @property
     def plan_hash(self) -> str:
@@ -44,8 +44,8 @@ class CompiledSimulation:
 class GraphCompiler:
     """Deterministic semantic-to-execution compiler for the prototype graph."""
 
-    def __init__(self, plugin_manager: PluginManager | None = None) -> None:
-        self.plugins = plugin_manager or PluginManager()
+    def __init__(self, component_catalog: ComponentCatalog | None = None) -> None:
+        self.components = component_catalog or ComponentCatalog()
 
     def compile(self, simulation: "Simulation") -> CompiledSimulation:
         instances = self._instantiate_components(simulation)
@@ -78,7 +78,7 @@ class GraphCompiler:
                 else None
             ),
             steering_handlers=tuple(simulation._steering_handlers),
-            plugin_manager=self.plugins,
+            component_catalog=self.components,
         )
 
     def _callback_bindings(
@@ -188,15 +188,7 @@ class GraphCompiler:
                     for name, value in spec.parameters.items()
                 },
             }
-            if (
-                instance.native._plugin_handle is not None
-                and instance.native._native_contract == instance.native.contract
-            ):
-                component_input["native_plugin"] = instance.native._plugin_handle
-            else:
-                # Test adapters and deliberately modified contracts use the same
-                # native compiler through an explicit copied-contract input.
-                component_input["contract"] = self._contract_record(instance)
+            component_input["contract"] = self._contract_record(instance)
             component_inputs.append(component_input)
         return {
             "dimension": simulation.dimension,
@@ -243,7 +235,7 @@ class GraphCompiler:
                 }
                 for registration in simulation._steering_handlers
             ],
-            "plugin_artifacts": self.plugins.software_records(),
+            "compiled_components": self.components.provenance_records(),
         }
 
     def _instantiate_components(
@@ -251,7 +243,7 @@ class GraphCompiler:
     ) -> list[ResolvedComponentInstance]:
         result: list[ResolvedComponentInstance] = []
         for spec in simulation._component_specs:
-            native = self.plugins.resolve(spec.component_id)
+            native = self.components.resolve(spec.component_id)
             parameters = {
                 name: policy.default for name, policy in native.contract.parameters.items()
             }

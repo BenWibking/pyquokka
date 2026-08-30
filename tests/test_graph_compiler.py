@@ -9,12 +9,12 @@ import pytest
 from pyquokka.errors import ContractError
 from pyquokka.graph.compiler import GraphCompiler
 from pyquokka.graph.inspect import inspect_compiled
-from pyquokka.plugins import PluginManager
+from pyquokka.components import ComponentCatalog
 
 from .helpers import make_simulation
 
 
-class _PluginFixture:
+class _ComponentFixture:
     def __init__(self, components, records):
         self._components = components
         self._records = records
@@ -22,7 +22,7 @@ class _PluginFixture:
     def resolve(self, component_id):
         return self._components[component_id]
 
-    def software_records(self):
+    def provenance_records(self):
         return self._records
 
 
@@ -151,7 +151,7 @@ def test_duplicate_field_owner_is_rejected(tmp_path) -> None:
 
 
 def test_integrator_is_not_coupled_to_operator_specific_capabilities(tmp_path) -> None:
-    manager = PluginManager()
+    manager = ComponentCatalog()
     components = manager.components()
     operator = components["org.pyquokka.advection:upwind"]
     contract = dataclasses.replace(
@@ -168,13 +168,13 @@ def test_integrator_is_not_coupled_to_operator_specific_capabilities(tmp_path) -
     )
     simulation = make_simulation(tmp_path)
     compiled = GraphCompiler(
-        _PluginFixture(components, manager.software_records())
+        _ComponentFixture(components, manager.provenance_records())
     ).compile(simulation)
     assert compiled.execution_plan.bound_nodes
 
 
 def test_unsupported_runtime_field_storage_is_rejected(tmp_path) -> None:
-    manager = PluginManager()
+    manager = ComponentCatalog()
     components = manager.components()
     operator = components["org.pyquokka.advection:upwind"]
     field = dataclasses.replace(operator.contract.fields[0], scalar_type="float32")
@@ -185,7 +185,7 @@ def test_unsupported_runtime_field_storage_is_rejected(tmp_path) -> None:
     )
     simulation = make_simulation(tmp_path)
     with pytest.raises(ContractError, match="checkpointed float64 cell fields only"):
-        GraphCompiler(_PluginFixture(components, manager.software_records())).compile(
+        GraphCompiler(_ComponentFixture(components, manager.provenance_records())).compile(
             simulation
         )
 
@@ -195,7 +195,7 @@ def test_unsupported_runtime_field_storage_is_rejected(tmp_path) -> None:
     [("checkpoint_policy", "on_change"), ("transfer_policy", "linear")],
 )
 def test_unimplemented_field_policy_is_rejected(tmp_path, change, value) -> None:
-    manager = PluginManager()
+    manager = ComponentCatalog()
     components = manager.components()
     operator = components["org.pyquokka.advection:upwind"]
     field = dataclasses.replace(operator.contract.fields[0], **{change: value})
@@ -206,5 +206,5 @@ def test_unimplemented_field_policy_is_rejected(tmp_path, change, value) -> None
     )
     with pytest.raises(ContractError, match="does not implement field policy"):
         GraphCompiler(
-            _PluginFixture(components, manager.software_records())
+            _ComponentFixture(components, manager.provenance_records())
         ).compile(make_simulation(tmp_path))

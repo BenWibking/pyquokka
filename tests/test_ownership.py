@@ -1,5 +1,5 @@
-# ABOUTME: Tests that the execution plan natively pins loaded plugin DSOs and
-# ABOUTME: that RunSession keeps its execution plan alive.
+# ABOUTME: Tests that compiled component invocations have extension lifetime
+# ABOUTME: and that RunSession keeps its execution plan alive.
 from __future__ import annotations
 
 import gc
@@ -31,7 +31,7 @@ class _SessionFixture:
         self.core = make_amr_core(self.compiled)
         self.core.init_from_scratch(0.0)
         # A detached components mapping proves the session does not need the
-        # compiled simulation or the plugin manager to stay alive.
+        # compiled simulation or component catalog to stay alive.
         self.components = {
             instance_id: SimpleNamespace(parameters=dict(instance.parameters))
             for instance_id, instance in self.compiled.components.items()
@@ -90,12 +90,11 @@ def test_run_session_keeps_execution_plan_alive(tmp_path: Path) -> None:
         fixture.shutdown()
 
 
-def test_execution_plan_pins_loaded_plugin_dsos(tmp_path: Path) -> None:
+def test_compiled_component_invocations_have_extension_lifetime(tmp_path: Path) -> None:
     fixture = _SessionFixture(tmp_path / "run", max_level=1)
     try:
-        # Dropping the compiled simulation releases the Python plugin
-        # manager; only the execution plan's native pins may keep the plugin
-        # DSOs mapped for the API addresses inside the plan's bound nodes.
+        # Dropping Python catalog state is safe because compiled invocation
+        # tables have the lifetime of the imported native extension.
         fixture.drop_simulation_references()
         outcome = fixture.run(0.02)
         assert outcome["final_time"] == pytest.approx(0.02)

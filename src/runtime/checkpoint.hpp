@@ -42,10 +42,9 @@ struct RestartRecord {
 };
 
 struct CheckpointIdentity {
-  std::string sdk_build_id;
-  std::string sdk_header_sha256;
-  std::string runtime_dso_sha256;
-  std::string plugins_json;
+  std::string build_id;
+  std::string native_extension_sha256;
+  std::string compiled_components_json;
 };
 
 class PYQUOKKA_CHECKPOINT_EXPORT CheckpointManager {

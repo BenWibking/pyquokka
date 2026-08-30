@@ -69,7 +69,7 @@ std::string header_json(int coarse_step, double time, int finest_level) {
          std::to_string(coarse_step) +
          ",\"finest_level\":" + std::to_string(finest_level) +
          ",\"flux_debt\":0,\"hierarchy_synchronized\":true,"
-         "\"mesh_epoch\":0,\"schema\":4,\"time\":" +
+         "\"mesh_epoch\":0,\"schema\":5,\"time\":" +
          real_json(time) + "}";
 }
 
@@ -184,7 +184,7 @@ RestartRecord inspect_impl(Path const &checkpoint,
   std::smatch schema;
   if (!std::regex_search(header, schema,
                          std::regex("\\\"schema\\\"\\s*:\\s*([0-9]+)")) ||
-      schema[1].str() != "4") {
+      schema[1].str() != "5") {
     throw CheckpointMismatch(
         "unsupported checkpoint schema; field data were not read");
   }
@@ -329,14 +329,12 @@ void CheckpointManager::verify_identity(std::filesystem::path const &checkpoint,
                                         CheckpointIdentity const &expected) {
   require_checkpoint_layout(checkpoint);
   auto const manifest = read_text(checkpoint / "SoftwareManifest.json");
-  require_equal("sdk_build_id", expected.sdk_build_id,
-                json_string(manifest, "sdk_build_id"));
-  require_equal("sdk_header_sha256", expected.sdk_header_sha256,
-                json_string(manifest, "sdk_header_sha256"));
-  require_equal("runtime_dso_sha256", expected.runtime_dso_sha256,
-                json_string(manifest, "runtime_dso_sha256"));
-  require_equal("plugins", expected.plugins_json,
-                json_array(manifest, "plugins"));
+  require_equal("build_id", expected.build_id,
+                json_string(manifest, "build_id"));
+  require_equal("native_extension_sha256", expected.native_extension_sha256,
+                json_string(manifest, "native_extension_sha256"));
+  require_equal("compiled_components", expected.compiled_components_json,
+                json_array(manifest, "compiled_components"));
 }
 
 RestartRecord

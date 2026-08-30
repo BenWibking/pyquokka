@@ -1,7 +1,7 @@
-# ABOUTME: Builds the PyQuokka SDK: runtime library, plugin SDK target, and _native module.
-# ABOUTME: Generates the canonical SDK build identity from the public header tree hash.
+# ABOUTME: Builds one PyQuokka native extension with its compiled source plugins.
+# ABOUTME: Generates a build identity covering the source interface and build configuration.
 cmake_minimum_required(VERSION 3.25)
-project(PyQuokkaSDK VERSION 0.1.0 LANGUAGES C CXX)
+project(PyQuokka VERSION 0.1.0 LANGUAGES C CXX)
 
 set(PYQUOKKA_SPACEDIM "1" CACHE STRING
   "AMReX spatial dimension used by this PyQuokka build")
@@ -13,7 +13,6 @@ endif()
 set(PYQUOKKA_AMREX_COMPONENT "${PYQUOKKA_SPACEDIM}D")
 set(PYQUOKKA_AMREX_TARGET "AMReX::amrex_${PYQUOKKA_SPACEDIM}d")
 
-include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
 
 if(DEFINED ENV{CONDA_PREFIX})
@@ -28,6 +27,53 @@ find_package(AMReX CONFIG REQUIRED
   COMPONENTS ${PYQUOKKA_AMREX_COMPONENT} MPI DOUBLE)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
+set(PYQUOKKA_SOURCE_INTERFACE_VERSION 1)
+
+function(pyquokka_add_source_plugin)
+  cmake_parse_arguments(PARSE_ARGV 0 PLUGIN "" "SOURCE_INTERFACE"
+    "SOURCES;INCLUDE_DIRECTORIES;LINK_LIBRARIES")
+  if(NOT PLUGIN_SOURCE_INTERFACE STREQUAL
+      "${PYQUOKKA_SOURCE_INTERFACE_VERSION}")
+    message(FATAL_ERROR
+      "source plugin requires interface ${PLUGIN_SOURCE_INTERFACE}; "
+      "this PyQuokka source tree provides ${PYQUOKKA_SOURCE_INTERFACE_VERSION}")
+  endif()
+  if(NOT PLUGIN_SOURCES)
+    message(FATAL_ERROR "source plugin registered no sources")
+  endif()
+  set_property(GLOBAL APPEND PROPERTY PYQUOKKA_COMPILED_PLUGIN_SOURCES
+    ${PLUGIN_SOURCES})
+  set_property(GLOBAL APPEND PROPERTY PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES
+    ${PLUGIN_INCLUDE_DIRECTORIES})
+  set_property(GLOBAL APPEND PROPERTY PYQUOKKA_PLUGIN_LINK_LIBRARIES
+    ${PLUGIN_LINK_LIBRARIES})
+endfunction()
+
+pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
+  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/advection_upwind.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/integrator_forward_euler.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/diagnostic_conserved_mass.cpp")
+if(PYQUOKKA_SPACEDIM EQUAL 2)
+  pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugins/advection_vortex_godunov.cpp")
+endif()
+set(PYQUOKKA_EXTRA_PLUGIN_DIRS "" CACHE STRING
+  "Semicolon-separated directories containing pyquokka-plugin.cmake")
+foreach(_plugin_dir IN LISTS PYQUOKKA_EXTRA_PLUGIN_DIRS)
+  get_filename_component(_plugin_dir_abs "${_plugin_dir}" ABSOLUTE)
+  if(NOT EXISTS "${_plugin_dir_abs}/pyquokka-plugin.cmake")
+    message(FATAL_ERROR
+      "source plugin directory has no pyquokka-plugin.cmake: ${_plugin_dir_abs}")
+  endif()
+  include("${_plugin_dir_abs}/pyquokka-plugin.cmake")
+endforeach()
+get_property(PYQUOKKA_COMPILED_PLUGIN_SOURCES GLOBAL PROPERTY
+  PYQUOKKA_COMPILED_PLUGIN_SOURCES)
+get_property(PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES GLOBAL PROPERTY
+  PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES)
+get_property(PYQUOKKA_PLUGIN_LINK_LIBRARIES GLOBAL PROPERTY
+  PYQUOKKA_PLUGIN_LINK_LIBRARIES)
+
 file(GLOB_RECURSE PYQUOKKA_PUBLIC_HEADERS
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/*.hpp")
@@ -37,94 +83,67 @@ foreach(_header IN LISTS PYQUOKKA_PUBLIC_HEADERS)
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/include/${_header}" _header_sha)
   string(APPEND _header_material "${_header}:${_header_sha}\n")
 endforeach()
-string(SHA256 PYQUOKKA_SDK_HEADER_SHA256 "${_header_material}")
+string(SHA256 PYQUOKKA_SOURCE_INTERFACE_SHA256 "${_header_material}")
 
-set(PYQUOKKA_SDK_IDENTITY_BASE_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":1,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
-string(SHA256 PYQUOKKA_SDK_BUILD_ID "${PYQUOKKA_SDK_IDENTITY_BASE_JSON}")
-set(PYQUOKKA_SDK_IDENTITY_JSON
-  "{\"abi_definitions\":{\"mpi\":true,\"openmp\":true},\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"header_sha256\":\"${PYQUOKKA_SDK_HEADER_SHA256}\",\"particle_precision\":\"double\",\"plugin_api_version\":1,\"pyamrex_version\":\"26.08\",\"real_precision\":\"double\",\"sdk_build_id\":\"${PYQUOKKA_SDK_BUILD_ID}\",\"sdk_version\":\"${PROJECT_VERSION}\"}")
+set(_plugin_source_material "")
+foreach(_source IN LISTS PYQUOKKA_COMPILED_PLUGIN_SOURCES)
+  get_filename_component(_source_abs "${_source}" ABSOLUTE
+    BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+  if(NOT EXISTS "${_source_abs}")
+    message(FATAL_ERROR "compiled plugin source does not exist: ${_source}")
+  endif()
+  file(SHA256 "${_source_abs}" _source_sha)
+  string(APPEND _plugin_source_material "${_source_sha}\n")
+endforeach()
+string(SHA256 PYQUOKKA_PLUGIN_SOURCE_SHA256 "${_plugin_source_material}")
+
+set(PYQUOKKA_BUILD_IDENTITY_BASE_JSON
+  "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"plugin_source_sha256\":\"${PYQUOKKA_PLUGIN_SOURCE_SHA256}\",\"source_interface_sha256\":\"${PYQUOKKA_SOURCE_INTERFACE_SHA256}\",\"source_interface_version\":${PYQUOKKA_SOURCE_INTERFACE_VERSION},\"real_precision\":\"double\",\"pyquokka_version\":\"${PROJECT_VERSION}\"}")
+string(SHA256 PYQUOKKA_BUILD_ID "${PYQUOKKA_BUILD_IDENTITY_BASE_JSON}")
+set(PYQUOKKA_BUILD_IDENTITY_JSON
+  "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"build_id\":\"${PYQUOKKA_BUILD_ID}\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"plugin_source_sha256\":\"${PYQUOKKA_PLUGIN_SOURCE_SHA256}\",\"source_interface_sha256\":\"${PYQUOKKA_SOURCE_INTERFACE_SHA256}\",\"source_interface_version\":${PYQUOKKA_SOURCE_INTERFACE_VERSION},\"real_precision\":\"double\",\"pyquokka_version\":\"${PROJECT_VERSION}\"}")
 
 set(_generated_include "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
 file(MAKE_DIRECTORY "${_generated_include}/pyquokka/generated")
 configure_file(
-  cmake/sdk_build_identity.hpp.in
-  "${_generated_include}/pyquokka/generated/sdk_build_identity.hpp"
+  cmake/build_identity.hpp.in
+  "${_generated_include}/pyquokka/generated/build_identity.hpp"
   @ONLY)
 
-add_library(pyquokka_runtime SHARED
+add_library(pyquokka_core STATIC
   src/compiler/graph.cpp
   src/runtime/amr_execution.cpp
   src/runtime/amr_hierarchy.cpp
   src/runtime/checkpoint.cpp
   src/runtime/execution_runtime.cpp
-  src/runtime/plugin_catalog.cpp
-  src/runtime/runtime_environment.cpp
-  src/runtime/runtime.cpp)
-add_library(PyQuokka::RuntimeABI ALIAS pyquokka_runtime)
-target_compile_features(pyquokka_runtime PUBLIC cxx_std_20)
-target_include_directories(pyquokka_runtime
+  src/runtime/component_catalog.cpp
+  src/runtime/runtime_environment.cpp)
+add_library(PyQuokka::Core ALIAS pyquokka_core)
+set_target_properties(pyquokka_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(pyquokka_core PUBLIC cxx_std_20)
+target_include_directories(pyquokka_core
   PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<BUILD_INTERFACE:${_generated_include}>"
-    "$<INSTALL_INTERFACE:pyquokka/_sdk/include>")
-target_include_directories(pyquokka_runtime PRIVATE src/compiler src/runtime)
-target_link_libraries(pyquokka_runtime PRIVATE OpenSSL::Crypto
-  ${PYQUOKKA_AMREX_TARGET})
-set_target_properties(pyquokka_runtime PROPERTIES EXPORT_NAME RuntimeABI)
-
-add_library(pyquokka_plugin_sdk INTERFACE)
-add_library(PyQuokka::PluginSDK ALIAS pyquokka_plugin_sdk)
-set_target_properties(pyquokka_plugin_sdk PROPERTIES EXPORT_NAME PluginSDK)
-target_compile_features(pyquokka_plugin_sdk INTERFACE cxx_std_20)
-target_include_directories(pyquokka_plugin_sdk INTERFACE
-  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-  "$<BUILD_INTERFACE:${_generated_include}>"
-  "$<INSTALL_INTERFACE:pyquokka/_sdk/include>")
-target_link_libraries(pyquokka_plugin_sdk INTERFACE pyquokka_runtime
+    "$<BUILD_INTERFACE:${_generated_include}>")
+target_include_directories(pyquokka_core PRIVATE src/compiler src/runtime)
+target_link_libraries(pyquokka_core PRIVATE OpenSSL::Crypto
   ${PYQUOKKA_AMREX_TARGET})
 
 pybind11_add_module(_native MODULE
+  ${PYQUOKKA_COMPILED_PLUGIN_SOURCES}
   src/python/amr_driver_bindings.cpp
   src/python/checkpoint_bindings.cpp
   src/python/execution_bindings.cpp
   src/python/pyquokka_module.cpp)
 target_compile_features(_native PRIVATE cxx_std_20)
-target_link_libraries(_native PRIVATE pyquokka_runtime ${PYQUOKKA_AMREX_TARGET})
+target_link_libraries(_native PRIVATE pyquokka_core ${PYQUOKKA_AMREX_TARGET})
 target_include_directories(_native PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_generated_include}"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
-if(APPLE)
-  set_target_properties(_native PROPERTIES INSTALL_RPATH "@loader_path/_sdk/lib")
-else()
-  set_target_properties(_native PROPERTIES INSTALL_RPATH "$ORIGIN/_sdk/lib")
-endif()
-
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime"
+  ${PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES})
+target_link_libraries(_native PRIVATE ${PYQUOKKA_PLUGIN_LINK_LIBRARIES})
 install(TARGETS _native LIBRARY DESTINATION pyquokka)
-install(TARGETS pyquokka_runtime pyquokka_plugin_sdk
-  EXPORT PyQuokkaSDKTargets
-  LIBRARY DESTINATION pyquokka/_sdk/lib
-  ARCHIVE DESTINATION pyquokka/_sdk/lib)
-install(DIRECTORY include/pyquokka DESTINATION pyquokka/_sdk/include)
-install(FILES "${_generated_include}/pyquokka/generated/sdk_build_identity.hpp"
-  DESTINATION pyquokka/_sdk/include/pyquokka/generated)
-
-configure_package_config_file(
-  cmake/PyQuokkaSDKConfig.cmake.in
-  "${CMAKE_CURRENT_BINARY_DIR}/PyQuokkaSDKConfig.cmake"
-  INSTALL_DESTINATION pyquokka/_sdk/lib/cmake/PyQuokkaSDK)
-write_basic_package_version_file(
-  "${CMAKE_CURRENT_BINARY_DIR}/PyQuokkaSDKConfigVersion.cmake"
-  VERSION "${PROJECT_VERSION}"
-  COMPATIBILITY ExactVersion)
-install(FILES
-  "${CMAKE_CURRENT_BINARY_DIR}/PyQuokkaSDKConfig.cmake"
-  "${CMAKE_CURRENT_BINARY_DIR}/PyQuokkaSDKConfigVersion.cmake"
-  DESTINATION pyquokka/_sdk/lib/cmake/PyQuokkaSDK)
-install(EXPORT PyQuokkaSDKTargets
-  NAMESPACE PyQuokka::
-  DESTINATION pyquokka/_sdk/lib/cmake/PyQuokkaSDK)
 
 enable_testing()
 add_executable(pyquokka_execution_runtime_test EXCLUDE_FROM_ALL
@@ -136,22 +155,20 @@ target_include_directories(pyquokka_execution_runtime_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
 target_link_libraries(pyquokka_execution_runtime_test PRIVATE
-  pyquokka_runtime ${PYQUOKKA_AMREX_TARGET})
+  pyquokka_core ${PYQUOKKA_AMREX_TARGET})
 add_test(NAME execution-runtime-native
   COMMAND pyquokka_execution_runtime_test)
 
-add_executable(pyquokka_plugin_authoring_test EXCLUDE_FROM_ALL
+add_executable(pyquokka_source_plugin_authoring_test EXCLUDE_FROM_ALL
   tests/cpp/test_plugin_authoring.cpp)
-target_compile_features(pyquokka_plugin_authoring_test PRIVATE cxx_std_20)
-target_include_directories(pyquokka_plugin_authoring_test PRIVATE
+target_compile_features(pyquokka_source_plugin_authoring_test PRIVATE cxx_std_20)
+target_include_directories(pyquokka_source_plugin_authoring_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${_generated_include}")
-target_link_libraries(pyquokka_plugin_authoring_test PRIVATE
-  pyquokka_runtime ${PYQUOKKA_AMREX_TARGET})
-add_test(NAME plugin-authoring-native
-  COMMAND pyquokka_plugin_authoring_test)
+target_link_libraries(pyquokka_source_plugin_authoring_test PRIVATE
+  pyquokka_core ${PYQUOKKA_AMREX_TARGET})
+add_test(NAME source-plugin-authoring-native
+  COMMAND pyquokka_source_plugin_authoring_test)
 
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/sdk_identity.json"
-  "${PYQUOKKA_SDK_IDENTITY_JSON}\n")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/sdk_identity.json"
-  DESTINATION pyquokka/_sdk)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build_identity.json"
+  "${PYQUOKKA_BUILD_IDENTITY_JSON}\n")

@@ -2,22 +2,13 @@
 #include <AMReX_Gpu.H>
 #include <AMReX_GpuLaunch.H>
 
-#include <pyquokka/plugin.hpp>
+#include <pyquokka/source/v1/plugin.hpp>
 
 #include <cmath>
 #include <numbers>
 
 static_assert(AMREX_SPACEDIM == 2,
               "the vortex-Godunov plugin is intentionally 2D-only");
-
-PYQUOKKA_EMBED_MANIFEST(
-    "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\","
-    "\"dimension\":2,\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
-    "\",\"manifest_schema\":1,"
-    "\"plugin_id\":\"org.pyquokka.advection.vortex\","
-    "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":\"26.08\","
-    "\"real_precision\":\"double\",\"sdk_build_id\":\"" PYQUOKKA_SDK_BUILD_ID
-    "\"}")
 
 namespace {
 
@@ -236,7 +227,7 @@ pyquokka::plugin::Plugin plugin_definition() {
   RealParameter cfl("cfl", 0.7);
   cfl.mutable_at("AFTER_COARSE_STEP");
 
-  Plugin plugin;
+  Plugin plugin("org.pyquokka.advection.vortex", "0.1.0");
   auto &component = plugin.add(Component::operator_component<VortexComponent>(
       "org.pyquokka.advection:vortex_godunov"));
   component.semantic(scalar)
@@ -265,4 +256,4 @@ pyquokka::plugin::Plugin plugin_definition() {
 
 } // namespace
 
-PYQUOKKA_PLUGIN(plugin_definition)
+PYQUOKKA_COMPILED_PLUGIN(plugin_definition)

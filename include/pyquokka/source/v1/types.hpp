@@ -11,36 +11,9 @@
 #include <cstddef>
 #include <cstdint>
 
-#if defined(_WIN32)
-#define PYQUOKKA_EXPORT __declspec(dllexport)
-#else
-#define PYQUOKKA_EXPORT __attribute__((visibility("default")))
-#endif
-
-#define PYQUOKKA_STRINGIFY_DETAIL(VALUE) #VALUE
-#define PYQUOKKA_STRINGIFY(VALUE) PYQUOKKA_STRINGIFY_DETAIL(VALUE)
-
-#if defined(__APPLE__)
-#define PYQUOKKA_MANIFEST_SECTION __attribute__((used, section("__DATA,__pyq")))
-#elif defined(__ELF__)
-#define PYQUOKKA_MANIFEST_SECTION                                              \
-  __attribute__((used, section(".note.pyquokka"), aligned(1)))
-#else
-#define PYQUOKKA_MANIFEST_SECTION __attribute__((used))
-#endif
-
-#define PYQUOKKA_EMBED_MANIFEST(JSON_LITERAL)                                  \
-  namespace {                                                                  \
-  PYQUOKKA_MANIFEST_SECTION const char pyquokka_manifest_blob[] =              \
-      "PYQUOKKA_MANIFEST_V1_BEGIN\n" JSON_LITERAL                              \
-      "\nPYQUOKKA_MANIFEST_V1_END";                                            \
-  }
-
-extern "C" {
-
-// Version 1 defines typed contracts, integrator expansion, and hierarchy-wide
-// diagnostics.
-// Every pointer is borrowed for the duration of registration or expansion.
+// Source interface version 1 defines typed contracts, integrator expansion,
+// and hierarchy-wide diagnostics. These types are compiled together with the
+// runtime; they are not a binary compatibility contract.
 enum pyquokka_component_kind_v1 : std::uint32_t {
   PYQUOKKA_COMPONENT_OPERATOR_V1 = 1,
   PYQUOKKA_COMPONENT_INTEGRATOR_V1 = 2,
@@ -185,8 +158,6 @@ using pyquokka_advance_fn_v1 = int (*)(
     pyquokka_runtime_parameters_v1 parameters);
 
 struct pyquokka_operator_api_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
   pyquokka_dt_constraint_fn_v1 dt_constraint;
   pyquokka_advance_fn_v1 advance;
 };
@@ -234,8 +205,6 @@ using pyquokka_diagnostic_evaluate_fn_v1 = int (*)(
     std::size_t state_size, amrex::Real *results, std::size_t result_count);
 
 struct pyquokka_diagnostic_api_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
   pyquokka_string_span_v1 result_names;
   std::size_t state_size;
   pyquokka_diagnostic_initialize_state_fn_v1 initialize_state;
@@ -248,8 +217,6 @@ struct pyquokka_exposed_field_v1 {
 };
 
 struct pyquokka_component_contract_v1 {
-  std::size_t struct_size;
-  std::uint32_t api_version;
   const pyquokka_semantic_descriptor_v1 *semantics;
   std::size_t semantic_count;
   const pyquokka_field_schema_v1 *fields;
@@ -268,22 +235,10 @@ struct pyquokka_component_contract_v1 {
 };
 
 struct pyquokka_component_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
   pyquokka_component_kind_v1 kind;
   const char *component_id;
   const pyquokka_component_contract_v1 *contract;
   const void *component_api;
-};
-
-using pyquokka_register_component_fn_v1 =
-    int (*)(void *context, const pyquokka_component_v1 *component);
-
-struct pyquokka_plugin_registry_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
-  void *context;
-  pyquokka_register_component_fn_v1 register_component;
 };
 
 enum pyquokka_graph_node_kind_v1 : std::uint32_t {
@@ -321,8 +276,6 @@ using pyquokka_append_graph_node_fn_v1 =
     int (*)(void *context, const pyquokka_graph_node_v1 *node);
 
 struct pyquokka_graph_builder_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
   void *context;
   pyquokka_append_graph_node_fn_v1 append;
 };
@@ -332,12 +285,5 @@ using pyquokka_expand_integrator_fn_v1 =
             pyquokka_graph_builder_v1 *builder);
 
 struct pyquokka_integrator_api_v1 {
-  std::uint32_t struct_size;
-  std::uint32_t api_version;
   pyquokka_expand_integrator_fn_v1 expand;
 };
-
-using pyquokka_register_plugin_fn_v1 =
-    int (*)(pyquokka_plugin_registry_v1 *registry);
-
-} // extern "C"

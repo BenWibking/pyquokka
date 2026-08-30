@@ -1,5 +1,5 @@
 from .checkpoint import verify_checkpoint
-from .plugins import PluginDistribution, sdk_prefix
+from .components import build_identity
 from .simulation import AMR, Domain, FieldRef, Simulation
 from .steering import (
     RequestCheckpoint,
@@ -15,14 +15,12 @@ __all__ = [
     "AMR",
     "Domain",
     "FieldRef",
-    "PluginDistribution",
     "RequestCheckpoint",
     "RequestStop",
     "SafePoint",
     "SetDiagnosticInterval",
     "SetParameter",
     "Simulation",
-    "sdk_prefix",
+    "build_identity",
     "verify_checkpoint",
 ]
-

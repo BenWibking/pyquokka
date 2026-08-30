@@ -13,10 +13,6 @@
 #include <variant>
 #include <vector>
 
-namespace pyquokka::runtime {
-class LoadedPlugin;
-}
-
 namespace pyquokka::compiler {
 
 struct Value {
@@ -240,11 +236,8 @@ struct CompileInput {
   std::optional<std::string> refinement_policy;
   std::optional<std::string> refinement_field;
   std::vector<Value::Object> steering_handlers;
-  std::vector<Value::Object> plugin_artifacts;
+  std::vector<Value::Object> compiled_components;
   std::vector<Node> integrator_nodes;
-  // Handles to the loaded plugins the components came from, so the compiled
-  // execution plan can pin the DSOs its api_address entries point into.
-  std::vector<std::shared_ptr<runtime::LoadedPlugin>> plugins;
 };
 
 struct ResolvedPlan {
@@ -255,7 +248,7 @@ struct ResolvedPlan {
   std::vector<Value::Object> fields;
   std::vector<Node> nodes;
   std::vector<std::string> safe_points;
-  std::vector<Value::Object> plugin_artifacts;
+  std::vector<Value::Object> compiled_components;
 
   Value canonical() const;
   std::string sha256() const;
@@ -272,11 +265,6 @@ struct ExecutionPlan {
   std::vector<StorageBinding> storage;
   std::vector<RuntimeParameterBinding> parameters;
   std::vector<BoundNode> bound_nodes;
-  // Pins the loaded plugin DSOs that the api_address entries in bound_nodes
-  // point into, keeping the code valid for the plan's lifetime. Deliberately
-  // excluded from canonical() and plan identity.
-  std::vector<std::shared_ptr<runtime::LoadedPlugin>> plugin_keepalives;
-
   Value canonical() const;
   std::string sha256() const;
 };

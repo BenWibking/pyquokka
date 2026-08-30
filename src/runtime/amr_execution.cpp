@@ -1,6 +1,5 @@
-// ABOUTME: Implements Python-agnostic AMReX data motion and plugin dispatch.
-// ABOUTME: These operations are linked into libpyquokka_runtime, not the
-// binding module.
+// ABOUTME: Implements Python-agnostic AMReX data motion and component dispatch.
+// ABOUTME: These operations are compiled into the same build as source plugins.
 #include "amr_execution.hpp"
 
 #include <AMReX_BC_TYPES.H>

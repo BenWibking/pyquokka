@@ -3,7 +3,7 @@
 // timestep scales.
 #include "graph.hpp"
 
-#include <pyquokka/generated/sdk_build_identity.hpp>
+#include <pyquokka/generated/build_identity.hpp>
 
 #include <openssl/evp.h>
 
@@ -851,7 +851,7 @@ Value ResolvedPlan::canonical() const {
   for (auto const &node : nodes)
     node_values.push_back(node.canonical());
   Value::Array artifacts;
-  for (auto const &artifact : plugin_artifacts)
+  for (auto const &artifact : compiled_components)
     artifacts.emplace_back(artifact);
   return Value::Object{{"components", std::move(component_values)},
                        {"dimension", dimension},
@@ -859,7 +859,7 @@ Value ResolvedPlan::canonical() const {
                        {"mesh", mesh.canonical()},
                        {"mesh_epoch", mesh_epoch},
                        {"nodes", std::move(node_values)},
-                       {"plugin_artifacts", std::move(artifacts)},
+                       {"compiled_components", std::move(artifacts)},
                        {"safe_points", strings(safe_points)},
                        {"schema", 1}};
 }
@@ -1183,10 +1183,9 @@ CompiledPlan compile(CompileInput const &input) {
                         std::move(field_records),
                         input.integrator_nodes,
                         std::move(safe_points),
-                        input.plugin_artifacts};
+                        input.compiled_components};
   ExecutionPlan execution{0, input.mesh, std::move(storage),
                           std::move(runtime_parameters)};
-  execution.plugin_keepalives = input.plugins;
   execution.bound_nodes =
       bind_nodes(input.integrator_nodes, input.components, execution.storage);
   return CompiledPlan{SemanticGraph{std::move(semantic)}, std::move(resolved),

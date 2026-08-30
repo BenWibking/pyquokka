@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from .canonical import canonical_json, sha256_file, sha256_json
 from .errors import CheckpointMismatchError
-from .plugins import PluginManager, runtime_library_path, sdk_identity
+from .components import ComponentCatalog, build_identity
 
 if TYPE_CHECKING:
     from .graph.compiler import CompiledSimulation
@@ -31,7 +31,10 @@ def simulation_script_sha256(
 def software_manifest(
     simulation: "Simulation", compiled: "CompiledSimulation"
 ) -> dict[str, Any]:
-    identity = sdk_identity()
+    identity = build_identity()
+    from . import _native
+
+    native_path = Path(_native.__file__).resolve()
     try:
         pyamrex_version = importlib.metadata.version("pyamrex")
     except importlib.metadata.PackageNotFoundError:
@@ -39,10 +42,10 @@ def software_manifest(
 
         pyamrex_version = amr.__version__
     return {
-        "sdk_build_id": identity["sdk_build_id"],
-        "sdk_header_sha256": identity["header_sha256"],
-        "runtime_dso_sha256": sha256_file(runtime_library_path()),
-        "pyquokka_python_distribution": importlib.metadata.version("pyquokka-sdk"),
+        "build_id": identity["build_id"],
+        "source_interface_version": identity["source_interface_version"],
+        "native_extension_sha256": sha256_file(native_path),
+        "pyquokka_python_distribution": importlib.metadata.version("pyquokka"),
         "pyamrex_version": pyamrex_version,
         "amrex_version": identity["amrex_version"],
         "dimension": simulation.dimension,
@@ -50,7 +53,7 @@ def software_manifest(
         "backend": identity["backend"],
         "simulation_script_sha256": simulation_script_sha256(simulation, compiled),
         "simulation_plan_sha256": compiled.plan_hash,
-        "plugins": compiled.plugin_manager.software_records(),
+        "compiled_components": compiled.component_catalog.provenance_records(),
     }
 
 
@@ -69,7 +72,7 @@ def verify_checkpoint(
     *,
     simulation: "Simulation" | None = None,
     compiled: "CompiledSimulation" | None = None,
-    plugin_manager: PluginManager | None = None,
+    component_catalog: ComponentCatalog | None = None,
 ) -> dict[str, Any]:
     checkpoint = Path(path)
     if simulation is not None and compiled is not None:
@@ -85,19 +88,18 @@ def verify_checkpoint(
         )
 
     manifest_path = checkpoint / "SoftwareManifest.json"
-    identity = sdk_identity()
-    plugins = plugin_manager or (
-        compiled.plugin_manager if compiled else PluginManager()
+    identity = build_identity()
+    components = component_catalog or (
+        compiled.component_catalog if compiled else ComponentCatalog()
     )
     from . import _native
 
     try:
         _native.verify_checkpoint_identity(
             str(checkpoint),
-            identity["sdk_build_id"],
-            identity["header_sha256"],
-            sha256_file(runtime_library_path()),
-            canonical_json(plugins.software_records()),
+            identity["build_id"],
+            sha256_file(Path(_native.__file__).resolve()),
+            canonical_json(components.provenance_records()),
         )
     except _native.NativeCheckpointMismatchError as exc:
         raise CheckpointMismatchError(str(exc)) from exc

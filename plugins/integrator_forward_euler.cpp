@@ -1,17 +1,6 @@
-#include <pyquokka/plugin.hpp>
+#include <pyquokka/source/v1/plugin.hpp>
 
 #include <stdexcept>
-
-PYQUOKKA_EMBED_MANIFEST(
-    "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\","
-    "\"dimension\":" PYQUOKKA_STRINGIFY(
-        PYQUOKKA_SPACEDIM) ",\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
-                           "\",\"manifest_schema\":1,\"plugin_id\":\"org."
-                           "pyquokka.integrator\","
-                           "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":"
-                           "\"26.08\","
-                           "\"real_precision\":\"double\",\"sdk_build_id\":"
-                           "\"" PYQUOKKA_SDK_BUILD_ID "\"}")
 
 namespace {
 
@@ -57,7 +46,7 @@ struct ForwardEulerComponent;
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
-  Plugin plugin;
+  Plugin plugin("org.pyquokka.integrator", "0.1.0");
   auto &component =
       plugin.add(Component::integrator_component<ForwardEulerComponent>(
           "org.pyquokka.integrator:subcycled_forward_euler", expand));
@@ -67,4 +56,4 @@ pyquokka::plugin::Plugin plugin_definition() {
 
 } // namespace
 
-PYQUOKKA_PLUGIN(plugin_definition)
+PYQUOKKA_COMPILED_PLUGIN(plugin_definition)

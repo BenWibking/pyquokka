@@ -4,7 +4,7 @@
 #include "checkpoint.hpp"
 #include "execution_runtime.hpp"
 
-#include <pyquokka/plugin_abi.hpp>
+#include <pyquokka/source/v1/types.hpp>
 
 #include <AMReX.H>
 #include <AMReX_Gpu.H>
@@ -106,8 +106,7 @@ int advance(pyquokka_cell_read_span_v1 reads,
   return 0;
 }
 
-pyquokka_operator_api_v1 const test_operator{sizeof(pyquokka_operator_api_v1),
-                                             1, &timestep, &advance};
+pyquokka_operator_api_v1 const test_operator{&timestep, &advance};
 
 int diagnostic_initialize_state(pyquokka_runtime_parameters_v1, void *state,
                                 std::size_t size) {
@@ -157,8 +156,6 @@ int diagnostic_evaluate_v1(pyquokka_diagnostic_hierarchy_v1 const *hierarchy,
 }
 
 pyquokka_diagnostic_api_v1 const test_diagnostic_v1{
-    sizeof(pyquokka_diagnostic_api_v1),
-    1,
     {2, diagnostic_results},
     sizeof(amrex::Real),
     &diagnostic_initialize_state,

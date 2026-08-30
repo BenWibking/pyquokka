@@ -1,6 +1,5 @@
 // ABOUTME: Declares Python-agnostic AMReX execution primitives used by the
-// runtime. ABOUTME: Plugin dispatch and AMR data motion live in
-// libpyquokka_runtime.
+// runtime. ABOUTME: Compiled-component dispatch and AMR data motion live here.
 #pragma once
 
 #include "graph.hpp"
@@ -9,7 +8,7 @@
 #include <AMReX_Geometry.H>
 #include <AMReX_MultiFab.H>
 
-#include <pyquokka/plugin_abi.hpp>
+#include <pyquokka/source/v1/types.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -22,13 +21,9 @@ namespace pyquokka::runtime {
 
 template <typename Api> Api const &component_api(std::uintptr_t address) {
   if (address == 0) {
-    throw std::invalid_argument("plugin registered a null component API");
+    throw std::invalid_argument("compiled component has no invocation table");
   }
   auto const &api = *reinterpret_cast<Api const *>(address);
-  if (api.api_version != 1 || api.struct_size < sizeof(Api)) {
-    throw std::invalid_argument(
-        "plugin registered an incompatible component API");
-  }
   return api;
 }
 

@@ -43,14 +43,14 @@ void bind_native_checkpoint(py::module_ &module) {
       py::arg("simulation_plan_json"));
   module.def(
       "verify_checkpoint_identity",
-      [](std::string const &path, std::string const &sdk_build_id,
-         std::string const &sdk_header_sha256,
-         std::string const &runtime_dso_sha256,
-         std::string const &plugins_json) {
+      [](std::string const &path, std::string const &build_id,
+         std::string const &native_extension_sha256,
+         std::string const &compiled_components_json) {
         pyquokka::runtime::CheckpointManager::verify_identity(
-            std::filesystem::path(path), {sdk_build_id, sdk_header_sha256,
-                                          runtime_dso_sha256, plugins_json});
+            std::filesystem::path(path),
+            {build_id, native_extension_sha256, compiled_components_json});
       },
-      py::arg("path"), py::arg("sdk_build_id"), py::arg("sdk_header_sha256"),
-      py::arg("runtime_dso_sha256"), py::arg("plugins_json"));
+      py::arg("path"), py::arg("build_id"),
+      py::arg("native_extension_sha256"),
+      py::arg("compiled_components_json"));
 }

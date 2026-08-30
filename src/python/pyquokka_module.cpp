@@ -1,19 +1,19 @@
-// ABOUTME: Defines the _native pybind11 module: plan inspection, plugin
-// loading, and kernels. ABOUTME: Exposes the compiled plan forms, including
+// ABOUTME: Defines the _native pybind11 module: plan inspection, compiled
+// components, and kernels. ABOUTME: Exposes the compiled plan forms, including
 // bound nodes, as read-only Python objects.
 #include <AMReX_MultiFab.H>
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
-#include <pyquokka/plugin_abi.hpp>
-#include <pyquokka/runtime_abi.hpp>
+#include <pyquokka/generated/build_identity.hpp>
+#include <pyquokka/source/v1/types.hpp>
 
 #include "amr_driver_bindings.hpp"
 #include "checkpoint_bindings.hpp"
 #include "execution_bindings.hpp"
 #include "graph.hpp"
-#include "plugin_catalog.hpp"
+#include "component_catalog.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -203,26 +203,7 @@ CompileInput compile_input_from_python(py::dict raw) {
   for (auto item : py::reinterpret_borrow<py::list>(raw["components"])) {
     auto component = py::cast<py::dict>(item);
     ComponentContract contract;
-    if (component.contains("native_plugin")) {
-      auto plugin = py::cast<std::shared_ptr<pyquokka::runtime::LoadedPlugin>>(
-          component["native_plugin"]);
-      auto const component_id =
-          py::cast<std::string>(component["component_id"]);
-      auto const found = plugin->components.find(component_id);
-      if (found == plugin->components.end()) {
-        throw py::key_error("native plugin does not contain " + component_id);
-      }
-      contract = found->second.contract;
-      if (std::find_if(input.plugins.begin(), input.plugins.end(),
-                       [&plugin](auto const &existing) {
-                         return existing.get() == plugin.get();
-                       }) == input.plugins.end()) {
-        input.plugins.push_back(std::move(plugin));
-      }
-    } else {
-      contract =
-          contract_from_python(py::cast<py::dict>(component["contract"]));
-    }
+    contract = contract_from_python(py::cast<py::dict>(component["contract"]));
     input.components.push_back(ComponentInstance{
         py::cast<std::string>(component["instance_id"]),
         py::cast<std::string>(component["role"]), std::move(contract),
@@ -244,8 +225,9 @@ CompileInput compile_input_from_python(py::dict raw) {
   for (auto item : py::reinterpret_borrow<py::list>(raw["steering_handlers"])) {
     input.steering_handlers.push_back(object_from_python(item));
   }
-  for (auto item : py::reinterpret_borrow<py::list>(raw["plugin_artifacts"])) {
-    input.plugin_artifacts.push_back(object_from_python(item));
+  for (auto item :
+       py::reinterpret_borrow<py::list>(raw["compiled_components"])) {
+    input.compiled_components.push_back(object_from_python(item));
   }
   if (integrator_api_pointers.size() == 1) {
     input.integrator_nodes = pyquokka::runtime::expand_integrator(
@@ -511,30 +493,26 @@ PYBIND11_MODULE(_native, module) {
       throw py::error_already_set();
     }
   });
-  py::class_<pyquokka::runtime::LoadedPlugin,
-             std::shared_ptr<pyquokka::runtime::LoadedPlugin>>(module,
-                                                               "LoadedPlugin")
-      .def_readonly("distribution",
-                    &pyquokka::runtime::LoadedPlugin::distribution)
-      .def_readonly("path", &pyquokka::runtime::LoadedPlugin::path)
-      .def_readonly("manifest_json",
-                    &pyquokka::runtime::LoadedPlugin::manifest_json)
-      .def_readonly("dso_sha256", &pyquokka::runtime::LoadedPlugin::dso_sha256)
-      .def_property_readonly(
-          "component_records",
-          [](pyquokka::runtime::LoadedPlugin const &plugin) {
-            py::list result;
-            for (auto const &[component_id, component] : plugin.components) {
-              result.append(py::dict("component_id"_a = component_id,
-                                     "contract"_a =
-                                         contract_to_python(component.contract),
-                                     "api_pointer"_a = component.api_pointer));
-            }
-            return result;
-          });
-  module.def("load_plugin_v1", &pyquokka::runtime::load_plugin,
-             py::arg("distribution"), py::arg("path"));
-  module.def("runtime_sdk_build_id", [] { return PYQUOKKA_SDK_BUILD_ID; });
+  module.def("compiled_component_records", [] {
+    py::list result;
+    for (auto const &[component_id, component] :
+         pyquokka::runtime::compiled_components()) {
+      result.append(py::dict("component_id"_a = component_id,
+                             "contract"_a =
+                                 contract_to_python(component.contract),
+                             "api_pointer"_a = component.api_pointer));
+    }
+    return result;
+  });
+  module.def("compiled_source_plugin_records", [] {
+    py::list result;
+    for (auto const &record : pyquokka::runtime::compiled_plugin_records()) {
+      result.append(py::dict("id"_a = record.id, "version"_a = record.version,
+                             "components"_a = record.components));
+    }
+    return result;
+  });
+  module.def("runtime_build_id", [] { return PYQUOKKA_BUILD_ID; });
   module.def("runtime_identity_json",
-             [] { return PYQUOKKA_SDK_IDENTITY_JSON; });
+             [] { return PYQUOKKA_BUILD_IDENTITY_JSON; });
 }

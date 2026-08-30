@@ -1,21 +1,10 @@
 #include <AMReX_Gpu.H>
 #include <AMReX_GpuLaunch.H>
 
-#include <pyquokka/plugin.hpp>
+#include <pyquokka/source/v1/plugin.hpp>
 
 #include <cmath>
 #include <limits>
-
-PYQUOKKA_EMBED_MANIFEST(
-    "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\","
-    "\"dimension\":" PYQUOKKA_STRINGIFY(
-        PYQUOKKA_SPACEDIM) ",\"header_sha256\":\"" PYQUOKKA_SDK_HEADER_SHA256
-                           "\",\"manifest_schema\":1,\"plugin_id\":\"org."
-                           "pyquokka.advection\","
-                           "\"plugin_version\":\"0.1.0\",\"pyamrex_version\":"
-                           "\"26.08\","
-                           "\"real_precision\":\"double\",\"sdk_build_id\":"
-                           "\"" PYQUOKKA_SDK_BUILD_ID "\"}")
 
 namespace {
 
@@ -126,7 +115,7 @@ pyquokka::plugin::Plugin plugin_definition() {
   RealVectorParameter<AMREX_SPACEDIM> velocity("velocity", {1.0, 0.0});
 #endif
 
-  Plugin plugin;
+  Plugin plugin("org.pyquokka.advection", "0.1.0");
   auto &component = plugin.add(Component::operator_component<UpwindComponent>(
       "org.pyquokka.advection:upwind"));
   component.semantic(scalar)
@@ -160,4 +149,4 @@ pyquokka::plugin::Plugin plugin_definition() {
 
 } // namespace
 
-PYQUOKKA_PLUGIN(plugin_definition)
+PYQUOKKA_COMPILED_PLUGIN(plugin_definition)

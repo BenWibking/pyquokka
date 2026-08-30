@@ -1,120 +1,76 @@
-# Authoring an independent plugin
+# Authoring a source plugin
 
-An independent plugin is a normal scikit-build-core Python distribution. Its
-Python entry point locates the installed DSO and contains no physics contract or
-numerical fallback:
+PyQuokka plugins are C++ source extensions. They are compiled into the same
+native extension as the graph compiler and runtime; PyQuokka does not define or
+load a plugin binary ABI. Adding a plugin therefore rebuilds PyQuokka.
 
-```toml
-[project.entry-points."pyquokka.plugins"]
-"org.example.physics" = "example_plugin.plugin:descriptor"
-```
+## Source interface
 
-At CMake configure time, ask the active Python runtime for the SDK prefix and
-use the exact installed package:
-
-```cmake
-execute_process(
-  COMMAND "${Python_EXECUTABLE}" -c
-          "import pyquokka; print(pyquokka.sdk_prefix())"
-  OUTPUT_VARIABLE PYQUOKKA_SDK_PREFIX
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  COMMAND_ERROR_IS_FATAL ANY)
-find_package(PyQuokkaSDK 0.1.0 EXACT CONFIG REQUIRED
-  PATHS "${PYQUOKKA_SDK_PREFIX}/lib/cmake/PyQuokkaSDK"
-  NO_DEFAULT_PATH)
-target_link_libraries(my_plugin PRIVATE PyQuokka::PluginSDK)
-```
-
-Include `pyquokka/plugin.hpp`, embed exactly one manifest with
-`PYQUOKKA_EMBED_MANIFEST`, keep implementation functions hidden, and export
-only `pyquokka_register_plugin_v1` through `PYQUOKKA_PLUGIN`. Build components
-with the high-level authoring types; the SDK lowers them to the versioned C ABI.
-The contract is authoritative metadata for that same native implementation; do
-not embed a JSON contract or a second kernel representation.
-
-Integrator components receive a typed hierarchy request and append operations
-through `ScheduleBuilder`. `Timestep` owns timestep subdivision and rejects
-invalid ratios or overflow:
+Include the major-versioned authoring interface:
 
 ```cpp
-void expand(pyquokka::plugin::IntegratorContext const &hierarchy,
-            pyquokka::plugin::ScheduleBuilder &schedule) {
-  auto const coarse = pyquokka::plugin::Timestep::coarse();
-  schedule.begin_coarse_step()
-      .fill_ghosts(0)
-      .advance(0, coarse)
-      .diagnostics()
-      .steering_safe_point()
-      .optional_checkpoint()
-      .commit_coarse_step();
+#include <pyquokka/source/v1/plugin.hpp>
+
+namespace {
+
+struct MyComponent;
+
+pyquokka::plugin::Plugin plugin_definition() {
+  using namespace pyquokka::plugin;
+  Plugin plugin("org.example.physics", "1.0.0");
+  plugin.add(Component::operator_component<MyComponent>(
+      "org.example.physics:operator"));
+  return plugin;
 }
 
-struct MyIntegrator;
-auto component =
-    pyquokka::plugin::Component::integrator_component<MyIntegrator>(
-        "org.example:integrator", expand);
+} // namespace
+
+PYQUOKKA_COMPILED_PLUGIN(plugin_definition)
 ```
 
-The SDK Adapter lowers each operation immediately to the v3 graph-builder ABI.
-The compiler remains responsible for cross-node ordering, synchronization,
-checkpoint, and flux-accounting invariants.
+Source interface version 1 retains the existing typed authoring model:
+`Semantic`, `Resource`, `Task`, `Capability`, typed parameters,
+`OperatorInvocation`, `ScheduleBuilder`, diagnostic hierarchy views, and AMReX
+resolved views. Breaking source changes require a new major-versioned include
+directory. A mismatched requested version is rejected at CMake configure time.
 
-Numerical function-table entries receive SDK resolved-view types such as
-`RealCellReadView`, `RealCellWriteView`, and `RealFaceFluxView`. Face-flux views
-also identify their coordinate direction. Use their
-AMReX `Box` and `Array4` accessors directly. Pointwise data traversal must use
-`amrex::ParallelFor`; reductions should use AMReX reduction types rather than
-host loops. Raw NumPy pointers belong only in the runtime adapter that constructs
-the resolved views, never in a plugin kernel interface.
+Numerical traversal must use AMReX execution primitives. Pointwise work uses
+`amrex::ParallelFor`; reductions use AMReX reduction types and the required MPI
+collectives. Borrowed views and hierarchy aliases remain callback-scoped.
 
-Diagnostic tasks are invoked once for the synchronized hierarchy. Each level
-provides a read-only AMReX `MultiFab` alias for every declared read, an
-`iMultiFab` whose value is one for cells included in the composite hierarchy,
-and its `Geometry`. Perform the device and MPI reductions directly with AMReX:
+## Adding a plugin to a build
 
-```cpp
-auto diagnostic = Component::diagnostic_component<MyDiagnostic>(
-    "org.example:mass", DiagnosticDefinition({"mass"}));
+A plugin source directory supplies `pyquokka-plugin.cmake`:
 
-diagnostic.task(
-    Task("Mass")
-        .reads({field.resource()})
-        .scope(Scope::hierarchy)
-        .requires_synchronized_hierarchy()
-        .evaluate([field](DiagnosticInvocation const &call) {
-          amrex::Real mass = 0.0;
-          for (std::size_t n = 0; n < call.level_count(); ++n) {
-            auto level = call.level(n);
-            auto values = level.read(field);
-            auto data = values.multifab().const_arrays();
-            auto mask = level.included().const_arrays();
-            mass += level.cell_volume() * amrex::ParReduce(
-                amrex::TypeList<amrex::ReduceOpSum>{},
-                amrex::TypeList<amrex::Real>{}, values.multifab(),
-                amrex::IntVect(0),
-                [=] AMREX_GPU_DEVICE(int box, int i, int j, int k) noexcept
-                    -> amrex::GpuTuple<amrex::Real> {
-                  return {mask[box](i, j, k) ? data[box](i, j, k) : 0.0};
-                });
-          }
-          amrex::ParallelDescriptor::ReduceRealSum(mass);
-          return DiagnosticResults{{"mass", mass}};
-        }));
+```cmake
+find_package(MyDependency CONFIG REQUIRED)
+
+pyquokka_add_source_plugin(
+  SOURCE_INTERFACE 1
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/plugin.cpp"
+  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/include"
+  LINK_LIBRARIES MyDependency::MyDependency)
 ```
 
-`ParReduce` is rank-local. Every rank enters a diagnostic callback once and
-must execute the same AMReX/MPI collective sequence. Borrowed hierarchy data
-must not be retained after the callback returns. Diagnostic state is copied
-transactionally and remains an exact-size, trivially-copyable checkpoint byte
-record; use `load_state<T>()` and `store_state(T)` when state is declared.
-
-Editable/HPC source builds intentionally use the active SDK rather than a PEP
-517 build-isolation environment:
+Rebuild the PyQuokka wheel with that directory included:
 
 ```bash
-python -m pip install -e . --no-build-isolation
-pyquokka plugins doctor
+CMAKE_ARGS="-DPYQUOKKA_EXTRA_PLUGIN_DIRS=/absolute/path/to/my-plugin" \
+  python -m pip install . --no-build-isolation --force-reinstall
 ```
 
-Any public SDK-header change changes the SDK build ID. There is no compatibility
-override: rebuild the SDK and every plugin together.
+Multiple directories are passed as a semicolon-separated CMake list. The
+result is one customized `pyquokka` wheel that replaces the stock build; it is
+not a separately installable plugin wheel.
+
+The stock `pip install pyquokka` wheel compiles the base operator, integrator,
+and diagnostic sources from this repository. Two-dimensional builds also
+compile the vortex-Godunov operator.
+
+## Provenance and restart
+
+The build identity covers the source-interface headers, compiled plugin source
+files, compiler, dimension, precision, backend, and AMReX version. Checkpoints
+also record the installed native-extension hash, compiled component IDs,
+execution-plan hash, and simulation-script hash. A mismatch is rejected before
+field data are read.

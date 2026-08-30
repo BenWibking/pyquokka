@@ -4,6 +4,13 @@ from pathlib import Path
 
 import pytest
 import pyquokka as qk
+from pyquokka.components import build_identity
+
+
+pytestmark = pytest.mark.skipif(
+    build_identity()["dimension"] != 2,
+    reason="requires a two-dimensional PyQuokka build",
+)
 
 
 def make_vortex_simulation(

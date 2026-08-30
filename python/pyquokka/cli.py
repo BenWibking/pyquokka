@@ -8,16 +8,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .canonical import canonical_json
 from .checkpoint import verify_checkpoint
 from .graph.inspect import inspect_compiled
-from .plugins import (
-    PluginManager,
-    discover_plugin_distributions,
-    load_plugin,
-    read_embedded_manifest,
-    sdk_identity,
-)
+from .components import ComponentCatalog, build_identity
 from .simulation import Simulation
 
 
@@ -41,32 +34,15 @@ def _load_case(path: str | Path) -> Simulation:
     return simulation
 
 
-def _plugin_rows(load: bool) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for distribution in discover_plugin_distributions():
-        if load:
-            plugin = load_plugin(distribution)
-            rows.append(
-                {
-                    "distribution": distribution.distribution_name,
-                    "library": str(distribution.library),
-                    "manifest": plugin.manifest,
-                    "dso_sha256": plugin.dso_sha256,
-                    "sdk_identity_match": True,
-                    "loadable": True,
-                    "components": sorted(plugin.components),
-                }
-            )
-        else:
-            manifest = read_embedded_manifest(distribution.library)
-            rows.append(
-                {
-                    "distribution": distribution.distribution_name,
-                    "plugin_id": manifest["plugin_id"],
-                    "library": str(distribution.library),
-                }
-            )
-    return rows
+def _component_rows() -> list[dict[str, Any]]:
+    catalog = ComponentCatalog()
+    return [
+        {
+            "component_id": component_id,
+            "kind": component.contract.kind.value,
+        }
+        for component_id, component in sorted(catalog.components().items())
+    ]
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -84,13 +60,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--stage", choices=("semantic", "resolved", "execution", "memory"), required=True
     )
 
-    plugins = subcommands.add_parser("plugins")
-    plugin_commands = plugins.add_subparsers(dest="plugin_command", required=True)
-    plugin_commands.add_parser("list")
-    plugin_inspect = plugin_commands.add_parser("inspect")
-    plugin_inspect.add_argument("plugin_id")
-    plugin_commands.add_parser("doctor")
-    plugin_commands.add_parser("freeze")
+    components = subcommands.add_parser("components")
+    component_commands = components.add_subparsers(
+        dest="component_command", required=True
+    )
+    component_commands.add_parser("list")
+    component_inspect = component_commands.add_parser("inspect")
+    component_inspect.add_argument("component_id")
 
     checkpoint = subcommands.add_parser("checkpoint")
     checkpoint_commands = checkpoint.add_subparsers(
@@ -128,35 +104,24 @@ def main(argv: list[str] | None = None) -> int:
         simulation = _load_case(args.case)
         print(inspect_compiled(simulation.compile(), args.stage))
         return 0
-    if args.command == "plugins":
-        if args.plugin_command == "list":
-            print(json.dumps(_plugin_rows(load=False), indent=2, sort_keys=True))
+    if args.command == "components":
+        if args.component_command == "list":
+            print(json.dumps(_component_rows(), indent=2, sort_keys=True))
             return 0
-        if args.plugin_command == "doctor":
-            print(json.dumps(_plugin_rows(load=True), indent=2, sort_keys=True))
-            return 0
-        if args.plugin_command == "inspect":
+        if args.component_command == "inspect":
             matches = [
                 row
-                for row in _plugin_rows(load=True)
-                if row["manifest"]["plugin_id"] == args.plugin_id
-                or args.plugin_id in row["components"]
+                for row in _component_rows()
+                if row["component_id"] == args.component_id
             ]
             if len(matches) != 1:
                 raise RuntimeError(
-                    f"expected one installed plugin matching {args.plugin_id!r}; found {len(matches)}"
+                    f"expected one compiled component matching "
+                    f"{args.component_id!r}; found {len(matches)}"
                 )
-            print(json.dumps(matches[0], indent=2, sort_keys=True))
-            return 0
-        if args.plugin_command == "freeze":
-            print(
-                canonical_json(
-                    {
-                        "sdk": sdk_identity(),
-                        "plugins": PluginManager().software_records(),
-                    }
-                )
-            )
+            record = matches[0]
+            record["build"] = build_identity()
+            print(json.dumps(record, indent=2, sort_keys=True))
             return 0
     if args.command == "checkpoint" and args.checkpoint_command == "verify":
         if args.case:

@@ -1,7 +1,10 @@
 #pragma once
 
-#include <pyquokka/plugin_abi.hpp>
-#include <pyquokka/runtime_abi.hpp>
+#include <pyquokka/generated/build_identity.hpp>
+#include <pyquokka/source/v1/types.hpp>
+
+static_assert(PYQUOKKA_SOURCE_INTERFACE_VERSION == 1,
+              "this plugin source requires PyQuokka source interface v1");
 
 #include <algorithm>
 #include <array>
@@ -18,6 +21,14 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+namespace pyquokka::plugin {
+class Plugin;
+}
+
+namespace pyquokka::runtime {
+void register_compiled_plugin(plugin::Plugin const &plugin) noexcept;
+}
 
 namespace pyquokka::plugin {
 
@@ -595,9 +606,7 @@ private:
   friend class Component;
   ScheduleBuilder(GraphBuilder *builder, IntegratorContext const &context)
       : builder_(builder), max_level_(context.max_level()) {
-    if (builder_ == nullptr || builder_->api_version != 1 ||
-        builder_->struct_size < sizeof(GraphBuilder) ||
-        builder_->append == nullptr) {
+    if (builder_ == nullptr || builder_->append == nullptr) {
       throw std::invalid_argument("invalid graph builder");
     }
   }
@@ -1148,8 +1157,6 @@ inline void Component::prepare() const {
   for (auto const &v : exposed_fields_)
     lowered_exposed_fields_.push_back({v.name.c_str(), v.semantic_id.c_str()});
   lowered_contract_ = {
-      sizeof(pyquokka_component_contract_v1),
-      1,
       lowered_semantics_.empty() ? nullptr : lowered_semantics_.data(),
       lowered_semantics_.size(),
       lowered_fields_.empty() ? nullptr : lowered_fields_.data(),
@@ -1168,14 +1175,12 @@ inline void Component::prepare() const {
       lowered_exposed_fields_.size()};
   switch (kind_) {
   case PYQUOKKA_COMPONENT_OPERATOR_V1:
-    lowered_operator_api_ = {sizeof(pyquokka_operator_api_v1), 1,
-                             operator_callbacks_.timestep,
+    lowered_operator_api_ = {operator_callbacks_.timestep,
                              operator_callbacks_.advance};
     lowered_api_ = &lowered_operator_api_;
     break;
   case PYQUOKKA_COMPONENT_INTEGRATOR_V1:
-    lowered_integrator_api_ = {sizeof(pyquokka_integrator_api_v1), 1,
-                               integrator_callbacks_.expand};
+    lowered_integrator_api_ = {integrator_callbacks_.expand};
     lowered_api_ = &lowered_integrator_api_;
     break;
   case PYQUOKKA_COMPONENT_DIAGNOSTIC_V1:
@@ -1183,9 +1188,8 @@ inline void Component::prepare() const {
     for (auto const &v : diagnostic_result_names_)
       lowered_result_names_.push_back(v.c_str());
     lowered_diagnostic_api_v1_ = {
-        sizeof(pyquokka_diagnostic_api_v1), 1,
-        span(lowered_result_names_),        diagnostic_state_size_,
-        diagnostic_initialize_state_v1_,    diagnostic_evaluate_v1_};
+        span(lowered_result_names_), diagnostic_state_size_,
+        diagnostic_initialize_state_v1_, diagnostic_evaluate_v1_};
     lowered_api_ = &lowered_diagnostic_api_v1_;
     break;
   }
@@ -1193,50 +1197,44 @@ inline void Component::prepare() const {
 
 class Plugin {
 public:
+  Plugin(std::string id, std::string version)
+      : id_(std::move(id)), version_(std::move(version)) {
+    if (id_.empty() || version_.empty())
+      throw std::invalid_argument("source plugin identity must not be empty");
+  }
+  [[nodiscard]] std::string const &id() const noexcept { return id_; }
+  [[nodiscard]] std::string const &version() const noexcept { return version_; }
   Component &add(Component c) {
     components_.push_back(std::move(c));
     return components_.back();
   }
-  int register_with(pyquokka_plugin_registry_v1 *r) const {
-    if (!r || r->api_version != 1 ||
-        r->struct_size < sizeof(pyquokka_plugin_registry_v1) ||
-        !r->register_component)
-      return 1;
-    if (std::strcmp(pyquokka_runtime_sdk_build_id_v1(),
-                    PYQUOKKA_SDK_BUILD_ID) != 0)
-      return 2;
-    try {
-      for (auto const &c : components_) {
-        c.prepare();
-        pyquokka_component_v1 const v = {sizeof(pyquokka_component_v1),
-                                         1,
-                                         c.kind_,
-                                         c.id_.c_str(),
-                                         &c.lowered_contract_,
-                                         c.lowered_api_};
-        int s = r->register_component(r->context, &v);
-        if (s)
-          return s;
-      }
-    } catch (...) {
-      return 3;
+  void visit_components(
+      std::function<void(pyquokka_component_v1 const &)> const &visitor) const {
+    for (auto const &c : components_) {
+      c.prepare();
+      pyquokka_component_v1 const value = {
+          c.kind_, c.id_.c_str(), &c.lowered_contract_, c.lowered_api_};
+      visitor(value);
     }
-    return 0;
   }
 
 private:
+  std::string id_;
+  std::string version_;
   std::vector<Component> components_;
 };
 
 } // namespace pyquokka::plugin
 
-#define PYQUOKKA_PLUGIN(FACTORY)                                               \
-  extern "C" PYQUOKKA_EXPORT int pyquokka_register_plugin_v1(                  \
-      pyquokka_plugin_registry_v1 *registry) {                                 \
-    try {                                                                      \
-      static const ::pyquokka::plugin::Plugin definition = FACTORY();          \
-      return definition.register_with(registry);                               \
-    } catch (...) {                                                            \
-      return 3;                                                                \
-    }                                                                          \
+#define PYQUOKKA_DETAIL_JOIN_IMPL(LEFT, RIGHT) LEFT##RIGHT
+#define PYQUOKKA_DETAIL_JOIN(LEFT, RIGHT) PYQUOKKA_DETAIL_JOIN_IMPL(LEFT, RIGHT)
+#define PYQUOKKA_COMPILED_PLUGIN(FACTORY)                                      \
+  namespace {                                                                  \
+  [[maybe_unused]] const bool                                                  \
+      PYQUOKKA_DETAIL_JOIN(pyquokka_compiled_plugin_registered_,               \
+                           __COUNTER__) = [] {                                  \
+    static const ::pyquokka::plugin::Plugin definition = FACTORY();            \
+    ::pyquokka::runtime::register_compiled_plugin(definition);                 \
+    return true;                                                               \
+  }();                                                                         \
   }

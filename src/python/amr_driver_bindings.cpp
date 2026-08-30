@@ -121,8 +121,8 @@ pyquokka::runtime::AmrHierarchyConfig hierarchy_config(py::handle compiled) {
 class PythonAmrCore {
 public:
   // The core extracts everything it needs from the compiled simulation at
-  // construction; it does not retain the compiled object or, through it, the
-  // loaded plugin handles. The execution plan pins the plugin DSOs itself.
+  // construction; it does not retain the compiled object. Component invocation
+  // tables have the lifetime of the native extension.
   explicit PythonAmrCore(py::object compiled)
       : config_(hierarchy_config(compiled)),
         initializers_(initializer_bindings(compiled)),

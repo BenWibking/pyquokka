@@ -1,8 +1,9 @@
 # PyQuokka: a vibe-coded prototype of a next-generation multiphysics code
 
-This repository is an executable prototype of the typed graph compiler and
-federated native-plugin runtime specified in
-`pyquokka_graph_compiler_prototype_plan.md`.
+This repository is an executable prototype of a typed graph compiler and
+native AMR runtime. Physics operators, integrators, and diagnostics use a
+versioned source-plugin interface and are compiled into the PyQuokka native
+extension.
 
 The reference environment is managed by Pixi:
 
@@ -13,11 +14,11 @@ PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run run-example
 PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run run-vortex-2d
 ```
 
-The core SDK, upwind operator, Forward Euler integrator, and conserved-mass
-diagnostic are separate Python distributions. The 2D task additionally installs
-the vortex-Godunov operator. Each plugin builds an
-independent native DSO and advertises it through the `pyquokka.plugins` entry
-point group.
+One `pip install pyquokka` includes the upwind operator, Forward Euler
+integrator, and conserved-mass diagnostic. A 2D build also includes the
+vortex-Godunov operator. External plugins are source extensions: including one
+requires rebuilding the PyQuokka wheel rather than installing a separate
+binary package. See `docs/plugin-authoring.md`.
 
 The optional reference harness runs the 2D case to `t=0.1` beside a built
 AMReX `Advection_AmrCore` executable, compares the conserved sum, and uses

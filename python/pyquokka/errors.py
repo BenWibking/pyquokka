@@ -2,11 +2,7 @@ class PyQuokkaError(RuntimeError):
     """Base class for deterministic, user-facing PyQuokka failures."""
 
 
-class PluginError(PyQuokkaError):
-    pass
-
-
-class CompatibilityError(PluginError):
+class ComponentError(PyQuokkaError):
     pass
 
 
@@ -24,4 +20,3 @@ class CheckpointMismatchError(PyQuokkaError):
 
 class LeaseExpiredError(PyQuokkaError):
     pass
-

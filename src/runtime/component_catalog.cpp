@@ -1,55 +1,13 @@
-#include "plugin_catalog.hpp"
+#include "component_catalog.hpp"
 
-#include <pyquokka/generated/sdk_build_identity.hpp>
-#include <pyquokka/plugin_abi.hpp>
+#include <pyquokka/source/v1/plugin.hpp>
 
-#include <mpi.h>
-
-#include <dlfcn.h>
-
+#include <algorithm>
 #include <array>
-#include <cstdlib>
-#include <fstream>
-#include <regex>
 #include <stdexcept>
 
 namespace pyquokka::runtime {
 namespace {
-
-std::string read_file(std::string const &path) {
-  std::ifstream stream(path, std::ios::binary);
-  if (!stream)
-    throw std::runtime_error("plugin DSO does not exist: " + path);
-  return {std::istreambuf_iterator<char>(stream),
-          std::istreambuf_iterator<char>()};
-}
-
-std::string manifest_from_bytes(std::string const &bytes,
-                                std::string const &path) {
-  constexpr std::string_view begin = "PYQUOKKA_MANIFEST_V1_BEGIN\n";
-  constexpr std::string_view end = "\nPYQUOKKA_MANIFEST_V1_END";
-  auto const start = bytes.find(begin);
-  if (start == std::string::npos) {
-    throw std::runtime_error("plugin DSO has no embedded manifest: " + path);
-  }
-  auto const content = start + begin.size();
-  auto const finish = bytes.find(end, content);
-  if (finish == std::string::npos ||
-      bytes.find(begin, content) != std::string::npos) {
-    throw std::runtime_error("plugin DSO has an invalid embedded manifest: " +
-                             path);
-  }
-  return bytes.substr(content, finish - content);
-}
-
-std::string json_string(std::string const &json, std::string const &key) {
-  std::regex pattern("\\\"" + key + "\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
-  std::smatch match;
-  if (!std::regex_search(json, match, pattern)) {
-    throw std::runtime_error("plugin manifest is missing " + key);
-  }
-  return match[1].str();
-}
 
 std::vector<std::string> span_strings(pyquokka_string_span_v1 span) {
   if (span.size != 0 && span.data == nullptr) {
@@ -132,11 +90,8 @@ std::string parameter_kind(pyquokka_parameter_kind_v1 kind) {
 
 compiler::ComponentContract
 copy_contract(pyquokka_component_v1 const &component) {
-  if (component.contract == nullptr || component.contract->api_version != 1 ||
-      component.contract->struct_size <
-          sizeof(pyquokka_component_contract_v1)) {
-    throw std::runtime_error(
-        "plugin registered an incompatible typed contract");
+  if (component.contract == nullptr) {
+    throw std::runtime_error("compiled component has no typed contract");
   }
   auto const &source = *component.contract;
   compiler::ComponentContract result;
@@ -221,58 +176,9 @@ copy_contract(pyquokka_component_v1 const &component) {
   return result;
 }
 
-void verify_rank_hash(std::string const &hash) {
-  int initialized = 0;
-  MPI_Initialized(&initialized);
-  int finalized = 1;
-  MPI_Finalized(&finalized);
-  // MPI_Initialized stays true after MPI_Finalize, so a process that has
-  // already torn down MPI (for example between two in-process runs) must not
-  // issue further collectives.
-  if (initialized == 0 || finalized != 0)
-    return;
-  int size = 1;
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-  if (size <= 1)
-    return;
-  std::vector<char> hashes(static_cast<std::size_t>(size) * 64U);
-  MPI_Allgather(hash.data(), 64, MPI_CHAR, hashes.data(), 64, MPI_CHAR,
-                MPI_COMM_WORLD);
-  for (int rank = 0; rank < size; ++rank) {
-    if (std::string_view(hashes.data() + static_cast<std::size_t>(rank) * 64U,
-                         64) != hash) {
-      throw std::runtime_error("MPI ranks see different plugin DSO bytes");
-    }
-  }
-}
-
 struct RegistrationContext {
   std::map<std::string, LoadedComponent> components;
-  std::string error;
 };
-
-int accept_component(void *raw_context,
-                     pyquokka_component_v1 const *component) {
-  auto &context = *static_cast<RegistrationContext *>(raw_context);
-  try {
-    if (component == nullptr || component->api_version != 1 ||
-        component->struct_size < sizeof(pyquokka_component_v1)) {
-      return 2;
-    }
-    auto contract = copy_contract(*component);
-    if (context.components.contains(contract.component_id))
-      return 3;
-    auto const component_id = contract.component_id;
-    context.components.emplace(
-        component_id,
-        LoadedComponent{std::move(contract), reinterpret_cast<std::uintptr_t>(
-                                                 component->component_api)});
-    return 0;
-  } catch (std::exception const &error) {
-    context.error = error.what();
-    return 1;
-  }
-}
 
 compiler::Node resolved_node(pyquokka_graph_node_v1 const &source,
                              std::int64_t index) {
@@ -352,65 +258,72 @@ compiler::Node resolved_node(pyquokka_graph_node_v1 const &source,
 
 } // namespace
 
-LoadedPlugin::LoadedPlugin(std::string distribution_, std::string path_,
-                           std::string manifest_json_, std::string dso_sha256_,
-                           std::map<std::string, LoadedComponent> components_,
-                           void *handle)
-    : distribution(std::move(distribution_)), path(std::move(path_)),
-      manifest_json(std::move(manifest_json_)),
-      dso_sha256(std::move(dso_sha256_)), components(std::move(components_)),
-      handle_(handle) {}
+namespace {
+struct CompiledCatalog {
+  std::map<std::string, LoadedComponent> components;
+  std::vector<CompiledPluginRecord> plugins;
+  std::vector<std::string> errors;
+};
 
-LoadedPlugin::~LoadedPlugin() {
-  if (handle_ != nullptr)
-    dlclose(handle_);
+CompiledCatalog &catalog() {
+  static CompiledCatalog value;
+  return value;
+}
+} // namespace
+
+void register_compiled_plugin(plugin::Plugin const &plugin) noexcept {
+  RegistrationContext context;
+  auto &target = catalog();
+  if (std::any_of(target.plugins.begin(), target.plugins.end(),
+                  [&](auto const &record) { return record.id == plugin.id(); })) {
+    target.errors.push_back("duplicate source plugin " + plugin.id());
+    return;
+  }
+  try {
+    plugin.visit_components([&](pyquokka_component_v1 const &component) {
+      auto contract = copy_contract(component);
+      auto const component_id = contract.component_id;
+      if (!context.components
+               .emplace(component_id,
+                        LoadedComponent{
+                            std::move(contract),
+                            reinterpret_cast<std::uintptr_t>(
+                                component.component_api)})
+               .second) {
+        throw std::runtime_error("duplicate component " + component_id);
+      }
+    });
+  } catch (std::exception const &error) {
+    target.errors.push_back(error.what());
+    return;
+  } catch (...) {
+    target.errors.push_back("compiled plugin registration failed");
+    return;
+  }
+  for (auto &[component_id, component] : context.components) {
+    if (!target.components.emplace(component_id, std::move(component)).second) {
+      target.errors.push_back("duplicate compiled component " + component_id);
+    }
+  }
+  CompiledPluginRecord record{plugin.id(), plugin.version(), {}};
+  for (auto const &[component_id, component] : context.components) {
+    static_cast<void>(component);
+    record.components.push_back(component_id);
+  }
+  target.plugins.push_back(std::move(record));
 }
 
-std::shared_ptr<LoadedPlugin> load_plugin(std::string const &distribution,
-                                          std::string const &path) {
-  auto const bytes = read_file(path);
-  auto const manifest = manifest_from_bytes(bytes, path);
-  auto const sdk_build_id = json_string(manifest, "sdk_build_id");
-  auto const plugin_id = json_string(manifest, "plugin_id");
-  if (sdk_build_id != PYQUOKKA_SDK_BUILD_ID) {
-    throw std::runtime_error("plugin " + plugin_id + " was built for SDK " +
-                             sdk_build_id + "; runtime requires " +
-                             PYQUOKKA_SDK_BUILD_ID +
-                             " (rejected before loading)");
+std::map<std::string, LoadedComponent> const &compiled_components() {
+  auto const &source = catalog();
+  if (!source.errors.empty()) {
+    throw std::runtime_error(source.errors.front());
   }
-  auto const hash = compiler::sha256_hex(bytes);
-  verify_rank_hash(hash);
-  void *handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (handle == nullptr) {
-    throw std::runtime_error("failed to load plugin " + path + ": " +
-                             dlerror());
-  }
-  auto register_plugin = reinterpret_cast<pyquokka_register_plugin_fn_v1>(
-      dlsym(handle, "pyquokka_register_plugin_v1"));
-  if (register_plugin == nullptr) {
-    dlclose(handle);
-    throw std::runtime_error(path +
-                             " does not export pyquokka_register_plugin_v1");
-  }
-  RegistrationContext context;
-  pyquokka_plugin_registry_v1 registry{sizeof(registry), 1, &context,
-                                       accept_component};
-  int const status = register_plugin(&registry);
-  if (status != 0 || !context.error.empty()) {
-    dlclose(handle);
-    throw std::runtime_error(!context.error.empty()
-                                 ? context.error
-                                 : "plugin " + plugin_id +
-                                       " registration failed with status " +
-                                       std::to_string(status));
-  }
-  if (context.components.empty()) {
-    dlclose(handle);
-    throw std::runtime_error("plugin " + plugin_id +
-                             " registered no components");
-  }
-  return std::make_shared<LoadedPlugin>(distribution, path, manifest, hash,
-                                        std::move(context.components), handle);
+  return source.components;
+}
+
+std::vector<CompiledPluginRecord> const &compiled_plugin_records() {
+  static_cast<void>(compiled_components());
+  return catalog().plugins;
 }
 
 std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
@@ -421,9 +334,8 @@ std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
     throw std::runtime_error("integrator has a null API");
   auto const &api =
       *reinterpret_cast<pyquokka_integrator_api_v1 const *>(api_pointer);
-  if (api.api_version != 1 || api.struct_size < sizeof(api) ||
-      api.expand == nullptr) {
-    throw std::runtime_error("integrator registered an incompatible API");
+  if (api.expand == nullptr) {
+    throw std::runtime_error("compiled integrator has no expansion callback");
   }
   std::vector<pyquokka_graph_node_v1> logical;
   auto append = [](void *context, pyquokka_graph_node_v1 const *node) {
@@ -433,7 +345,7 @@ std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
         *node);
     return 0;
   };
-  pyquokka_graph_builder_v1 builder{sizeof(builder), 1, &logical, append};
+  pyquokka_graph_builder_v1 builder{&logical, append};
   int const status = api.expand(max_level, refinement_ratio,
                                 static_cast<int>(subcycling), &builder);
   if (status != 0) {

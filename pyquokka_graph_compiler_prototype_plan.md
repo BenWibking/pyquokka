@@ -1,5 +1,10 @@
 # Prototype Plan: PyQuokka Graph Compiler and Federated Plugin Runtime
 
+> **Superseded architecture:** this historical prototype plan describes the
+> removed binary-plugin system. The implemented architecture uses compiled
+> source plugins with no binary ABI. See `docs/architecture.md` and
+> `docs/plugin-authoring.md` for the current design.
+
 ## 1. Purpose
 
 This document specifies a minimal but end-to-end prototype of **PyQuokka**, a Python-configured, AMReX-based runtime for composing physics operators, time integrators, diagnostics, and initial conditions through typed semantic contracts.

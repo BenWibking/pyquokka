@@ -41,7 +41,7 @@ def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> Non
     assert (result.checkpoints[0] / "Level_1" / "CellState_old_H").is_file()
 
 
-def test_checkpoint_plugin_hash_mismatch_is_rejected_before_state_read(
+def test_checkpoint_build_identity_mismatch_is_rejected_before_state_read(
     tmp_path: Path,
 ) -> None:
     simulation = make_simulation(tmp_path / "run", steering=True)
@@ -49,7 +49,7 @@ def test_checkpoint_plugin_hash_mismatch_is_rejected_before_state_read(
     checkpoint = result.checkpoints[0]
     manifest_path = checkpoint / "SoftwareManifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["plugins"][0]["dso_sha256"] = "0" * 64
+    manifest["build_id"] = "0" * 64
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(CheckpointMismatchError, match="field data were not read"):
         verify_checkpoint(

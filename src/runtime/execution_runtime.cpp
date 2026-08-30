@@ -497,7 +497,7 @@ RunSession::restore(std::filesystem::path const &checkpoint) {
   auto const header = compiler::parse_json(record.header_json);
   int const schema =
       integer_value(member(header, "schema"), "checkpoint schema");
-  if (schema != 4) {
+  if (schema != 5) {
     throw std::runtime_error("unsupported checkpoint schema");
   }
 
