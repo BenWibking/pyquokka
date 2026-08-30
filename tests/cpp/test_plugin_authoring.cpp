@@ -2,6 +2,8 @@
 
 #include <cassert>
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -10,6 +12,7 @@ using namespace pyquokka::plugin;
 
 struct FirstComponent;
 struct SecondComponent;
+struct IntegratorComponent;
 
 int first_advances = 0;
 int second_advances = 0;
@@ -69,7 +72,46 @@ Plugin definition() {
                     ++second_advances;
                     return 0;
                   }));
+
+  auto &integrator =
+      plugin.add(Component::integrator_component<IntegratorComponent>(
+          "test:integrator",
+          [](IntegratorContext const &hierarchy, ScheduleBuilder &schedule) {
+            if (hierarchy.max_level() != 1 ||
+                hierarchy.refinement_ratio() != 2 || !hierarchy.subcycling()) {
+              throw std::invalid_argument("unsupported hierarchy");
+            }
+            auto const coarse = Timestep::coarse();
+            schedule.begin_coarse_step()
+                .maybe_regrid(0)
+                .zero_flux_register(0)
+                .fill_ghosts(0, TimePoint::start)
+                .advance(0, coarse)
+                .fill_patch(1, TimePoint::midpoint, true)
+                .advance(1, coarse.refined_by(2))
+                .commit_fine_substep(1)
+                .reflux(0)
+                .average_down(0)
+                .diagnostics()
+                .steering_safe_point()
+                .optional_checkpoint()
+                .commit_coarse_step();
+          }));
+  integrator.provides({Capability::service("SynchronizedAMRHierarchy")});
   return plugin;
+}
+
+struct NodeCapture {
+  std::vector<GraphNode> nodes;
+  bool reject = false;
+};
+
+int append_node(void *context, GraphNode const *node) {
+  auto &capture = *static_cast<NodeCapture *>(context);
+  if (capture.reject || node == nullptr)
+    return 1;
+  capture.nodes.push_back(*node);
+  return 0;
 }
 
 } // namespace
@@ -80,7 +122,7 @@ int main() {
                                           3, &capture_context, capture};
   auto plugin = definition();
   assert(plugin.register_with(&registry) == 0);
-  assert(capture_context.components.size() == 2);
+  assert(capture_context.components.size() == 3);
 
   auto const &component = capture_context.components[0];
   auto const &contract = *component.contract;
@@ -135,4 +177,49 @@ int main() {
   parameter.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V3;
   context.task_id = "shared";
   assert(first_api.dt_constraint({}, context, parameters) < 0.0);
+
+  auto const &integrator_api = *static_cast<pyquokka_integrator_api_v3 const *>(
+      capture_context.components[2].component_api);
+  NodeCapture nodes;
+  GraphBuilder builder{sizeof(GraphBuilder), 3, &nodes, append_node};
+  assert(integrator_api.expand(1, 2, 1, &builder) == 0);
+  assert(nodes.nodes.size() == 14);
+  assert(nodes.nodes[0].kind == PYQUOKKA_NODE_BEGIN_COARSE_STEP_V3);
+  assert(nodes.nodes[3].kind == PYQUOKKA_NODE_FILL_GHOSTS_V3);
+  assert(nodes.nodes[3].time == PYQUOKKA_TIME_T_V3);
+  assert(nodes.nodes[4].kind == PYQUOKKA_NODE_ADVANCE_V3);
+  assert(nodes.nodes[4].dt_divisor == 1);
+  assert(nodes.nodes[5].kind == PYQUOKKA_NODE_FILL_PATCH_V3);
+  assert(nodes.nodes[5].level == 1);
+  assert(nodes.nodes[5].time == PYQUOKKA_TIME_HALF_V3);
+  assert(nodes.nodes[5].coarse_temporal_interpolation == 1);
+  assert(nodes.nodes[6].kind == PYQUOKKA_NODE_ADVANCE_V3);
+  assert(nodes.nodes[6].dt_divisor == 2);
+  assert(nodes.nodes.back().kind == PYQUOKKA_NODE_COMMIT_COARSE_STEP_V3);
+  assert(nodes.nodes.back().level == 0);
+
+  assert(integrator_api.expand(1, 2, 2, &builder) != 0);
+  assert(integrator_api.expand(2, 2, 1, &builder) != 0);
+  assert(integrator_api.expand(1, 2, 1, nullptr) != 0);
+  GraphBuilder incompatible{0, 3, &nodes, append_node};
+  assert(integrator_api.expand(1, 2, 1, &incompatible) != 0);
+  nodes.reject = true;
+  assert(integrator_api.expand(1, 2, 1, &builder) != 0);
+
+  bool rejected_timestep = false;
+  try {
+    static_cast<void>(Timestep::coarse().refined_by(0));
+  } catch (std::invalid_argument const &) {
+    rejected_timestep = true;
+  }
+  assert(rejected_timestep);
+  rejected_timestep = false;
+  try {
+    auto const large =
+        Timestep::coarse().refined_by(std::numeric_limits<int>::max());
+    static_cast<void>(large.refined_by(2));
+  } catch (std::invalid_argument const &) {
+    rejected_timestep = true;
+  }
+  assert(rejected_timestep);
 }

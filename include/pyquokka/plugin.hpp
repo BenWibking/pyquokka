@@ -10,6 +10,7 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -437,6 +438,151 @@ private:
   std::size_t size_;
 };
 
+enum class TimePoint { none, start, midpoint, end };
+
+class Timestep {
+public:
+  [[nodiscard]] static Timestep coarse() { return Timestep(1); }
+  [[nodiscard]] Timestep refined_by(int refinement_ratio) const {
+    if (refinement_ratio <= 0 ||
+        divisor_ > std::numeric_limits<int>::max() / refinement_ratio) {
+      throw std::invalid_argument("invalid timestep refinement ratio");
+    }
+    return Timestep(divisor_ * refinement_ratio);
+  }
+
+private:
+  friend class ScheduleBuilder;
+  explicit Timestep(int divisor) : divisor_(divisor) {}
+  int divisor_;
+};
+
+class IntegratorContext {
+public:
+  IntegratorContext(int max_level, int refinement_ratio, bool subcycling)
+      : max_level_(max_level), refinement_ratio_(refinement_ratio),
+        subcycling_(subcycling) {}
+
+  [[nodiscard]] int max_level() const { return max_level_; }
+  [[nodiscard]] int refinement_ratio() const { return refinement_ratio_; }
+  [[nodiscard]] bool subcycling() const { return subcycling_; }
+
+private:
+  int max_level_;
+  int refinement_ratio_;
+  bool subcycling_;
+};
+
+class ScheduleBuilder {
+public:
+  ScheduleBuilder(ScheduleBuilder const &) = delete;
+  ScheduleBuilder &operator=(ScheduleBuilder const &) = delete;
+
+  ScheduleBuilder &begin_coarse_step() {
+    return append(PYQUOKKA_NODE_BEGIN_COARSE_STEP_V3);
+  }
+  ScheduleBuilder &maybe_regrid(int level) {
+    return append_interface(PYQUOKKA_NODE_MAYBE_REGRID_V3, level);
+  }
+  ScheduleBuilder &zero_flux_register(int level) {
+    return append_interface(PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V3, level);
+  }
+  ScheduleBuilder &fill_ghosts(int level, TimePoint time = TimePoint::none) {
+    return append_level(PYQUOKKA_NODE_FILL_GHOSTS_V3, level, time);
+  }
+  ScheduleBuilder &fill_patch(int level, TimePoint time = TimePoint::none,
+                              bool coarse_temporal_interpolation = false) {
+    require_fine_level(level);
+    return append(PYQUOKKA_NODE_FILL_PATCH_V3, level, time, 0,
+                  coarse_temporal_interpolation);
+  }
+  ScheduleBuilder &advance(int level, Timestep timestep,
+                           TimePoint time = TimePoint::none) {
+    return append_level(PYQUOKKA_NODE_ADVANCE_V3, level, time,
+                        timestep.divisor_);
+  }
+  ScheduleBuilder &commit_fine_substep(int level) {
+    require_fine_level(level);
+    return append(PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V3, level);
+  }
+  ScheduleBuilder &reflux(int level) {
+    return append_interface(PYQUOKKA_NODE_REFLUX_V3, level);
+  }
+  ScheduleBuilder &average_down(int level) {
+    return append_interface(PYQUOKKA_NODE_AVERAGE_DOWN_V3, level);
+  }
+  ScheduleBuilder &diagnostics() {
+    return append(PYQUOKKA_NODE_DIAGNOSTICS_V3);
+  }
+  ScheduleBuilder &steering_safe_point() {
+    return append(PYQUOKKA_NODE_STEERING_SAFE_POINT_V3);
+  }
+  ScheduleBuilder &optional_checkpoint() {
+    return append(PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V3);
+  }
+  ScheduleBuilder &commit_coarse_step() {
+    return append_level(PYQUOKKA_NODE_COMMIT_COARSE_STEP_V3, 0);
+  }
+
+private:
+  friend class Component;
+  ScheduleBuilder(GraphBuilder *builder, IntegratorContext const &context)
+      : builder_(builder), max_level_(context.max_level()) {
+    if (builder_ == nullptr || builder_->api_version != 3 ||
+        builder_->struct_size < sizeof(GraphBuilder) ||
+        builder_->append == nullptr) {
+      throw std::invalid_argument("invalid graph builder");
+    }
+  }
+  static pyquokka_time_point_v3 lower(TimePoint value) {
+    switch (value) {
+    case TimePoint::none:
+      return PYQUOKKA_TIME_NONE_V3;
+    case TimePoint::start:
+      return PYQUOKKA_TIME_T_V3;
+    case TimePoint::midpoint:
+      return PYQUOKKA_TIME_HALF_V3;
+    case TimePoint::end:
+      return PYQUOKKA_TIME_FULL_V3;
+    }
+    throw std::invalid_argument("invalid time point");
+  }
+  ScheduleBuilder &append_level(pyquokka_graph_node_kind_v3 kind, int level,
+                                TimePoint time = TimePoint::none,
+                                int dt_divisor = 0,
+                                bool coarse_interpolation = false) {
+    require_level(level);
+    return append(kind, level, time, dt_divisor, coarse_interpolation);
+  }
+  ScheduleBuilder &append_interface(pyquokka_graph_node_kind_v3 kind,
+                                    int level) {
+    require_level(level);
+    if (level >= max_level_)
+      throw std::invalid_argument("schedule interface has no finer level");
+    return append(kind, level);
+  }
+  void require_level(int level) const {
+    if (level < 0 || level > max_level_)
+      throw std::invalid_argument("schedule level is outside the hierarchy");
+  }
+  void require_fine_level(int level) const {
+    require_level(level);
+    if (level == 0)
+      throw std::invalid_argument("schedule operation requires a fine level");
+  }
+  ScheduleBuilder &append(pyquokka_graph_node_kind_v3 kind, int level = -1,
+                          TimePoint time = TimePoint::none, int dt_divisor = 0,
+                          bool coarse_interpolation = false) {
+    GraphNode const node{kind, level, lower(time), dt_divisor,
+                         coarse_interpolation ? 1 : 0};
+    if (builder_->append(builder_->context, &node) != 0)
+      throw std::runtime_error("graph builder rejected schedule node");
+    return *this;
+  }
+  GraphBuilder *builder_;
+  int max_level_;
+};
+
 class Task {
 public:
   explicit Task(std::string id) : id_(std::move(id)) {}
@@ -558,6 +704,17 @@ public:
     Component r(PYQUOKKA_COMPONENT_INTEGRATOR_V3, std::move(id));
     r.integrator_callbacks_ = c;
     return r;
+  }
+  template <class Tag>
+  static Component integrator_component(
+      std::string id,
+      std::function<void(IntegratorContext const &, ScheduleBuilder &)>
+          expand) {
+    Component result(PYQUOKKA_COMPONENT_INTEGRATOR_V3, std::move(id));
+    result.integrator_callbacks_ = {TypedAdapter<Tag>::expand};
+    result.integrator_expansion_ = std::move(expand);
+    result.bind_ = TypedAdapter<Tag>::bind;
+    return result;
   }
   static Component diagnostic_component(std::string id, DiagnosticCallbacks c) {
     Component r(PYQUOKKA_COMPONENT_DIAGNOSTIC_V3, std::move(id));
@@ -709,11 +866,22 @@ private:
       throw std::invalid_argument("missing diagnostic callback");
     return t->accumulate_(DiagnosticInvocation(r, m, v, p, a, n));
   }
+  int invoke_integrator(int max_level, int refinement_ratio, bool subcycling,
+                        GraphBuilder *builder) const {
+    if (!integrator_expansion_)
+      throw std::invalid_argument("missing integrator expansion");
+    IntegratorContext const context(max_level, refinement_ratio, subcycling);
+    ScheduleBuilder schedule(builder, context);
+    integrator_expansion_(context, schedule);
+    return 0;
+  }
   void prepare() const;
   pyquokka_component_kind_v3 kind_;
   std::string id_;
   OperatorCallbacks operator_callbacks_{};
   IntegratorCallbacks integrator_callbacks_{};
+  std::function<void(IntegratorContext const &, ScheduleBuilder &)>
+      integrator_expansion_;
   DiagnosticCallbacks diagnostic_callbacks_{};
   void (*bind_)(Component const *) = nullptr;
   std::vector<Semantic> semantics_;
@@ -763,6 +931,19 @@ template <class Tag> struct TypedAdapter {
                         std::size_t n) noexcept {
     try {
       return component ? component->invoke_accumulate(r, m, v, p, a, n) : 1;
+    } catch (...) {
+      return 1;
+    }
+  }
+  static int expand(int max_level, int refinement_ratio, int subcycling,
+                    GraphBuilder *builder) noexcept {
+    try {
+      if (subcycling != 0 && subcycling != 1)
+        return 1;
+      return component
+                 ? component->invoke_integrator(max_level, refinement_ratio,
+                                                subcycling != 0, builder)
+                 : 1;
     } catch (...) {
       return 1;
     }

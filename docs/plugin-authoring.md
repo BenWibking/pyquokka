@@ -25,18 +25,39 @@ find_package(PyQuokkaSDK 0.1.0 EXACT CONFIG REQUIRED
 target_link_libraries(my_plugin PRIVATE PyQuokka::PluginSDK)
 ```
 
-Include `pyquokka/plugin_abi.hpp`, embed exactly one manifest with
+Include `pyquokka/plugin.hpp`, embed exactly one manifest with
 `PYQUOKKA_EMBED_MANIFEST`, keep implementation functions hidden, and export
-only `pyquokka_register_plugin_v3`. Populate a
-`pyquokka_component_contract_v3` and register it through the supplied typed
-registry. The contract is authoritative metadata for that same native
-implementation; do not embed a JSON contract or a second kernel
-representation.
+only `pyquokka_register_plugin_v3` through `PYQUOKKA_PLUGIN`. Build components
+with the high-level authoring types; the SDK lowers them to the versioned C ABI.
+The contract is authoritative metadata for that same native implementation; do
+not embed a JSON contract or a second kernel representation.
 
-Integrator components implement `pyquokka_integrator_api_v3::expand` and append
-`pyquokka_graph_node_v3` values through `pyquokka_graph_builder_v3`. Node kinds,
-time points, levels, and timestep divisors are enums and integers checked by the
-C++ compiler, not strings interpreted by Python.
+Integrator components receive a typed hierarchy request and append operations
+through `ScheduleBuilder`. `Timestep` owns timestep subdivision and rejects
+invalid ratios or overflow:
+
+```cpp
+void expand(pyquokka::plugin::IntegratorContext const &hierarchy,
+            pyquokka::plugin::ScheduleBuilder &schedule) {
+  auto const coarse = pyquokka::plugin::Timestep::coarse();
+  schedule.begin_coarse_step()
+      .fill_ghosts(0)
+      .advance(0, coarse)
+      .diagnostics()
+      .steering_safe_point()
+      .optional_checkpoint()
+      .commit_coarse_step();
+}
+
+struct MyIntegrator;
+auto component =
+    pyquokka::plugin::Component::integrator_component<MyIntegrator>(
+        "org.example:integrator", expand);
+```
+
+The SDK Adapter lowers each operation immediately to the v3 graph-builder ABI.
+The compiler remains responsible for cross-node ordering, synchronization,
+checkpoint, and flux-accounting invariants.
 
 Numerical function-table entries receive SDK resolved-view types such as
 `RealCellReadView`, `RealCellWriteView`, and `RealFaceFluxView`. Face-flux views
