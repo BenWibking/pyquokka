@@ -5,16 +5,16 @@
 #include "amr_hierarchy.hpp"
 #include "runtime_environment.hpp"
 
-#include <AMReX_MFIter.H>
 #include <AMReX_BoxIterator.H>
+#include <AMReX_MFIter.H>
 #include <AMReX_TagBox.H>
 
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
 #include <algorithm>
-#include <memory>
 #include <array>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -24,8 +24,7 @@ namespace py = pybind11;
 namespace {
 
 template <typename T>
-std::array<T, AMREX_SPACEDIM> fixed_array(py::handle value,
-                                          char const *name) {
+std::array<T, AMREX_SPACEDIM> fixed_array(py::handle value, char const *name) {
   auto values = py::cast<std::vector<T>>(value);
   if (values.size() != AMREX_SPACEDIM) {
     throw std::runtime_error(std::string(name) +
@@ -54,28 +53,31 @@ std::optional<RefinementBinding> refinement_binding(py::handle compiled) {
   if (field.is_none()) {
     return std::nullopt;
   }
-  std::string const semantic_id = py::cast<std::string>(field);
+  std::string const semantic_type_id = py::cast<std::string>(field);
   for (auto storage : compiled.attr("execution_plan").attr("storage")) {
-    if (py::cast<std::string>(storage.attr("semantic_id")) == semantic_id &&
+    if (py::cast<std::string>(storage.attr("semantic_type_id")) ==
+            semantic_type_id &&
         py::cast<std::string>(storage.attr("bundle")) == "cell_state") {
-      return RefinementBinding{
-          py::cast<int>(storage.attr("component_offset")),
-          py::cast<int>(storage.attr("components")), callback};
+      return RefinementBinding{py::cast<int>(storage.attr("component_offset")),
+                               py::cast<int>(storage.attr("components")),
+                               callback};
     }
   }
   throw std::runtime_error("refinement field has no cell-state binding: " +
-                           semantic_id);
+                           semantic_type_id);
 }
 
 std::vector<InitializerBinding> initializer_bindings(py::handle compiled) {
   auto callbacks = py::cast<py::dict>(compiled.attr("initial_conditions"));
   std::vector<InitializerBinding> result;
   result.reserve(callbacks.size());
-  for (auto const &[semantic_handle, callback_handle] : callbacks) {
-    std::string const semantic_id = py::cast<std::string>(semantic_handle);
+  for (auto const &[semantic_type_handle, callback_handle] : callbacks) {
+    std::string const semantic_type_id =
+        py::cast<std::string>(semantic_type_handle);
     bool found = false;
     for (auto storage : compiled.attr("execution_plan").attr("storage")) {
-      if (py::cast<std::string>(storage.attr("semantic_id")) == semantic_id &&
+      if (py::cast<std::string>(storage.attr("semantic_type_id")) ==
+              semantic_type_id &&
           py::cast<std::string>(storage.attr("bundle")) == "cell_state") {
         result.push_back(InitializerBinding{
             py::cast<int>(storage.attr("component_offset")),
@@ -87,7 +89,7 @@ std::vector<InitializerBinding> initializer_bindings(py::handle compiled) {
     }
     if (!found) {
       throw std::runtime_error("initial condition has no cell-state binding: " +
-                               semantic_id);
+                               semantic_type_id);
     }
   }
   return result;
@@ -221,7 +223,8 @@ private:
       auto const component_stride = static_cast<py::ssize_t>(
           state[iterator].box().numPts() * sizeof(amrex::Real));
       auto values = state.array(iterator);
-      amrex::Real *pointer = &values(valid.smallEnd(), initializer.component_offset);
+      amrex::Real *pointer =
+          &values(valid.smallEnd(), initializer.component_offset);
       if (initializer.components > 1) {
         shape.push_back(initializer.components);
         strides.push_back(component_stride);
@@ -229,8 +232,7 @@ private:
       py::array array(py::dtype::of<amrex::Real>(), shape, strides, pointer,
                       state_view_owner);
       blocks.append(driver_module.attr("AMReXBlock")(
-          array, py::tuple(centers), py::make_tuple(lower, upper),
-          generation));
+          array, py::tuple(centers), py::make_tuple(lower, upper), generation));
     }
     py::object context = driver_module.attr("AMReXInitializationContext")(
         py::arg("level") = level, py::arg("time") = time,
@@ -286,9 +288,9 @@ private:
         auto const &index = cell();
         py::ssize_t offset = 0;
         for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-          offset += static_cast<py::ssize_t>(index[axis] -
-                                            domain.smallEnd(axis)) *
-                    info.strides[axis];
+          offset +=
+              static_cast<py::ssize_t>(index[axis] - domain.smallEnd(axis)) *
+              info.strides[axis];
         }
         auto const *tagged = reinterpret_cast<bool const *>(
             reinterpret_cast<char const *>(data) + offset);
@@ -304,8 +306,7 @@ private:
   }
 
   void tag_field_blocks(int level, amrex::Geometry const &geometry,
-                        amrex::MultiFab const &state,
-                        amrex::TagBoxArray &tags,
+                        amrex::MultiFab const &state, amrex::TagBoxArray &tags,
                         RefinementBinding const &binding) {
     auto driver_module = py::module_::import("pyquokka.amr_driver");
     py::object generation = driver_module.attr("_LeaseGeneration")();
@@ -342,7 +343,8 @@ private:
       auto const component_stride = static_cast<py::ssize_t>(
           state[iterator].box().numPts() * sizeof(amrex::Real));
       auto values = state.const_array(iterator);
-      amrex::Real const *pointer = &values(valid.smallEnd(), binding.component_offset);
+      amrex::Real const *pointer =
+          &values(valid.smallEnd(), binding.component_offset);
       if (binding.components > 1) {
         shape.push_back(binding.components);
         strides.push_back(component_stride);
@@ -358,22 +360,23 @@ private:
       binding.callback(context);
       std::size_t block_index = 0;
       for (amrex::MFIter iterator(tags); iterator.isValid(); ++iterator) {
-        py::array mask = py::cast<py::array>(
-            blocks[block_index++].attr("_tags"));
+        py::array mask =
+            py::cast<py::array>(blocks[block_index++].attr("_tags"));
         auto const info = mask.request();
         auto const valid = iterator.validbox();
         if (info.ndim != AMREX_SPACEDIM ||
             info.itemsize != static_cast<py::ssize_t>(sizeof(bool))) {
-          throw std::runtime_error("refinement block mask has an invalid shape");
+          throw std::runtime_error(
+              "refinement block mask has an invalid shape");
         }
         auto tag_values = tags.array(iterator);
         for (amrex::BoxIterator cell(valid); cell.ok(); ++cell) {
           auto const &index = cell();
           py::ssize_t offset = 0;
           for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-            offset += static_cast<py::ssize_t>(index[axis] -
-                                              valid.smallEnd(axis)) *
-                      info.strides[axis];
+            offset +=
+                static_cast<py::ssize_t>(index[axis] - valid.smallEnd(axis)) *
+                info.strides[axis];
           }
           auto const *tagged = reinterpret_cast<bool const *>(
               static_cast<char const *>(info.ptr) + offset);

@@ -19,23 +19,20 @@ int first_advances = 0;
 int second_advances = 0;
 
 Plugin definition() {
-  Semantic density("density");
+  Field density("density");
   density.dimensions("mass_per_volume")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
   RealParameter cfl("cfl", 0.8);
   cfl.mutable_at("AFTER_COARSE_STEP");
-  SemanticParameter selected_field("field", "density");
+  SemanticTypeParameter selected_field("field", "density");
 
   Plugin plugin("test.source", "1.0.0");
   auto &first =
       plugin.add(Component::operator_component<FirstComponent>("test:first"));
-  first.semantic(density)
-      .field(Field(density))
-      .owns({density})
-      .provides({Capability::field(density),
-                 Capability::explicit_advance(density),
+  first.field(density)
+      .provides({Capability::explicit_advance(density),
                  Capability::dt_constraint(density), Capability::flux(density)})
       .requirements({Capability::field(selected_field.resource())})
       .task(Task("shared")
@@ -125,18 +122,28 @@ int append_node(void *context, GraphNode const *node) {
 int main() {
   std::vector<pyquokka_component_v1> components;
   auto plugin = definition();
-  plugin.visit_components(
-      [&](pyquokka_component_v1 const &component) {
-        components.push_back(component);
-      });
+  plugin.visit_components([&](pyquokka_component_v1 const &component) {
+    components.push_back(component);
+  });
   assert(components.size() == 4);
 
   auto const &component = components[0];
   auto const &contract = *component.contract;
   assert(component.kind == PYQUOKKA_COMPONENT_OPERATOR_V1);
   assert(std::strcmp(component.component_id, "test:first") == 0);
-  assert(contract.semantic_count == 1);
+  assert(contract.semantic_type_count == 1);
   assert(contract.field_count == 1);
+  assert(std::strcmp(contract.semantic_types[0].id, "density") == 0);
+  assert(std::strcmp(contract.semantic_types[0].dimensions,
+                     "mass_per_volume") == 0);
+  assert(contract.semantic_types[0].centering == PYQUOKKA_CENTERING_CELL_V1);
+  assert(contract.semantic_types[0].persistence ==
+         PYQUOKKA_PERSISTENCE_CHECKPOINTED_V1);
+  assert(std::strcmp(contract.fields[0].semantic_type_id, "density") == 0);
+  assert(contract.fields[0].components == 1);
+  assert(contract.fields[0].centering == contract.semantic_types[0].centering);
+  assert(contract.fields[0].persistence ==
+         contract.semantic_types[0].persistence);
   assert(contract.task_count == 2);
   assert(contract.create_authority.size == 1);
   assert(std::strcmp(contract.create_authority.data[0], "next:density") == 0);

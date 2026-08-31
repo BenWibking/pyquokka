@@ -33,7 +33,7 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
 }
 
 int advance(pyquokka::plugin::OperatorInvocation const &invocation,
-            pyquokka::plugin::Semantic const &scalar,
+            pyquokka::plugin::Field const &scalar,
             pyquokka::plugin::RealVectorParameter<AMREX_SPACEDIM> const
                 &velocity_parameter,
             pyquokka::plugin::RealParameter const &cfl_parameter) {
@@ -92,18 +92,13 @@ struct UpwindComponent;
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
-  Semantic scalar("org.pyquokka.test.advected_scalar.cell_average@1");
+  Field scalar("org.pyquokka.test.advected_scalar.cell_average@1");
   scalar.dimensions("dimensionless")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
-  Semantic flux("org.pyquokka.test.advected_scalar.face_flux@1");
-  flux.dimensions("scalar_per_time")
-      .centering(Centering::face, "face_average")
-      .persistence(Persistence::transient)
-      .conservation_role("flux");
-  Semantic velocity_semantic("org.pyquokka.test.constant_advection_velocity@1");
-  velocity_semantic.shape({AMREX_SPACEDIM})
+  SemanticType velocity_type("org.pyquokka.test.constant_advection_velocity@1");
+  velocity_type.shape({AMREX_SPACEDIM})
       .dimensions("length_per_time")
       .centering(Centering::cell, "constant")
       .persistence(Persistence::transient);
@@ -118,13 +113,9 @@ pyquokka::plugin::Plugin plugin_definition() {
   Plugin plugin("org.pyquokka.advection", "0.1.0");
   auto &component = plugin.add(Component::operator_component<UpwindComponent>(
       "org.pyquokka.advection:upwind"));
-  component.semantic(scalar)
-      .semantic(flux)
-      .semantic(velocity_semantic)
-      .field(Field(scalar))
-      .owns({scalar})
-      .provides({Capability::field(scalar),
-                 Capability::service(velocity_semantic),
+  component.field(scalar)
+      .semantic_type(velocity_type)
+      .provides({Capability::service(velocity_type),
                  Capability::explicit_advance(scalar),
                  Capability::dt_constraint(scalar), Capability::flux(scalar)})
       .task(

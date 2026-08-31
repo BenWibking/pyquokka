@@ -91,7 +91,7 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
 }
 
 int advance(pyquokka::plugin::OperatorInvocation const &invocation,
-            pyquokka::plugin::Semantic const &scalar,
+            pyquokka::plugin::Field const &scalar,
             pyquokka::plugin::RealParameter const &cfl_parameter) {
   auto const cfl = invocation.get(cfl_parameter);
   auto const &context = invocation.context();
@@ -214,28 +214,19 @@ struct VortexComponent;
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
-  Semantic scalar("org.pyquokka.example.vortex.scalar.cell_average@1");
+  Field scalar("org.pyquokka.example.vortex.scalar.cell_average@1");
   scalar.dimensions("dimensionless")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
-  Semantic flux("org.pyquokka.example.vortex.scalar.face_flux@1");
-  flux.dimensions("scalar_per_time")
-      .centering(Centering::face, "face_average")
-      .persistence(Persistence::transient)
-      .conservation_role("flux");
   RealParameter cfl("cfl", 0.7);
   cfl.mutable_at("AFTER_COARSE_STEP");
 
   Plugin plugin("org.pyquokka.advection.vortex", "0.1.0");
   auto &component = plugin.add(Component::operator_component<VortexComponent>(
       "org.pyquokka.advection:vortex_godunov"));
-  component.semantic(scalar)
-      .semantic(flux)
-      .field(Field(scalar))
-      .owns({scalar})
-      .provides({Capability::field(scalar),
-                 Capability::explicit_advance(scalar),
+  component.field(scalar)
+      .provides({Capability::explicit_advance(scalar),
                  Capability::dt_constraint(scalar), Capability::flux(scalar)})
       .task(Task("AdvanceVortexScalar")
                 .reads({scalar})

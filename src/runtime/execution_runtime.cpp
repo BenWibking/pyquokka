@@ -256,10 +256,10 @@ RuntimeParameters runtime_parameters(ParameterMap const &parameters,
       }
       value.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V1;
       value.real_vector = {vector.size(), vector.data()};
-    } else if (auto const *semantic =
+    } else if (auto const *semantic_type =
                    std::get_if<std::string>(&binding.value.storage)) {
-      value.kind = PYQUOKKA_PARAMETER_SEMANTIC_V1;
-      value.semantic = semantic->c_str();
+      value.kind = PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1;
+      value.semantic_type = semantic_type->c_str();
     } else {
       continue;
     }
@@ -864,7 +864,7 @@ void RunSession::write_plotfile(int step, double time,
     for (int component = 0; component < binding.components; ++component) {
       auto const index = binding.component_offset + component;
       names[static_cast<std::size_t>(index)] =
-          binding.semantic_id +
+          binding.semantic_type_id +
           (binding.components == 1 ? "" : "_" + std::to_string(component));
     }
   }

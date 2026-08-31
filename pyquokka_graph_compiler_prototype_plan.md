@@ -44,7 +44,7 @@ A plugin provides one authoritative implementation of each operator. It may prov
 
 There is no automatic cross-plugin kernel fusion, no JIT source path, and no duplicate fallback implementation.
 
-### 2.3 Semantic resources are distinct from storage
+### 2.3 Semantic type resources are distinct from storage
 
 A field's semantic identity, ownership, and access permissions are independent of:
 
@@ -216,7 +216,7 @@ pyquokka-sdk/
 │   ├── ComputeHeaderTreeHash.cmake
 │   └── EmitSdkIdentity.cmake
 ├── include/pyquokka/
-│   ├── semantic_id.hpp
+│   ├── semantic_type_id.hpp
 │   ├── contracts.hpp
 │   ├── fields.hpp
 │   ├── operator.hpp
@@ -228,7 +228,7 @@ pyquokka-sdk/
 │   └── generated/sdk_build_identity.hpp
 ├── src/runtime/
 │   ├── plugin_loader.cpp
-│   ├── semantic_registry.cpp
+│   ├── semantic_type_registry.cpp
 │   ├── component_registry.cpp
 │   ├── field_registry.cpp
 │   ├── storage_planner.cpp
@@ -242,7 +242,7 @@ pyquokka-sdk/
 │   ├── simulation.py
 │   ├── amr_driver.py
 │   ├── graph/
-│   │   ├── semantic_ir.py
+│   │   ├── semantic_type_ir.py
 │   │   ├── resolved_ir.py
 │   │   ├── execution_ir.py
 │   │   ├── compiler.py
@@ -466,11 +466,11 @@ org.pyquokka.test.advected_scalar.face_flux@1
 org.pyquokka.test.conserved_mass@1
 ```
 
-A runtime `SemanticDescriptor` contains at least:
+A runtime `SemanticType` contains at least:
 
 ```cpp
-struct SemanticDescriptor {
-    SemanticId id;
+struct SemanticType {
+    SemanticTypeId id;
     SchemaVersion schema_version;
     ScalarType scalar_type;
     ValueShape shape;
@@ -598,7 +598,7 @@ A `FieldSchema` contains:
 
 ```cpp
 struct FieldSchema {
-    SemanticId semantic_id;
+    SemanticTypeId semantic_type_id;
     Centering centering;
     int components;
     ScalarType scalar_type;
@@ -1643,7 +1643,7 @@ All maps, component instances, parameters, and graph nodes need stable ordering.
 
 The mass diagnostic must mask coarse cells covered by fine grids. A naive sum of all levels would pass plugin tests while giving physically wrong diagnostics.
 
-### 24.6 Safe checkpoint semantics
+### 24.6 Safe checkpoint semantic_types
 
 Restricting checkpoints to synchronized coarse-step boundaries is a deliberate prototype simplification and should be enforced in the graph, not merely documented.
 

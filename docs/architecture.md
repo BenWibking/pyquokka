@@ -5,7 +5,7 @@ collects component choices and leaf callbacks, then passes one typed compile
 request into `pyquokka._native`. C++ validates and lowers that request through
 three deterministic forms:
 
-1. The semantic graph contains component instances, stable semantic IDs,
+1. The semantic graph contains component instances, stable semantic type IDs,
    ownership, capabilities, parameters, and callback registrations.
 2. The resolved graph contains versioned logical resources and coarse-grained
    operations such as `FillPatch`, `Advance`, `Reflux`, and `AverageDown`.

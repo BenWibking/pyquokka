@@ -26,7 +26,7 @@ class AccessMode(str, enum.Enum):
 
 
 @dataclass(frozen=True, order=True)
-class SemanticId:
+class SemanticTypeId:
     value: str
 
     def __post_init__(self) -> None:
@@ -40,8 +40,8 @@ class SemanticId:
 
 
 @dataclass(frozen=True)
-class SemanticDescriptor:
-    id: SemanticId
+class SemanticType:
+    id: SemanticTypeId
     scalar_type: str
     shape: tuple[int, ...]
     dimensions: str
@@ -51,9 +51,9 @@ class SemanticDescriptor:
     conservation_role: str
 
     @classmethod
-    def from_dict(cls, raw: dict[str, object]) -> "SemanticDescriptor":
+    def from_dict(cls, raw: dict[str, object]) -> "SemanticType":
         return cls(
-            id=SemanticId(str(raw["id"])),
+            id=SemanticTypeId(str(raw["id"])),
             scalar_type=str(raw["scalar_type"]),
             shape=tuple(int(item) for item in raw.get("shape", ())),
             dimensions=str(raw.get("dimensions", "dimensionless")),
@@ -66,7 +66,7 @@ class SemanticDescriptor:
 
 @dataclass(frozen=True)
 class FieldSchema:
-    semantic_id: SemanticId
+    semantic_type_id: SemanticTypeId
     centering: Centering
     components: int
     scalar_type: str
@@ -77,7 +77,7 @@ class FieldSchema:
     @classmethod
     def from_dict(cls, raw: dict[str, object]) -> "FieldSchema":
         return cls(
-            semantic_id=SemanticId(str(raw["semantic_id"])),
+            semantic_type_id=SemanticTypeId(str(raw["semantic_type_id"])),
             centering=Centering(str(raw["centering"])),
             components=int(raw["components"]),
             scalar_type=str(raw["scalar_type"]),
@@ -85,4 +85,3 @@ class FieldSchema:
             checkpoint_policy=str(raw["checkpoint_policy"]),
             transfer_policy=str(raw["transfer_policy"]),
         )
-

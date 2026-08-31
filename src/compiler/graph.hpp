@@ -62,7 +62,7 @@ struct TaskContract {
   bool requires_synchronized_hierarchy = false;
 };
 
-struct SemanticDescriptor {
+struct SemanticType {
   std::string id;
   std::string scalar_type;
   std::vector<int> shape;
@@ -72,11 +72,11 @@ struct SemanticDescriptor {
   std::string persistence;
   std::string conservation_role;
 
-  bool operator==(SemanticDescriptor const &) const = default;
+  bool operator==(SemanticType const &) const = default;
 };
 
 struct FieldSchema {
-  std::string semantic_id;
+  std::string semantic_type_id;
   std::string centering;
   int components = 0;
   std::string scalar_type;
@@ -96,7 +96,7 @@ struct ParameterPolicy {
 struct ComponentContract {
   std::string component_id;
   std::string kind;
-  std::vector<SemanticDescriptor> semantics;
+  std::vector<SemanticType> semantic_types;
   std::vector<FieldSchema> fields;
   std::vector<std::string> owns;
   std::vector<std::string> provides;
@@ -155,7 +155,7 @@ struct StorageBinding;
 // concrete level, and numeric time/timestep bindings in units of the coarse
 // step, so executors never re-parse symbolic strings.
 struct ResourceBinding {
-  std::string semantic_id;
+  std::string semantic_type_id;
   std::string bundle;
   int component_offset = 0;
   int components = 0;
@@ -193,7 +193,7 @@ bind_nodes(std::vector<Node> const &nodes,
            std::vector<StorageBinding> const &storage);
 
 struct StorageBinding {
-  std::string semantic_id;
+  std::string semantic_type_id;
   std::string bundle;
   int component_offset = 0;
   int components = 0;

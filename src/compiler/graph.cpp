@@ -129,7 +129,7 @@ bool value_matches_kind(Value const &value, std::string const &kind) {
                     std::holds_alternative<std::int64_t>(item.storage);
            });
   }
-  if (kind == "semantic") {
+  if (kind == "semantic_type") {
     return std::holds_alternative<std::string>(value.storage);
   }
   return false;
@@ -157,14 +157,14 @@ plan_storage(std::vector<ComponentInstance> const &instances,
              std::map<std::string, FieldSchema> const &fields) {
   std::vector<StorageBinding> result;
   std::map<std::tuple<std::string, std::string, std::string>, int> offsets;
-  for (auto const &[semantic_id, field] : fields) {
+  for (auto const &[semantic_type_id, field] : fields) {
     int footprint = 0;
     std::string reason = "no stencil consumers";
     for (auto const &instance : instances) {
       for (auto const &task : instance.contract.tasks) {
         bool const reads_field = std::any_of(
             task.reads.begin(), task.reads.end(), [&](std::string const &read) {
-              return resolve_resource(instance, read) == semantic_id;
+              return resolve_resource(instance, read) == semantic_type_id;
             });
         if (reads_field) {
           int const width = std::max(std::abs(task.footprint_lower),
@@ -183,7 +183,7 @@ plan_storage(std::vector<ComponentInstance> const &instances,
     int const offset = offsets[group];
     offsets[group] += field.components;
     result.push_back(StorageBinding{
-        semantic_id,
+        semantic_type_id,
         field.centering == "cell" && field.persistence == "checkpointed"
             ? "cell_state"
             : field.centering + "_" + field.persistence,
@@ -255,8 +255,8 @@ void validate_dependencies(std::vector<Node> const &nodes,
                              return !task.contributes.empty();
                            });
       });
-  std::vector<int> flux_debt(
-      static_cast<std::size_t>(finest_scheduled_level), 0);
+  std::vector<int> flux_debt(static_cast<std::size_t>(finest_scheduled_level),
+                             0);
   for (auto const &node : nodes) {
     if (node.kind == "ZeroFluxRegister") {
       if (!node.level || *node.level < 0 ||
@@ -342,24 +342,24 @@ ResourceBinding bind_resource(ComponentInstance const &instance,
                               std::string const &name,
                               std::vector<StorageBinding> const &storage,
                               bool face_flux) {
-  std::string semantic_id = resolve_resource(instance, name);
+  std::string semantic_type_id = resolve_resource(instance, name);
   for (std::string_view const prefix :
        {std::string_view("next:"), std::string_view("flux:")}) {
-    if (semantic_id.starts_with(prefix)) {
-      semantic_id.erase(0, prefix.size());
+    if (semantic_type_id.starts_with(prefix)) {
+      semantic_type_id.erase(0, prefix.size());
       break;
     }
   }
-  auto const found = std::find_if(storage.begin(), storage.end(),
-                                  [&](StorageBinding const &candidate) {
-                                    return candidate.semantic_id == semantic_id;
-                                  });
+  auto const found = std::find_if(
+      storage.begin(), storage.end(), [&](StorageBinding const &candidate) {
+        return candidate.semantic_type_id == semantic_type_id;
+      });
   if (found == storage.end()) {
     throw GraphFailure("cannot bind runtime resource " + name);
   }
-  return ResourceBinding{semantic_id, face_flux ? "face_flux" : found->bundle,
-                         found->component_offset, found->components,
-                         found->ghost_cells};
+  return ResourceBinding{
+      semantic_type_id, face_flux ? "face_flux" : found->bundle,
+      found->component_offset, found->components, found->ghost_cells};
 }
 
 std::vector<InvocationBinding>
@@ -772,17 +772,20 @@ Value StorageBinding::canonical() const {
   return Value::Object{
       {"bundle", bundle},         {"component_offset", component_offset},
       {"components", components}, {"ghost_cells", ghost_cells},
-      {"reason", reason},         {"semantic_id", semantic_id}};
+      {"reason", reason},         {"semantic_type_id", semantic_type_id}};
 }
 
 Value MeshConfiguration::canonical() const {
-  return Value::Object{
-      {"base_cells", numbers(base_cells)}, {"dimension", dimension},
-      {"lower", numbers(lower)},
-      {"max_grid_size", max_grid_size}, {"max_level", max_level},
-      {"periodic", numbers(periodic)},  {"refinement_ratio", refinement_ratio},
-      {"regrid_interval", regrid_interval}, {"subcycling", subcycling},
-      {"upper", numbers(upper)}};
+  return Value::Object{{"base_cells", numbers(base_cells)},
+                       {"dimension", dimension},
+                       {"lower", numbers(lower)},
+                       {"max_grid_size", max_grid_size},
+                       {"max_level", max_level},
+                       {"periodic", numbers(periodic)},
+                       {"refinement_ratio", refinement_ratio},
+                       {"regrid_interval", regrid_interval},
+                       {"subcycling", subcycling},
+                       {"upper", numbers(upper)}};
 }
 
 Value RuntimeParameterBinding::canonical() const {
@@ -799,7 +802,7 @@ Value ResourceBinding::canonical() const {
                        {"component_offset", component_offset},
                        {"components", components},
                        {"ghost_cells", ghost_cells},
-                       {"semantic_id", semantic_id}};
+                       {"semantic_type_id", semantic_type_id}};
 }
 
 Value InvocationBinding::canonical() const {
@@ -914,7 +917,7 @@ CompiledPlan compile(CompileInput const &input) {
       throw ContractFailure("compiled mesh configuration is invalid");
     }
   }
-  std::map<std::string, SemanticDescriptor> semantics;
+  std::map<std::string, SemanticType> semantic_types;
   std::map<std::string, FieldSchema> fields;
   std::map<std::string, std::vector<std::string>> owners;
   std::map<std::string, std::vector<std::string>> providers;
@@ -940,13 +943,13 @@ CompiledPlan compile(CompileInput const &input) {
                               policy->second.kind);
       }
     }
-    for (auto const &descriptor : instance.contract.semantics) {
-      auto const found = semantics.find(descriptor.id);
-      if (found != semantics.end() && found->second != descriptor) {
+    for (auto const &descriptor : instance.contract.semantic_types) {
+      auto const found = semantic_types.find(descriptor.id);
+      if (found != semantic_types.end() && found->second != descriptor) {
         throw ContractFailure("incompatible descriptors registered for " +
                               descriptor.id);
       }
-      semantics[descriptor.id] = descriptor;
+      semantic_types[descriptor.id] = descriptor;
     }
     for (auto const &field : instance.contract.fields) {
       if (field.scalar_type != "float64" || field.centering != "cell" ||
@@ -954,22 +957,22 @@ CompiledPlan compile(CompileInput const &input) {
         throw ContractFailure(
             "the native runtime currently supports checkpointed float64 "
             "cell fields only: " +
-            field.semantic_id);
+            field.semantic_type_id);
       }
       if (field.checkpoint_policy != "always" ||
           field.transfer_policy != "conservative_cell_average") {
         throw ContractFailure(
             "the native runtime does not implement field policy for " +
-            field.semantic_id);
+            field.semantic_type_id);
       }
-      auto const found = fields.find(field.semantic_id);
+      auto const found = fields.find(field.semantic_type_id);
       if (found != fields.end() && found->second != field) {
         throw ContractFailure("incompatible field schemas registered for " +
-                              field.semantic_id);
+                              field.semantic_type_id);
       }
-      fields[field.semantic_id] = field;
-      if (!semantics.contains(field.semantic_id)) {
-        throw ContractFailure("field " + field.semantic_id +
+      fields[field.semantic_type_id] = field;
+      if (!semantic_types.contains(field.semantic_type_id)) {
+        throw ContractFailure("field " + field.semantic_type_id +
                               " has no semantic descriptor");
       }
     }
@@ -988,7 +991,7 @@ CompiledPlan compile(CompileInput const &input) {
   if (operators == 0) {
     throw ContractFailure("a simulation requires at least one operator");
   }
-  for (auto const &[semantic_id, candidates] : owners) {
+  for (auto const &[semantic_type_id, candidates] : owners) {
     if (candidates.size() != 1) {
       std::string joined;
       for (auto const &candidate : candidates) {
@@ -996,7 +999,7 @@ CompiledPlan compile(CompileInput const &input) {
           joined += ", ";
         joined += candidate;
       }
-      throw ContractFailure(semantic_id + " must have one owner; found " +
+      throw ContractFailure(semantic_type_id + " must have one owner; found " +
                             joined);
     }
   }
@@ -1053,14 +1056,14 @@ CompiledPlan compile(CompileInput const &input) {
   }
 
   std::set<std::string> persistent;
-  for (auto const &[semantic_id, field] : fields) {
+  for (auto const &[semantic_type_id, field] : fields) {
     if (field.persistence == "checkpointed")
-      persistent.insert(semantic_id);
+      persistent.insert(semantic_type_id);
   }
   std::vector<std::string> missing;
-  for (auto const &semantic_id : persistent) {
-    if (!input.initial_conditions.contains(semantic_id))
-      missing.push_back(semantic_id);
+  for (auto const &semantic_type_id : persistent) {
+    if (!input.initial_conditions.contains(semantic_type_id))
+      missing.push_back(semantic_type_id);
   }
   if (!missing.empty()) {
     std::string joined;
@@ -1073,8 +1076,9 @@ CompiledPlan compile(CompileInput const &input) {
         "missing Python initial condition for persistent fields: " + joined);
   }
   if (input.refinement_field && !persistent.contains(*input.refinement_field)) {
-    throw ContractFailure("refinement policy references unknown persistent field " +
-                          *input.refinement_field);
+    throw ContractFailure(
+        "refinement policy references unknown persistent field " +
+        *input.refinement_field);
   }
   if (input.refinement_field && !input.refinement_policy) {
     throw ContractFailure("refinement field requires a refinement policy");
@@ -1100,11 +1104,12 @@ CompiledPlan compile(CompileInput const &input) {
         throw ContractFailure(instance.instance_id + "." + name +
                               " does not match declared kind " + policy.kind);
       }
-      if (policy.kind == "semantic") {
-        auto const &semantic = std::get<std::string>(value.storage);
-        if (!fields.contains(semantic)) {
+      if (policy.kind == "semantic_type") {
+        auto const &semantic_type_id = std::get<std::string>(value.storage);
+        if (!fields.contains(semantic_type_id)) {
           throw ContractFailure(instance.instance_id + "." + name +
-                                " references unknown field " + semantic);
+                                " references unknown field " +
+                                semantic_type_id);
         }
       }
       if (policy.kind != "null") {
@@ -1129,28 +1134,28 @@ CompiledPlan compile(CompileInput const &input) {
 
   Value::Array semantic_fields;
   std::vector<Value::Object> field_records;
-  for (auto const &[semantic_id, field] : fields) {
-    auto const owner = owners.at(semantic_id).front();
-    semantic_fields.emplace_back(
-        Value::Object{{"owner", owner}, {"semantic_id", semantic_id}});
+  for (auto const &[semantic_type_id, field] : fields) {
+    auto const owner = owners.at(semantic_type_id).front();
+    semantic_fields.emplace_back(Value::Object{
+        {"owner", owner}, {"semantic_type_id", semantic_type_id}});
     auto const binding = std::find_if(
         storage.begin(), storage.end(), [&](StorageBinding const &candidate) {
-          return candidate.semantic_id == semantic_id;
+          return candidate.semantic_type_id == semantic_type_id;
         });
     field_records.push_back({{"centering", field.centering},
                              {"checkpoint_policy", field.checkpoint_policy},
                              {"components", field.components},
                              {"persistence", field.persistence},
                              {"scalar_type", field.scalar_type},
-                             {"semantic_id", semantic_id},
+                             {"semantic_type_id", semantic_type_id},
                              {"storage", binding->canonical()},
                              {"transfer_policy", field.transfer_policy}});
   }
 
   Value::Array initial;
-  for (auto const &[semantic_id, callback] : input.initial_conditions) {
-    initial.emplace_back(
-        Value::Object{{"callback", callback}, {"semantic_id", semantic_id}});
+  for (auto const &[semantic_type_id, callback] : input.initial_conditions) {
+    initial.emplace_back(Value::Object{{"callback", callback},
+                                       {"semantic_type_id", semantic_type_id}});
   }
   Value::Array steering;
   for (auto const &handler : input.steering_handlers)

@@ -18,7 +18,7 @@ def inspect_compiled(compiled: CompiledSimulation, stage: str) -> str:
         for binding in compiled.execution_plan.storage:
             lines.extend(
                 [
-                    f"Field {binding.semantic_id}",
+                    f"Field {binding.semantic_type_id}",
                     f"  storage: {binding.bundle} component {binding.component_offset}",
                     f"  allocated ghosts: {binding.ghost_cells}",
                     f"  reason: {binding.reason}",

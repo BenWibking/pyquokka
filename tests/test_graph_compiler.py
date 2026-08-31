@@ -101,7 +101,7 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
     invocation = advances[0].invocations[0]
     assert invocation.instance_id.endswith("advection:upwind#0")
     assert invocation.task_id == "UpwindAdvance"
-    assert invocation.reads[0].semantic_id.endswith("cell_average@1")
+    assert invocation.reads[0].semantic_type_id.endswith("cell_average@1")
     assert invocation.reads[0].bundle == "cell_state"
     assert invocation.reads[0].component_offset == 0
     assert invocation.creates[0].bundle == "cell_state"
@@ -111,8 +111,8 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
         "diagnostic:conserved_mass#0"
     )
     assert diagnostics[0].invocations[0].reads[0].bundle == "cell_state"
-    assert diagnostics[0].invocations[0].reads[0].semantic_id == (
-        invocation.reads[0].semantic_id
+    assert diagnostics[0].invocations[0].reads[0].semantic_type_id == (
+        invocation.reads[0].semantic_type_id
     )
     assert diagnostics[0].invocations[0].task_id == "ConservedMass"
     steering = [node for node in bound if node.op == "SteeringSafePoint"]

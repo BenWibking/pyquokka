@@ -44,7 +44,7 @@ enum pyquokka_persistence_v1 : std::uint32_t {
   PYQUOKKA_PERSISTENCE_TRANSIENT_V1 = 2,
 };
 
-struct pyquokka_semantic_descriptor_v1 {
+struct pyquokka_semantic_type_v1 {
   const char *id;
   const char *scalar_type;
   pyquokka_int_span_v1 shape;
@@ -56,7 +56,7 @@ struct pyquokka_semantic_descriptor_v1 {
 };
 
 struct pyquokka_field_schema_v1 {
-  const char *semantic_id;
+  const char *semantic_type_id;
   pyquokka_centering_v1 centering;
   int components;
   const char *scalar_type;
@@ -81,7 +81,7 @@ enum pyquokka_parameter_kind_v1 : std::uint32_t {
   PYQUOKKA_PARAMETER_INT_V1 = 1,
   PYQUOKKA_PARAMETER_REAL_V1 = 2,
   PYQUOKKA_PARAMETER_REAL_VECTOR_V1 = 3,
-  PYQUOKKA_PARAMETER_SEMANTIC_V1 = 4,
+  PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1 = 4,
 };
 
 struct pyquokka_parameter_v1 {
@@ -90,7 +90,7 @@ struct pyquokka_parameter_v1 {
   std::int64_t default_int;
   amrex::Real default_real;
   pyquokka_real_span_v1 default_real_vector;
-  const char *default_semantic;
+  const char *default_semantic_type;
   const char *mutable_at;
 };
 
@@ -100,7 +100,7 @@ struct pyquokka_runtime_parameter_value_v1 {
   std::int64_t integer;
   amrex::Real real;
   pyquokka_real_span_v1 real_vector;
-  const char *semantic;
+  const char *semantic_type;
 };
 
 struct pyquokka_runtime_parameters_v1 {
@@ -109,17 +109,17 @@ struct pyquokka_runtime_parameters_v1 {
 };
 
 struct pyquokka_named_cell_read_view_v1 {
-  const char *semantic_id;
+  const char *semantic_type_id;
   pyquokka::RealCellReadView view;
 };
 
 struct pyquokka_named_cell_write_view_v1 {
-  const char *semantic_id;
+  const char *semantic_type_id;
   pyquokka::RealCellWriteView view;
 };
 
 struct pyquokka_named_face_flux_view_v1 {
-  const char *semantic_id;
+  const char *semantic_type_id;
   pyquokka::RealFaceFluxView view;
 };
 
@@ -166,7 +166,7 @@ struct pyquokka_operator_api_v1 {
 // plugin once. The plugin owns its AMReX device reduction and any required
 // rank reduction. All pointers are borrowed for the duration of evaluate.
 struct pyquokka_named_multifab_read_v1 {
-  const char *semantic_id;
+  const char *semantic_type_id;
   // A callback-scoped alias containing only the resolved field components.
   const amrex::MultiFab *values;
   int component_offset;
@@ -213,12 +213,12 @@ struct pyquokka_diagnostic_api_v1 {
 
 struct pyquokka_exposed_field_v1 {
   const char *name;
-  const char *semantic_id;
+  const char *semantic_type_id;
 };
 
 struct pyquokka_component_contract_v1 {
-  const pyquokka_semantic_descriptor_v1 *semantics;
-  std::size_t semantic_count;
+  const pyquokka_semantic_type_v1 *semantic_types;
+  std::size_t semantic_type_count;
   const pyquokka_field_schema_v1 *fields;
   std::size_t field_count;
   pyquokka_string_span_v1 owns;

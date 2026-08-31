@@ -28,11 +28,30 @@ pyquokka::plugin::Plugin plugin_definition() {
 PYQUOKKA_COMPILED_PLUGIN(plugin_definition)
 ```
 
-Source interface version 1 retains the existing typed authoring model:
-`Semantic`, `Resource`, `Task`, `Capability`, typed parameters,
+Source interface version 1 defines the current typed authoring model: `Field`,
+`SemanticType`, `Resource`, `Task`, `Capability`, typed parameters,
 `OperatorInvocation`, `ScheduleBuilder`, diagnostic hierarchy views, and AMReX
-resolved views. Breaking source changes require a new major-versioned include
-directory. A mismatched requested version is rejected at CMake configure time.
+resolved views. During the prototype, the in-tree plugins migrate with breaking
+source-interface changes. A mismatched requested version is rejected at CMake
+configure time.
+
+`Field` is the authoritative declaration for stored state. It combines a
+semantic type identity with its storage schema:
+
+```cpp
+Field density("org.example.density.cell_average@1");
+density.dimensions("mass_per_volume")
+    .centering(Centering::cell, "cell_average")
+    .persistence(Persistence::checkpointed)
+    .conservation_role("conserved");
+
+component.field(density);
+```
+
+Registering the field also registers its semantic type, ownership, storage
+schema, and `field:` capability. Tasks refer to the same typed handle with
+`density.resource()`, `density.next()`, and `density.flux()`. Use a standalone
+`SemanticType` for non-field concepts such as services and diagnostic results.
 
 Numerical traversal must use AMReX execution primitives. Pointwise work uses
 `amrex::ParallelFor`; reductions use AMReX reduction types and the required MPI

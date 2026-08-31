@@ -64,10 +64,10 @@ compiler::Value parameter_default(pyquokka_parameter_v1 const &value) {
     }
     return result;
   }
-  case PYQUOKKA_PARAMETER_SEMANTIC_V1:
-    return value.default_semantic == nullptr
+  case PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1:
+    return value.default_semantic_type == nullptr
                ? compiler::Value(nullptr)
-               : compiler::Value(value.default_semantic);
+               : compiler::Value(value.default_semantic_type);
   }
   throw std::runtime_error("plugin parameter has an invalid default kind");
 }
@@ -82,8 +82,8 @@ std::string parameter_kind(pyquokka_parameter_kind_v1 kind) {
     return "real";
   case PYQUOKKA_PARAMETER_REAL_VECTOR_V1:
     return "real_vector";
-  case PYQUOKKA_PARAMETER_SEMANTIC_V1:
-    return "semantic";
+  case PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1:
+    return "semantic_type";
   }
   throw std::runtime_error("plugin parameter has an invalid kind");
 }
@@ -112,27 +112,28 @@ copy_contract(pyquokka_component_v1 const &component) {
   default:
     throw std::runtime_error("plugin registered an invalid component kind");
   }
-  if (source.semantic_count != 0 && source.semantics == nullptr) {
-    throw std::runtime_error("plugin contract contains a null semantics array");
+  if (source.semantic_type_count != 0 && source.semantic_types == nullptr) {
+    throw std::runtime_error(
+        "plugin contract contains a null semantic_types array");
   }
-  for (std::size_t index = 0; index < source.semantic_count; ++index) {
-    auto const &item = source.semantics[index];
+  for (std::size_t index = 0; index < source.semantic_type_count; ++index) {
+    auto const &item = source.semantic_types[index];
     std::vector<int> shape;
     if (item.shape.size != 0 && item.shape.data == nullptr) {
-      throw std::runtime_error("plugin semantic contains a null shape");
+      throw std::runtime_error("plugin semantic type contains a null shape");
     }
     shape.assign(item.shape.data, item.shape.data + item.shape.size);
-    result.semantics.push_back({item.id, item.scalar_type, std::move(shape),
-                                item.dimensions, centering(item.centering),
-                                item.sampling, persistence(item.persistence),
-                                item.conservation_role});
+    result.semantic_types.push_back(
+        {item.id, item.scalar_type, std::move(shape), item.dimensions,
+         centering(item.centering), item.sampling,
+         persistence(item.persistence), item.conservation_role});
   }
   if (source.field_count != 0 && source.fields == nullptr) {
     throw std::runtime_error("plugin contract contains a null field array");
   }
   for (std::size_t index = 0; index < source.field_count; ++index) {
     auto const &item = source.fields[index];
-    result.fields.push_back({item.semantic_id, centering(item.centering),
+    result.fields.push_back({item.semantic_type_id, centering(item.centering),
                              item.components, item.scalar_type,
                              persistence(item.persistence),
                              item.checkpoint_policy, item.transfer_policy});
@@ -171,7 +172,7 @@ copy_contract(pyquokka_component_v1 const &component) {
   }
   for (std::size_t index = 0; index < source.exposed_field_count; ++index) {
     auto const &item = source.exposed_fields[index];
-    result.exposed_fields.emplace(item.name, item.semantic_id);
+    result.exposed_fields.emplace(item.name, item.semantic_type_id);
   }
   return result;
 }
@@ -274,8 +275,9 @@ CompiledCatalog &catalog() {
 void register_compiled_plugin(plugin::Plugin const &plugin) noexcept {
   RegistrationContext context;
   auto &target = catalog();
-  if (std::any_of(target.plugins.begin(), target.plugins.end(),
-                  [&](auto const &record) { return record.id == plugin.id(); })) {
+  if (std::any_of(
+          target.plugins.begin(), target.plugins.end(),
+          [&](auto const &record) { return record.id == plugin.id(); })) {
     target.errors.push_back("duplicate source plugin " + plugin.id());
     return;
   }
@@ -285,10 +287,9 @@ void register_compiled_plugin(plugin::Plugin const &plugin) noexcept {
       auto const component_id = contract.component_id;
       if (!context.components
                .emplace(component_id,
-                        LoadedComponent{
-                            std::move(contract),
-                            reinterpret_cast<std::uintptr_t>(
-                                component.component_api)})
+                        LoadedComponent{std::move(contract),
+                                        reinterpret_cast<std::uintptr_t>(
+                                            component.component_api)})
                .second) {
         throw std::runtime_error("duplicate component " + component_id);
       }

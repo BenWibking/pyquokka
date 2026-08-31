@@ -11,9 +11,9 @@
 
 #include "amr_driver_bindings.hpp"
 #include "checkpoint_bindings.hpp"
+#include "component_catalog.hpp"
 #include "execution_bindings.hpp"
 #include "graph.hpp"
-#include "component_catalog.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -32,7 +32,7 @@ using pyquokka::compiler::ComponentInstance;
 using pyquokka::compiler::FieldSchema;
 using pyquokka::compiler::Node;
 using pyquokka::compiler::ParameterPolicy;
-using pyquokka::compiler::SemanticDescriptor;
+using pyquokka::compiler::SemanticType;
 using pyquokka::compiler::TaskContract;
 using pyquokka::compiler::Value;
 
@@ -110,9 +110,9 @@ ComponentContract contract_from_python(py::dict raw) {
   ComponentContract result;
   result.component_id = py::cast<std::string>(raw["component_id"]);
   result.kind = py::cast<std::string>(raw["kind"]);
-  for (auto item : py::reinterpret_borrow<py::list>(raw["semantics"])) {
+  for (auto item : py::reinterpret_borrow<py::list>(raw["semantic_types"])) {
     auto descriptor = py::cast<py::dict>(item);
-    SemanticDescriptor value;
+    SemanticType value;
     value.id = py::cast<std::string>(descriptor["id"]);
     value.scalar_type = py::cast<std::string>(descriptor["scalar_type"]);
     value.shape = py::cast<std::vector<int>>(descriptor["shape"]);
@@ -122,12 +122,12 @@ ComponentContract contract_from_python(py::dict raw) {
     value.persistence = py::cast<std::string>(descriptor["persistence"]);
     value.conservation_role =
         py::cast<std::string>(descriptor["conservation_role"]);
-    result.semantics.push_back(std::move(value));
+    result.semantic_types.push_back(std::move(value));
   }
   for (auto item : py::reinterpret_borrow<py::list>(raw["fields"])) {
     auto field = py::cast<py::dict>(item);
     result.fields.push_back(
-        FieldSchema{py::cast<std::string>(field["semantic_id"]),
+        FieldSchema{py::cast<std::string>(field["semantic_type_id"]),
                     py::cast<std::string>(field["centering"]),
                     py::cast<int>(field["components"]),
                     py::cast<std::string>(field["scalar_type"]),
@@ -158,10 +158,10 @@ ComponentContract contract_from_python(py::dict raw) {
                         value_from_python(policy["default"]),
                         optional_string(policy["mutable_at"])});
   }
-  for (auto const &[name, semantic_id] :
+  for (auto const &[name, semantic_type_id] :
        py::cast<py::dict>(raw["exposed_fields"])) {
     result.exposed_fields.emplace(py::cast<std::string>(name),
-                                  py::cast<std::string>(semantic_id));
+                                  py::cast<std::string>(semantic_type_id));
   }
   return result;
 }
@@ -215,9 +215,9 @@ CompileInput compile_input_from_python(py::dict raw) {
           py::cast<std::uintptr_t>(component["api_pointer"]));
     }
   }
-  for (auto const &[semantic_id, callback] :
+  for (auto const &[semantic_type_id, callback] :
        py::cast<py::dict>(raw["initial_conditions"])) {
-    input.initial_conditions.emplace(py::cast<std::string>(semantic_id),
+    input.initial_conditions.emplace(py::cast<std::string>(semantic_type_id),
                                      py::cast<std::string>(callback));
   }
   input.refinement_policy = optional_string(raw["refinement_policy"]);
@@ -238,9 +238,9 @@ CompileInput compile_input_from_python(py::dict raw) {
 }
 
 py::dict contract_to_python(ComponentContract const &contract) {
-  py::list semantics;
-  for (auto const &item : contract.semantics) {
-    semantics.append(
+  py::list semantic_types;
+  for (auto const &item : contract.semantic_types) {
+    semantic_types.append(
         py::dict("id"_a = item.id, "scalar_type"_a = item.scalar_type,
                  "shape"_a = item.shape, "dimensions"_a = item.dimensions,
                  "centering"_a = item.centering, "sampling"_a = item.sampling,
@@ -250,9 +250,9 @@ py::dict contract_to_python(ComponentContract const &contract) {
   py::list fields;
   for (auto const &item : contract.fields) {
     fields.append(py::dict(
-        "semantic_id"_a = item.semantic_id, "centering"_a = item.centering,
-        "components"_a = item.components, "scalar_type"_a = item.scalar_type,
-        "persistence"_a = item.persistence,
+        "semantic_type_id"_a = item.semantic_type_id,
+        "centering"_a = item.centering, "components"_a = item.components,
+        "scalar_type"_a = item.scalar_type, "persistence"_a = item.persistence,
         "checkpoint_policy"_a = item.checkpoint_policy,
         "transfer_policy"_a = item.transfer_policy));
   }
@@ -276,11 +276,11 @@ py::dict contract_to_python(ComponentContract const &contract) {
             policy.mutable_at ? py::cast(*policy.mutable_at) : py::none());
   }
   py::dict exposed_fields;
-  for (auto const &[name, semantic_id] : contract.exposed_fields) {
-    exposed_fields[py::str(name)] = semantic_id;
+  for (auto const &[name, semantic_type_id] : contract.exposed_fields) {
+    exposed_fields[py::str(name)] = semantic_type_id;
   }
   return py::dict(
-      "kind"_a = contract.kind, "semantics"_a = std::move(semantics),
+      "kind"_a = contract.kind, "semantic_types"_a = std::move(semantic_types),
       "fields"_a = std::move(fields), "owns"_a = contract.owns,
       "provides"_a = contract.provides, "requires"_a = contract.requirements,
       "authority"_a = py::dict("create"_a = contract.create_authority,
@@ -347,8 +347,8 @@ PYBIND11_MODULE(_native, module) {
         return value_to_python(value.canonical());
       });
   py::class_<pyquokka::compiler::StorageBinding>(module, "StorageBinding")
-      .def_readonly("semantic_id",
-                    &pyquokka::compiler::StorageBinding::semantic_id)
+      .def_readonly("semantic_type_id",
+                    &pyquokka::compiler::StorageBinding::semantic_type_id)
       .def_readonly("bundle", &pyquokka::compiler::StorageBinding::bundle)
       .def_readonly("component_offset",
                     &pyquokka::compiler::StorageBinding::component_offset)
@@ -410,8 +410,8 @@ PYBIND11_MODULE(_native, module) {
             return value.mutable_at ? py::cast(*value.mutable_at) : py::none();
           });
   py::class_<pyquokka::compiler::ResourceBinding>(module, "ResourceBinding")
-      .def_readonly("semantic_id",
-                    &pyquokka::compiler::ResourceBinding::semantic_id)
+      .def_readonly("semantic_type_id",
+                    &pyquokka::compiler::ResourceBinding::semantic_type_id)
       .def_readonly("bundle", &pyquokka::compiler::ResourceBinding::bundle)
       .def_readonly("component_offset",
                     &pyquokka::compiler::ResourceBinding::component_offset)
@@ -497,10 +497,10 @@ PYBIND11_MODULE(_native, module) {
     py::list result;
     for (auto const &[component_id, component] :
          pyquokka::runtime::compiled_components()) {
-      result.append(py::dict("component_id"_a = component_id,
-                             "contract"_a =
-                                 contract_to_python(component.contract),
-                             "api_pointer"_a = component.api_pointer));
+      result.append(
+          py::dict("component_id"_a = component_id,
+                   "contract"_a = contract_to_python(component.contract),
+                   "api_pointer"_a = component.api_pointer));
     }
     return result;
   });

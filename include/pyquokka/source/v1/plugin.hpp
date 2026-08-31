@@ -24,7 +24,8 @@ static_assert(PYQUOKKA_SOURCE_INTERFACE_VERSION == 1,
 
 namespace pyquokka::plugin {
 class Plugin;
-}
+class Field;
+} // namespace pyquokka::plugin
 
 namespace pyquokka::runtime {
 void register_compiled_plugin(plugin::Plugin const &plugin) noexcept;
@@ -49,7 +50,7 @@ class Resource {
 public:
   explicit Resource(std::string wire_name) : wire_name_(std::move(wire_name)) {}
   [[nodiscard]] std::string const &wire_name() const { return wire_name_; }
-  [[nodiscard]] std::string semantic_id() const {
+  [[nodiscard]] std::string semantic_type_id() const {
     for (auto prefix : {std::string_view("next:"), std::string_view("flux:")})
       if (wire_name_.starts_with(prefix))
         return wire_name_.substr(prefix.size());
@@ -60,36 +61,36 @@ private:
   std::string wire_name_;
 };
 
-class Semantic {
+class SemanticType {
 public:
-  explicit Semantic(std::string id) : id_(std::move(id)) {}
+  explicit SemanticType(std::string id) : id_(std::move(id)) {}
   [[nodiscard]] std::string const &id() const { return id_; }
   [[nodiscard]] Resource resource() const { return Resource(id_); }
   [[nodiscard]] Resource next() const { return Resource("next:" + id_); }
   [[nodiscard]] Resource flux() const { return Resource("flux:" + id_); }
   operator Resource() const { return resource(); }
-  Semantic &scalar_type(std::string value) {
+  SemanticType &scalar_type(std::string value) {
     scalar_type_ = std::move(value);
     return *this;
   }
-  Semantic &shape(std::initializer_list<int> value) {
+  SemanticType &shape(std::initializer_list<int> value) {
     shape_ = value;
     return *this;
   }
-  Semantic &dimensions(std::string value) {
+  SemanticType &dimensions(std::string value) {
     dimensions_ = std::move(value);
     return *this;
   }
-  Semantic &centering(Centering value, std::string sampling) {
+  SemanticType &centering(Centering value, std::string sampling) {
     centering_ = value;
     sampling_ = std::move(sampling);
     return *this;
   }
-  Semantic &persistence(Persistence value) {
+  SemanticType &persistence(Persistence value) {
     persistence_ = value;
     return *this;
   }
-  Semantic &conservation_role(std::string value) {
+  SemanticType &conservation_role(std::string value) {
     conservation_role_ = std::move(value);
     return *this;
   }
@@ -108,22 +109,17 @@ public:
   static Capability field(Resource const &v) {
     return Capability("field:" + v.wire_name());
   }
-  static Capability service(Semantic const &v) {
+  static Capability field(Field const &v);
+  static Capability service(SemanticType const &v) {
     return Capability("service:" + v.id());
   }
   static Capability service(std::string v) {
     return Capability("service:" + std::move(v));
   }
-  static Capability explicit_advance(Semantic const &v) {
-    return Capability("effect:explicit_advance:" + v.id());
-  }
-  static Capability dt_constraint(Semantic const &v) {
-    return Capability("dt_constraint:" + v.id());
-  }
-  static Capability flux(Semantic const &v) {
-    return Capability(v.flux().wire_name());
-  }
-  static Capability diagnostic(Semantic const &v) {
+  static Capability explicit_advance(Field const &v);
+  static Capability dt_constraint(Field const &v);
+  static Capability flux(Field const &v);
+  static Capability diagnostic(SemanticType const &v) {
     return Capability("diagnostic:" + v.id());
   }
   [[nodiscard]] std::string const &wire_name() const { return wire_name_; }
@@ -135,22 +131,45 @@ private:
 
 class Field {
 public:
-  explicit Field(Semantic const &v) : semantic_id_(v.id()) {}
-  explicit Field(std::string v) : semantic_id_(std::move(v)) {}
-  Field &centering(Centering v) {
-    centering_ = v;
+  explicit Field(std::string id) : semantic_type_(std::move(id)) {
+    semantic_type_.persistence(Persistence::checkpointed);
+  }
+  [[nodiscard]] std::string const &id() const { return semantic_type_.id(); }
+  [[nodiscard]] Resource resource() const { return semantic_type_.resource(); }
+  [[nodiscard]] Resource next() const { return semantic_type_.next(); }
+  [[nodiscard]] Resource flux() const { return semantic_type_.flux(); }
+  operator Resource() const { return resource(); }
+  Field &scalar_type(std::string value) {
+    semantic_type_.scalar_type(std::move(value));
     return *this;
   }
-  Field &components(int v) {
-    components_ = v;
+  Field &shape(std::initializer_list<int> value) {
+    int components = 1;
+    for (int extent : value) {
+      if (extent <= 0 ||
+          components > std::numeric_limits<int>::max() / extent) {
+        throw std::invalid_argument("invalid field shape");
+      }
+      components *= extent;
+    }
+    semantic_type_.shape(value);
+    components_ = components;
     return *this;
   }
-  Field &scalar_type(std::string v) {
-    scalar_type_ = std::move(v);
+  Field &dimensions(std::string value) {
+    semantic_type_.dimensions(std::move(value));
     return *this;
   }
-  Field &persistence(Persistence v) {
-    persistence_ = v;
+  Field &centering(Centering value, std::string sampling) {
+    semantic_type_.centering(value, std::move(sampling));
+    return *this;
+  }
+  Field &persistence(Persistence value) {
+    semantic_type_.persistence(value);
+    return *this;
+  }
+  Field &conservation_role(std::string value) {
+    semantic_type_.conservation_role(std::move(value));
     return *this;
   }
   Field &checkpoint_policy(std::string v) {
@@ -164,13 +183,24 @@ public:
 
 private:
   friend class Component;
-  std::string semantic_id_, scalar_type_ = "float64",
-                            checkpoint_policy_ = "always",
-                            transfer_policy_ = "conservative_cell_average";
-  Centering centering_ = Centering::cell;
+  SemanticType semantic_type_;
+  std::string checkpoint_policy_ = "always",
+              transfer_policy_ = "conservative_cell_average";
   int components_ = 1;
-  Persistence persistence_ = Persistence::checkpointed;
 };
+
+inline Capability Capability::field(Field const &v) {
+  return field(v.resource());
+}
+inline Capability Capability::explicit_advance(Field const &v) {
+  return Capability("effect:explicit_advance:" + v.id());
+}
+inline Capability Capability::dt_constraint(Field const &v) {
+  return Capability("dt_constraint:" + v.id());
+}
+inline Capability Capability::flux(Field const &v) {
+  return Capability(v.flux().wire_name());
+}
 
 class Parameter {
 public:
@@ -186,9 +216,9 @@ public:
     p.default_real_vector_ = v;
     return p;
   }
-  static Parameter semantic(std::string n, std::string v = {}) {
-    Parameter p(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V1, 0, 0);
-    p.default_semantic_ = std::move(v);
+  static Parameter semantic_type(std::string n, std::string v = {}) {
+    Parameter p(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1, 0, 0);
+    p.default_semantic_type_ = std::move(v);
     return p;
   }
   Parameter &mutable_at(std::string v) {
@@ -202,7 +232,7 @@ protected:
             amrex::Real r)
       : name_(std::move(n)), kind_(k), default_int_(i), default_real_(r) {}
   std::vector<amrex::Real> &default_vector() { return default_real_vector_; }
-  std::string &semantic_default() { return default_semantic_; }
+  std::string &semantic_type_default() { return default_semantic_type_; }
 
 private:
   friend class Component;
@@ -211,7 +241,7 @@ private:
   std::int64_t default_int_;
   amrex::Real default_real_;
   std::vector<amrex::Real> default_real_vector_;
-  std::string default_semantic_, mutable_at_;
+  std::string default_semantic_type_, mutable_at_;
 };
 
 class IntegerParameter : public Parameter {
@@ -243,12 +273,12 @@ public:
     return *this;
   }
 };
-class SemanticParameter : public Parameter {
+class SemanticTypeParameter : public Parameter {
 public:
-  explicit SemanticParameter(std::string n, std::string v = {})
-      : Parameter(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_V1, 0, 0),
+  explicit SemanticTypeParameter(std::string n, std::string v = {})
+      : Parameter(std::move(n), PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1, 0, 0),
         default_(std::move(v)) {
-    semantic_default() = default_;
+    semantic_type_default() = default_;
   }
   [[nodiscard]] Resource resource() const { return Resource("$" + name()); }
   [[nodiscard]] std::string const &default_value() const { return default_; }
@@ -288,11 +318,11 @@ public:
     std::copy_n(v.real_vector.data, N, r.data());
     return r;
   }
-  [[nodiscard]] std::string_view get(SemanticParameter const &p) const {
+  [[nodiscard]] std::string_view get(SemanticTypeParameter const &p) const {
     auto const &v = find(p.name());
-    if (v.kind != PYQUOKKA_PARAMETER_SEMANTIC_V1 || !v.semantic)
-      throw std::invalid_argument("semantic parameter mismatch");
-    return v.semantic;
+    if (v.kind != PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1 || !v.semantic_type)
+      throw std::invalid_argument("semantic type parameter mismatch");
+    return v.semantic_type;
   }
   [[nodiscard]] Parameters view() const { return values_; }
 
@@ -324,28 +354,39 @@ public:
   }
   [[nodiscard]] TaskContext const &context() const { return context_; }
   [[nodiscard]] pyquokka::RealCellReadView const &
-  read(Semantic const &v) const {
+  read(SemanticType const &v) const {
+    return read(v.resource());
+  }
+  [[nodiscard]] pyquokka::RealCellReadView const &read(Field const &v) const {
     return read(v.resource());
   }
   [[nodiscard]] pyquokka::RealCellReadView const &
   read(Resource const &v) const {
-    auto const &n = unique(reads_, v.semantic_id());
+    auto const &n = unique(reads_, v.semantic_type_id());
     if (!n.view.ok())
       throw std::invalid_argument("invalid read");
     return n.view;
   }
   [[nodiscard]] pyquokka::RealCellWriteView const &
-  create(Semantic const &v) const {
+  create(SemanticType const &v) const {
+    return create(v.next());
+  }
+  [[nodiscard]] pyquokka::RealCellWriteView const &
+  create(Field const &v) const {
     return create(v.next());
   }
   [[nodiscard]] pyquokka::RealCellWriteView const &
   create(Resource const &v) const {
-    auto const &n = unique(creates_, v.semantic_id());
+    auto const &n = unique(creates_, v.semantic_type_id());
     if (!n.view.ok())
       throw std::invalid_argument("invalid create");
     return n.view;
   }
-  [[nodiscard]] pyquokka::RealFaceFluxView const &flux(Semantic const &v,
+  [[nodiscard]] pyquokka::RealFaceFluxView const &flux(SemanticType const &v,
+                                                       int d) const {
+    return flux(v.flux(), d);
+  }
+  [[nodiscard]] pyquokka::RealFaceFluxView const &flux(Field const &v,
                                                        int d) const {
     return flux(v.flux(), d);
   }
@@ -354,10 +395,11 @@ public:
     if (d < 0 || d >= AMREX_SPACEDIM)
       throw std::invalid_argument("invalid direction");
     pyquokka_named_face_flux_view_v1 const *r = nullptr;
-    auto id = v.semantic_id();
+    auto id = v.semantic_type_id();
     for (std::size_t i = 0; i < fluxes_.size; ++i) {
       auto const &n = fluxes_.data[i];
-      if (n.semantic_id && id == n.semantic_id && n.view.direction() == d) {
+      if (n.semantic_type_id && id == n.semantic_type_id &&
+          n.view.direction() == d) {
         if (r)
           throw std::invalid_argument("duplicate flux");
         r = &n;
@@ -379,7 +421,7 @@ private:
     N const *r = nullptr;
     for (std::size_t i = 0; i < s.size; ++i) {
       auto const &n = s.data[i];
-      if (n.semantic_id && id == n.semantic_id) {
+      if (n.semantic_type_id && id == n.semantic_type_id) {
         if (r)
           throw std::invalid_argument("duplicate view");
         r = &n;
@@ -427,12 +469,12 @@ public:
     }
   }
   [[nodiscard]] int level() const { return level_->level; }
-  [[nodiscard]] MultiFabRead read(SemanticParameter const &p) const {
+  [[nodiscard]] MultiFabRead read(SemanticTypeParameter const &p) const {
     auto const id = parameters_.get(p);
     pyquokka_named_multifab_read_v1 const *found = nullptr;
     for (std::size_t index = 0; index < level_->reads.size; ++index) {
       auto const &read = level_->reads.data[index];
-      if (read.semantic_id != nullptr && id == read.semantic_id) {
+      if (read.semantic_type_id != nullptr && id == read.semantic_type_id) {
         if (found != nullptr)
           throw std::invalid_argument("duplicate diagnostic read");
         found = &read;
@@ -813,21 +855,14 @@ public:
     r.bind_ = TypedAdapter<Tag>::bind;
     return r;
   }
-  Component &semantic(Semantic v) {
-    semantics_.push_back(std::move(v));
+  Component &semantic_type(SemanticType v) {
+    semantic_types_.push_back(std::move(v));
     return *this;
   }
   Component &field(Field v) {
+    owns_.push_back(v.id());
+    provides_.push_back(Capability::field(v).wire_name());
     fields_.push_back(std::move(v));
-    return *this;
-  }
-  Component &owns(std::initializer_list<Semantic> v) {
-    for (auto const &x : v)
-      owns_.push_back(x.id());
-    return *this;
-  }
-  Component &owns(std::initializer_list<std::string_view> v) {
-    append(owns_, v);
     return *this;
   }
   Component &provides(std::initializer_list<Capability> v) {
@@ -856,11 +891,8 @@ public:
     parameters_.push_back(std::move(v));
     return *this;
   }
-  Component &expose_field(std::string n, Semantic const &s) {
-    return expose_field(std::move(n), s.id());
-  }
-  Component &expose_field(std::string n, std::string s) {
-    exposed_fields_.push_back({std::move(n), std::move(s)});
+  Component &expose_field(std::string name, Field const &field) {
+    exposed_fields_.push_back({std::move(name), field.id()});
     return *this;
   }
 
@@ -868,7 +900,7 @@ private:
   friend class Plugin;
   template <class Tag> friend struct TypedAdapter;
   struct ExposedField {
-    std::string name, semantic_id;
+    std::string name, semantic_type_id;
   };
   struct LoweredTaskStrings {
     std::vector<const char *> reads, creates, contributes;
@@ -1015,13 +1047,13 @@ private:
       nullptr;
   pyquokka_diagnostic_evaluate_fn_v1 diagnostic_evaluate_v1_ = nullptr;
   void (*bind_)(Component const *) = nullptr;
-  std::vector<Semantic> semantics_;
+  std::vector<SemanticType> semantic_types_;
   std::vector<Field> fields_;
   std::vector<std::string> owns_, provides_, requirements_;
   std::vector<Task> tasks_;
   std::vector<Parameter> parameters_;
   std::vector<ExposedField> exposed_fields_;
-  mutable std::vector<pyquokka_semantic_descriptor_v1> lowered_semantics_;
+  mutable std::vector<pyquokka_semantic_type_v1> lowered_semantic_types_;
   mutable std::vector<pyquokka_field_schema_v1> lowered_fields_;
   mutable std::vector<const char *> lowered_owns_, lowered_provides_,
       lowered_requirements_, lowered_create_authority_,
@@ -1100,9 +1132,9 @@ template <class Tag> struct TypedAdapter {
 inline void Component::prepare() const {
   if (bind_)
     bind_(this);
-  lowered_semantics_.clear();
-  for (auto const &v : semantics_)
-    lowered_semantics_.push_back(
+  lowered_semantic_types_.clear();
+  auto lower_semantic_type = [&](SemanticType const &v) {
+    lowered_semantic_types_.push_back(
         {v.id_.c_str(),
          v.scalar_type_.c_str(),
          {v.shape_.size(), v.shape_.empty() ? nullptr : v.shape_.data()},
@@ -1111,12 +1143,18 @@ inline void Component::prepare() const {
          v.sampling_.c_str(),
          lower(v.persistence_),
          v.conservation_role_.c_str()});
+  };
+  for (auto const &v : semantic_types_)
+    lower_semantic_type(v);
   lowered_fields_.clear();
-  for (auto const &v : fields_)
+  for (auto const &v : fields_) {
+    lower_semantic_type(v.semantic_type_);
     lowered_fields_.push_back(
-        {v.semantic_id_.c_str(), lower(v.centering_), v.components_,
-         v.scalar_type_.c_str(), lower(v.persistence_),
-         v.checkpoint_policy_.c_str(), v.transfer_policy_.c_str()});
+        {v.semantic_type_.id_.c_str(), lower(v.semantic_type_.centering_),
+         v.components_, v.semantic_type_.scalar_type_.c_str(),
+         lower(v.semantic_type_.persistence_), v.checkpoint_policy_.c_str(),
+         v.transfer_policy_.c_str()});
+  }
   lower_strings(owns_, lowered_owns_);
   lower_strings(provides_, lowered_provides_);
   lower_strings(requirements_, lowered_requirements_);
@@ -1151,14 +1189,17 @@ inline void Component::prepare() const {
          {v.default_real_vector_.size(), v.default_real_vector_.empty()
                                              ? nullptr
                                              : v.default_real_vector_.data()},
-         v.default_semantic_.empty() ? nullptr : v.default_semantic_.c_str(),
+         v.default_semantic_type_.empty() ? nullptr
+                                          : v.default_semantic_type_.c_str(),
          v.mutable_at_.empty() ? nullptr : v.mutable_at_.c_str()});
   lowered_exposed_fields_.clear();
   for (auto const &v : exposed_fields_)
-    lowered_exposed_fields_.push_back({v.name.c_str(), v.semantic_id.c_str()});
+    lowered_exposed_fields_.push_back(
+        {v.name.c_str(), v.semantic_type_id.c_str()});
   lowered_contract_ = {
-      lowered_semantics_.empty() ? nullptr : lowered_semantics_.data(),
-      lowered_semantics_.size(),
+      lowered_semantic_types_.empty() ? nullptr
+                                      : lowered_semantic_types_.data(),
+      lowered_semantic_types_.size(),
       lowered_fields_.empty() ? nullptr : lowered_fields_.data(),
       lowered_fields_.size(),
       span(lowered_owns_),
@@ -1232,9 +1273,9 @@ private:
   namespace {                                                                  \
   [[maybe_unused]] const bool                                                  \
       PYQUOKKA_DETAIL_JOIN(pyquokka_compiled_plugin_registered_,               \
-                           __COUNTER__) = [] {                                  \
-    static const ::pyquokka::plugin::Plugin definition = FACTORY();            \
-    ::pyquokka::runtime::register_compiled_plugin(definition);                 \
-    return true;                                                               \
-  }();                                                                         \
+                           __COUNTER__) = [] {                                 \
+        static const ::pyquokka::plugin::Plugin definition = FACTORY();        \
+        ::pyquokka::runtime::register_compiled_plugin(definition);             \
+        return true;                                                           \
+      }();                                                                     \
   }

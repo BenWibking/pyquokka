@@ -4,7 +4,7 @@ import enum
 from dataclasses import dataclass
 from typing import Any
 
-from .semantics import FieldSchema, SemanticDescriptor, SemanticId
+from .semantic_types import FieldSchema, SemanticType, SemanticTypeId
 
 
 class ComponentKind(str, enum.Enum):
@@ -54,16 +54,16 @@ class ParameterPolicy:
 class ComponentContract:
     component_id: str
     kind: ComponentKind
-    semantics: tuple[SemanticDescriptor, ...]
+    semantic_types: tuple[SemanticType, ...]
     fields: tuple[FieldSchema, ...]
-    owns: tuple[SemanticId, ...]
+    owns: tuple[SemanticTypeId, ...]
     provides: tuple[str, ...]
     requires: tuple[str, ...]
     create_authority: tuple[str, ...]
     contribute_authority: tuple[str, ...]
     tasks: tuple[TaskContract, ...]
     parameters: dict[str, ParameterPolicy]
-    exposed_fields: dict[str, SemanticId]
+    exposed_fields: dict[str, SemanticTypeId]
 
     @classmethod
     def from_dict(cls, component_id: str, raw: dict[str, Any]) -> "ComponentContract":
@@ -83,12 +83,12 @@ class ComponentContract:
         return cls(
             component_id=component_id,
             kind=ComponentKind(str(raw["kind"])),
-            semantics=tuple(
-                SemanticDescriptor.from_dict(item)
-                for item in raw.get("semantics", ())
+            semantic_types=tuple(
+                SemanticType.from_dict(item)
+                for item in raw.get("semantic_types", ())
             ),
             fields=tuple(FieldSchema.from_dict(item) for item in raw.get("fields", ())),
-            owns=tuple(SemanticId(str(item)) for item in raw.get("owns", ())),
+            owns=tuple(SemanticTypeId(str(item)) for item in raw.get("owns", ())),
             provides=tuple(str(item) for item in raw.get("provides", ())),
             requires=tuple(str(item) for item in raw.get("requires", ())),
             create_authority=tuple(str(item) for item in authority.get("create", ())),
@@ -98,7 +98,7 @@ class ComponentContract:
             tasks=tuple(TaskContract.from_dict(item) for item in raw.get("tasks", ())),
             parameters=parameters,
             exposed_fields={
-                str(name): SemanticId(str(value))
+                str(name): SemanticTypeId(str(value))
                 for name, value in raw.get("exposed_fields", {}).items()
             },
         )

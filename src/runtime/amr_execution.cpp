@@ -102,8 +102,8 @@ evaluate_diagnostic_v1(pyquokka_diagnostic_api_v1 const &api,
       aliases.push_back(std::make_unique<amrex::MultiFab>(
           state, amrex::make_alias, binding.component_offset,
           binding.components));
-      reads.push_back({binding.semantic_id.c_str(), aliases.back().get(), 0,
-                       binding.components});
+      reads.push_back({binding.semantic_type_id.c_str(), aliases.back().get(),
+                       0, binding.components});
     }
     amrex::Real volume = 1.0;
     auto const spacing = geometries[level]->CellSizeArray();
@@ -157,7 +157,7 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
           throw std::invalid_argument("operator read exceeds allocated ghosts");
         }
         reads.push_back(
-            {binding.semantic_id.c_str(),
+            {binding.semantic_type_id.c_str(),
              pyquokka::RealCellReadView(
                  amrex::grow(valid_box, binding.ghost_cells),
                  state.const_array(*iterator, binding.component_offset),
@@ -215,7 +215,7 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
       }
       auto const region = amrex::grow(valid_box, binding.ghost_cells);
       reads.push_back(
-          {binding.semantic_id.c_str(),
+          {binding.semantic_type_id.c_str(),
            pyquokka::RealCellReadView(
                region,
                old_state.const_array(iterator, binding.component_offset),
@@ -224,7 +224,7 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
     for (auto const &binding : invocation.creates) {
       require_binding(binding, next_state);
       creates.push_back(
-          {binding.semantic_id.c_str(),
+          {binding.semantic_type_id.c_str(),
            pyquokka::RealCellWriteView(
                valid_box, next_state.array(iterator, binding.component_offset),
                binding.components)});
@@ -235,7 +235,7 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
         require_binding(binding, flux);
         auto const flux_box = amrex::surroundingNodes(valid_box, direction);
         contributes.push_back(
-            {binding.semantic_id.c_str(),
+            {binding.semantic_type_id.c_str(),
              pyquokka::RealFaceFluxView(
                  flux_box, flux.array(iterator, binding.component_offset),
                  binding.components, direction)});

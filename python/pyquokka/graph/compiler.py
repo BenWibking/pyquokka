@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from ..canonical import canonical_value
 from ..errors import ContractError, GraphValidationError
 from ..components import ComponentCatalog, NativeComponent
-from ..semantics import SemanticId
+from ..semantic_types import SemanticTypeId
 
 if TYPE_CHECKING:
     from ..simulation import FieldRef, Simulation
@@ -69,7 +69,7 @@ class GraphCompiler:
             refinement_policy=simulation._refinement_policy,
             refinement_field=(
                 str(
-                    self._field_ref_semantic(
+                    self._field_ref_semantic_type(
                         simulation._refinement_field,
                         {item.instance_id: item for item in instances},
                     )
@@ -89,8 +89,8 @@ class GraphCompiler:
         by_instance = {item.instance_id: item for item in instances}
         callbacks: dict[str, Any] = {}
         for field_ref, callback in simulation._initial_conditions:
-            semantic_id = self._field_ref_semantic(field_ref, by_instance)
-            key = str(semantic_id)
+            semantic_type_id = self._field_ref_semantic_type(field_ref, by_instance)
+            key = str(semantic_type_id)
             if key in callbacks:
                 raise ContractError(f"multiple initial conditions registered for {key}")
             callbacks[key] = callback
@@ -102,7 +102,7 @@ class GraphCompiler:
         return {
             "component_id": contract.component_id,
             "kind": contract.kind.value,
-            "semantics": [
+            "semantic_types": [
                 {
                     "id": str(item.id),
                     "scalar_type": item.scalar_type,
@@ -113,11 +113,11 @@ class GraphCompiler:
                     "persistence": item.persistence.value,
                     "conservation_role": item.conservation_role,
                 }
-                for item in contract.semantics
+                for item in contract.semantic_types
             ],
             "fields": [
                 {
-                    "semantic_id": str(item.semantic_id),
+                    "semantic_type_id": str(item.semantic_type_id),
                     "centering": item.centering.value,
                     "components": item.components,
                     "scalar_type": item.scalar_type,
@@ -156,8 +156,8 @@ class GraphCompiler:
                 for name, policy in contract.parameters.items()
             },
             "exposed_fields": {
-                name: str(semantic_id)
-                for name, semantic_id in contract.exposed_fields.items()
+                name: str(semantic_type_id)
+                for name, semantic_type_id in contract.exposed_fields.items()
             },
         }
 
@@ -173,7 +173,7 @@ class GraphCompiler:
 
         def parameter_value(value: Any) -> Any:
             if isinstance(value, FieldRef):
-                return str(self._field_ref_semantic(value, by_instance))
+                return str(self._field_ref_semantic_type(value, by_instance))
             return canonical_value(value)
 
         component_inputs = []
@@ -211,8 +211,8 @@ class GraphCompiler:
             },
             "components": component_inputs,
             "initial_conditions": {
-                semantic_id: f"{callback.__module__}.{callback.__qualname__}"
-                for semantic_id, callback in callbacks.items()
+                semantic_type_id: f"{callback.__module__}.{callback.__qualname__}"
+                for semantic_type_id, callback in callbacks.items()
             },
             "refinement_policy": (
                 f"{simulation._refinement_policy.__module__}."
@@ -221,7 +221,7 @@ class GraphCompiler:
                 else None
             ),
             "refinement_field": (
-                str(self._field_ref_semantic(simulation._refinement_field, by_instance))
+                str(self._field_ref_semantic_type(simulation._refinement_field, by_instance))
                 if simulation._refinement_field is not None
                 else None
             ),
@@ -258,11 +258,11 @@ class GraphCompiler:
             )
         return result
 
-    def _field_ref_semantic(
+    def _field_ref_semantic_type(
         self,
         field_ref: "FieldRef",
         by_instance: dict[str, ResolvedComponentInstance],
-    ) -> SemanticId:
+    ) -> SemanticTypeId:
         try:
             instance = by_instance[field_ref.owner_instance_id]
             return instance.contract.exposed_fields[field_ref.name]

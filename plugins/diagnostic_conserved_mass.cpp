@@ -14,7 +14,7 @@ struct ConservedMassState {
 
 pyquokka::plugin::DiagnosticResults
 evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
-         pyquokka::plugin::SemanticParameter const &field) {
+         pyquokka::plugin::SemanticTypeParameter const &field) {
   amrex::Real mass = 0.0;
   for (std::size_t index = 0; index < invocation.level_count(); ++index) {
     auto const level = invocation.level(index);
@@ -57,14 +57,14 @@ struct ConservedMassComponent;
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
-  Semantic mass("org.pyquokka.test.conserved_mass@1");
+  SemanticType mass("org.pyquokka.test.conserved_mass@1");
   mass.dimensions("scalar")
       .centering(Centering::cell, "composite_reduction")
       .persistence(Persistence::transient)
       .conservation_role("diagnostic");
   IntegerParameter every("every", 1);
   every.mutable_at("AFTER_COARSE_STEP");
-  SemanticParameter field("field");
+  SemanticTypeParameter field("field");
 
   Plugin plugin("org.pyquokka.diagnostic", "0.1.0");
   auto &component =
@@ -72,7 +72,7 @@ pyquokka::plugin::Plugin plugin_definition() {
           "org.pyquokka.diagnostic:conserved_mass",
           DiagnosticDefinition({"mass", "relative_mass_error"})
               .state(ConservedMassState{})));
-  component.semantic(mass)
+  component.semantic_type(mass)
       .provides({Capability::diagnostic(mass)})
       .requirements({Capability::field(field.resource()),
                      Capability::service("SynchronizedAMRHierarchy")})
