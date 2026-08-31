@@ -1,0 +1,13 @@
+[book]
+title = "PyQuokka Documentation"
+description = "Architecture and source-plugin documentation for PyQuokka"
+authors = ["PyQuokka contributors"]
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "book"
+
+[output.html]
+git-repository-url = "https://github.com/BenWibking/pyquokka"
+

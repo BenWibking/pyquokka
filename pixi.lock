@@ -95,6 +95,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/llvm-openmp-22.1.8-hc7d1edf_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/llvm-tools-21-21.1.8-h91fd4e7_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/llvm-tools-21.1.8-h855ad52_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/mdbook-0.5.4-h6fdd925_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/mpi4py-4.1.2-py312he177456_100.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/mpich-5.0.1-ha380261_3.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/ncurses-6.6-he64c551_1.conda
@@ -1221,6 +1222,18 @@ packages:
   run_exports: {}
   size: 89425
   timestamp: 1765925194786
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/mdbook-0.5.4-h6fdd925_0.conda
+  sha256: a901d89a7f9c6684408f2cca7f0895c2010f5e8d16f302f84ff935ae90fd0a1d
+  md5: e2f776a82b6024c3641ecd7efe2718eb
+  depends:
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: MPL-2.0
+  license_family: MOZILLA
+  run_exports: {}
+  size: 3721248
+  timestamp: 1783363421597
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/mpi4py-4.1.2-py312he177456_100.conda
   sha256: d8b8a47db7966502acfabfc5d56978a300a047df25ed3e5fc24ef047ab2de2e1
   md5: f3f55690089f61db83ce47fddb7d65b5

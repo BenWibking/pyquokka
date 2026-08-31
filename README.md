@@ -34,3 +34,14 @@ pixi run python tools/compare_vortex_reference.py \
 The current local lock targets macOS arm64 because conda-forge's AMReX 26.08
 Linux build requires an x86-64-v3 host.  Linux CI is the intended target for
 the ELF-note compatibility test.
+
+## Documentation
+
+The documentation is built with mdBook from the Markdown files in `docs/`:
+
+```bash
+pixi run docs
+pixi run docs-serve
+```
+
+The generated book is written to `book/`.
