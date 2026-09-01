@@ -44,8 +44,8 @@ class CompiledSimulation:
 class GraphCompiler:
     """Deterministic semantic-to-execution compiler for the prototype graph."""
 
-    def __init__(self, component_catalog: ComponentCatalog | None = None) -> None:
-        self.components = component_catalog or ComponentCatalog()
+    def __init__(self) -> None:
+        self.components = ComponentCatalog()
 
     def compile(self, simulation: "Simulation") -> CompiledSimulation:
         instances = self._instantiate_components(simulation)
@@ -96,71 +96,6 @@ class GraphCompiler:
             callbacks[key] = callback
         return callbacks
 
-    @staticmethod
-    def _contract_record(instance: ResolvedComponentInstance) -> dict[str, Any]:
-        contract = instance.contract
-        return {
-            "component_id": contract.component_id,
-            "kind": contract.kind.value,
-            "semantic_types": [
-                {
-                    "id": str(item.id),
-                    "scalar_type": item.scalar_type,
-                    "shape": list(item.shape),
-                    "dimensions": item.dimensions,
-                    "centering": item.centering.value,
-                    "sampling": item.sampling,
-                    "persistence": item.persistence.value,
-                    "conservation_role": item.conservation_role,
-                }
-                for item in contract.semantic_types
-            ],
-            "fields": [
-                {
-                    "semantic_type_id": str(item.semantic_type_id),
-                    "centering": item.centering.value,
-                    "components": item.components,
-                    "scalar_type": item.scalar_type,
-                    "persistence": item.persistence.value,
-                    "checkpoint_policy": item.checkpoint_policy,
-                    "transfer_policy": item.transfer_policy,
-                }
-                for item in contract.fields
-            ],
-            "owns": [str(item) for item in contract.owns],
-            "provides": list(contract.provides),
-            "requires": list(contract.requires),
-            "create_authority": list(contract.create_authority),
-            "contribute_authority": list(contract.contribute_authority),
-            "tasks": [
-                {
-                    "id": item.id,
-                    "reads": list(item.reads),
-                    "creates": list(item.creates),
-                    "contributes": list(item.contributes),
-                    "footprint_lower": item.footprint[0],
-                    "footprint_upper": item.footprint[1],
-                    "scope": item.scope,
-                    "requires_synchronized_hierarchy": (
-                        item.requires_synchronized_hierarchy
-                    ),
-                }
-                for item in contract.tasks
-            ],
-            "parameters": {
-                name: {
-                    "kind": policy.kind,
-                    "default": canonical_value(policy.default),
-                    "mutable_at": policy.mutable_at,
-                }
-                for name, policy in contract.parameters.items()
-            },
-            "exposed_fields": {
-                name: str(semantic_type_id)
-                for name, semantic_type_id in contract.exposed_fields.items()
-            },
-        }
-
     def _native_compile_input(
         self,
         simulation: "Simulation",
@@ -178,18 +113,15 @@ class GraphCompiler:
 
         component_inputs = []
         for instance, spec in zip(instances, simulation._component_specs):
-            component_input = {
+            component_inputs.append({
                 "instance_id": instance.instance_id,
                 "component_id": instance.contract.component_id,
                 "role": instance.role,
-                "api_pointer": instance.native.api_pointer,
                 "supplied_parameters": {
                     name: parameter_value(value)
                     for name, value in spec.parameters.items()
                 },
-            }
-            component_input["contract"] = self._contract_record(instance)
-            component_inputs.append(component_input)
+            })
         return {
             "dimension": simulation.dimension,
             "mesh": {
@@ -235,7 +167,6 @@ class GraphCompiler:
                 }
                 for registration in simulation._steering_handlers
             ],
-            "compiled_components": self.components.provenance_records(),
         }
 
     def _instantiate_components(

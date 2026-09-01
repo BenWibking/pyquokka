@@ -17,7 +17,6 @@ def build_identity() -> dict[str, Any]:
 @dataclass(frozen=True)
 class NativeComponent:
     contract: ComponentContract
-    api_pointer: int
 
 
 class ComponentCatalog:
@@ -35,7 +34,6 @@ class ComponentCatalog:
                 )
             components[component_id] = NativeComponent(
                 contract=ComponentContract.from_dict(component_id, record["contract"]),
-                api_pointer=int(record["api_pointer"]),
             )
         self._components = components
         self._plugins = tuple(

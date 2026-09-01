@@ -29,11 +29,7 @@ namespace {
 using pyquokka::compiler::CompileInput;
 using pyquokka::compiler::ComponentContract;
 using pyquokka::compiler::ComponentInstance;
-using pyquokka::compiler::FieldSchema;
 using pyquokka::compiler::Node;
-using pyquokka::compiler::ParameterPolicy;
-using pyquokka::compiler::SemanticType;
-using pyquokka::compiler::TaskContract;
 using pyquokka::compiler::Value;
 
 Value value_from_python(py::handle value) {
@@ -106,66 +102,6 @@ Value::Object object_from_python(py::handle value) {
   return std::get<Value::Object>(value_from_python(value).storage);
 }
 
-ComponentContract contract_from_python(py::dict raw) {
-  ComponentContract result;
-  result.component_id = py::cast<std::string>(raw["component_id"]);
-  result.kind = py::cast<std::string>(raw["kind"]);
-  for (auto item : py::reinterpret_borrow<py::list>(raw["semantic_types"])) {
-    auto descriptor = py::cast<py::dict>(item);
-    SemanticType value;
-    value.id = py::cast<std::string>(descriptor["id"]);
-    value.scalar_type = py::cast<std::string>(descriptor["scalar_type"]);
-    value.shape = py::cast<std::vector<int>>(descriptor["shape"]);
-    value.dimensions = py::cast<std::string>(descriptor["dimensions"]);
-    value.centering = py::cast<std::string>(descriptor["centering"]);
-    value.sampling = py::cast<std::string>(descriptor["sampling"]);
-    value.persistence = py::cast<std::string>(descriptor["persistence"]);
-    value.conservation_role =
-        py::cast<std::string>(descriptor["conservation_role"]);
-    result.semantic_types.push_back(std::move(value));
-  }
-  for (auto item : py::reinterpret_borrow<py::list>(raw["fields"])) {
-    auto field = py::cast<py::dict>(item);
-    result.fields.push_back(
-        FieldSchema{py::cast<std::string>(field["semantic_type_id"]),
-                    py::cast<std::string>(field["centering"]),
-                    py::cast<int>(field["components"]),
-                    py::cast<std::string>(field["scalar_type"]),
-                    py::cast<std::string>(field["persistence"]),
-                    py::cast<std::string>(field["checkpoint_policy"]),
-                    py::cast<std::string>(field["transfer_policy"])});
-  }
-  result.owns = string_vector(raw["owns"]);
-  result.provides = string_vector(raw["provides"]);
-  result.requirements = string_vector(raw["requires"]);
-  result.create_authority = string_vector(raw["create_authority"]);
-  result.contribute_authority = string_vector(raw["contribute_authority"]);
-  for (auto item : py::reinterpret_borrow<py::list>(raw["tasks"])) {
-    auto task = py::cast<py::dict>(item);
-    result.tasks.push_back(TaskContract{
-        py::cast<std::string>(task["id"]), string_vector(task["reads"]),
-        string_vector(task["creates"]), string_vector(task["contributes"]),
-        py::cast<int>(task["footprint_lower"]),
-        py::cast<int>(task["footprint_upper"]),
-        py::cast<std::string>(task["scope"]),
-        py::cast<bool>(task["requires_synchronized_hierarchy"])});
-  }
-  for (auto const &[name, item] : py::cast<py::dict>(raw["parameters"])) {
-    auto policy = py::cast<py::dict>(item);
-    result.parameters.emplace(
-        py::cast<std::string>(name),
-        ParameterPolicy{py::cast<std::string>(policy["kind"]),
-                        value_from_python(policy["default"]),
-                        optional_string(policy["mutable_at"])});
-  }
-  for (auto const &[name, semantic_type_id] :
-       py::cast<py::dict>(raw["exposed_fields"])) {
-    result.exposed_fields.emplace(py::cast<std::string>(name),
-                                  py::cast<std::string>(semantic_type_id));
-  }
-  return result;
-}
-
 Node node_from_python(py::dict raw, std::int64_t index) {
   Node node;
   node.index = index;
@@ -186,6 +122,10 @@ Node node_from_python(py::dict raw, std::int64_t index) {
 
 CompileInput compile_input_from_python(py::dict raw) {
   CompileInput input;
+  if (raw.contains("compiled_components")) {
+    throw pyquokka::compiler::ContractFailure(
+        "compiled-component provenance is resolved by the native catalog");
+  }
   input.dimension = py::cast<int>(raw["dimension"]);
   auto mesh = py::cast<py::dict>(raw["mesh"]);
   input.mesh = pyquokka::compiler::MeshConfiguration{
@@ -199,20 +139,31 @@ CompileInput compile_input_from_python(py::dict raw) {
       py::cast<int>(mesh["regrid_interval"]),
       py::cast<bool>(mesh["subcycling"]),
       py::cast<std::vector<int>>(mesh["periodic"])};
-  std::vector<std::uintptr_t> integrator_api_pointers;
+  std::vector<std::uintptr_t> integrator_api_addresses;
+  auto const &catalog = pyquokka::runtime::compiled_components();
   for (auto item : py::reinterpret_borrow<py::list>(raw["components"])) {
     auto component = py::cast<py::dict>(item);
-    ComponentContract contract;
-    contract = contract_from_python(py::cast<py::dict>(component["contract"]));
-    input.components.push_back(ComponentInstance{
-        py::cast<std::string>(component["instance_id"]),
-        py::cast<std::string>(component["role"]), std::move(contract),
-        object_from_python(component["supplied_parameters"]),
-        py::cast<std::uintptr_t>(component["api_pointer"])});
-    if (py::cast<std::string>(component["role"]) == "integrator" &&
+    if (component.contains("contract") || component.contains("api_pointer")) {
+      throw pyquokka::compiler::ContractFailure(
+          "component contracts and executable addresses are resolved by the "
+          "native catalog");
+    }
+    auto const component_id = py::cast<std::string>(component["component_id"]);
+    auto const found = catalog.find(component_id);
+    if (found == catalog.end()) {
+      throw pyquokka::compiler::ContractFailure(
+          "component " + component_id +
+          " is not present in the native compiled catalog");
+    }
+    auto const role = py::cast<std::string>(component["role"]);
+    input.components.push_back(
+        ComponentInstance{py::cast<std::string>(component["instance_id"]), role,
+                          found->second.contract,
+                          object_from_python(component["supplied_parameters"]),
+                          found->second.api_pointer});
+    if (role == "integrator" &&
         input.components.back().contract.kind == "integrator") {
-      integrator_api_pointers.push_back(
-          py::cast<std::uintptr_t>(component["api_pointer"]));
+      integrator_api_addresses.push_back(found->second.api_pointer);
     }
   }
   for (auto const &[semantic_type_id, callback] :
@@ -225,13 +176,23 @@ CompileInput compile_input_from_python(py::dict raw) {
   for (auto item : py::reinterpret_borrow<py::list>(raw["steering_handlers"])) {
     input.steering_handlers.push_back(object_from_python(item));
   }
-  for (auto item :
-       py::reinterpret_borrow<py::list>(raw["compiled_components"])) {
-    input.compiled_components.push_back(object_from_python(item));
+  auto provenance = pyquokka::runtime::compiled_plugin_records();
+  std::sort(
+      provenance.begin(), provenance.end(),
+      [](auto const &left, auto const &right) { return left.id < right.id; });
+  for (auto &record : provenance) {
+    std::sort(record.components.begin(), record.components.end());
+    Value::Array components;
+    for (auto const &component_id : record.components) {
+      components.emplace_back(component_id);
+    }
+    input.compiled_components.push_back({{"components", std::move(components)},
+                                         {"id", record.id},
+                                         {"version", record.version}});
   }
-  if (integrator_api_pointers.size() == 1) {
+  if (integrator_api_addresses.size() == 1) {
     input.integrator_nodes = pyquokka::runtime::expand_integrator(
-        integrator_api_pointers.front(), input.mesh.max_level,
+        integrator_api_addresses.front(), input.mesh.max_level,
         input.mesh.refinement_ratio, input.mesh.subcycling);
   }
   return input;
@@ -499,8 +460,7 @@ PYBIND11_MODULE(_native, module) {
          pyquokka::runtime::compiled_components()) {
       result.append(
           py::dict("component_id"_a = component_id,
-                   "contract"_a = contract_to_python(component.contract),
-                   "api_pointer"_a = component.api_pointer));
+                   "contract"_a = contract_to_python(component.contract)));
     }
     return result;
   });

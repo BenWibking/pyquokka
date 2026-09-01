@@ -2,28 +2,27 @@
 # ABOUTME: Covers bound-node derivation, parameter/contract rejection, and ghost inference.
 from __future__ import annotations
 
-import dataclasses
-
 import pytest
 
 from pyquokka.errors import ContractError
-from pyquokka.graph.compiler import GraphCompiler
 from pyquokka.graph.inspect import inspect_compiled
-from pyquokka.components import ComponentCatalog
 
 from .helpers import make_simulation
 
 
-class _ComponentFixture:
-    def __init__(self, components, records):
-        self._components = components
-        self._records = records
+def capture_compile_request(tmp_path, monkeypatch):
+    from pyquokka import _native
 
-    def resolve(self, component_id):
-        return self._components[component_id]
-
-    def provenance_records(self):
-        return self._records
+    requests = []
+    compile_graph = _native.compile_graph
+    monkeypatch.setattr(
+        _native,
+        "compile_graph",
+        lambda request: requests.append(request) or compile_graph(request),
+    )
+    make_simulation(tmp_path).compile()
+    assert len(requests) == 1
+    return requests[0], compile_graph
 
 
 def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
@@ -150,61 +149,52 @@ def test_duplicate_field_owner_is_rejected(tmp_path) -> None:
         simulation.compile(force=True)
 
 
-def test_integrator_is_not_coupled_to_operator_specific_capabilities(tmp_path) -> None:
-    manager = ComponentCatalog()
-    components = manager.components()
-    operator = components["org.pyquokka.advection:upwind"]
-    contract = dataclasses.replace(
-        operator.contract,
-        provides=tuple(
-            item
-            for item in operator.contract.provides
-            if not item.startswith("dt_constraint:")
-        ),
+def test_compile_request_carries_only_component_identity_and_parameters(
+    tmp_path, monkeypatch
+) -> None:
+    from pyquokka import _native
+
+    request, _ = capture_compile_request(tmp_path, monkeypatch)
+    assert "compiled_components" not in request
+    for component in request["components"]:
+        assert set(component) == {
+            "component_id",
+            "instance_id",
+            "role",
+            "supplied_parameters",
+        }
+    assert all(
+        "api_pointer" not in record
+        for record in _native.compiled_component_records()
     )
-    components = dict(components)
-    components[operator.contract.component_id] = dataclasses.replace(
-        operator, contract=contract
-    )
-    simulation = make_simulation(tmp_path)
-    compiled = GraphCompiler(
-        _ComponentFixture(components, manager.provenance_records())
-    ).compile(simulation)
-    assert compiled.execution_plan.bound_nodes
 
 
-def test_unsupported_runtime_field_storage_is_rejected(tmp_path) -> None:
-    manager = ComponentCatalog()
-    components = manager.components()
-    operator = components["org.pyquokka.advection:upwind"]
-    field = dataclasses.replace(operator.contract.fields[0], scalar_type="float32")
-    contract = dataclasses.replace(operator.contract, fields=(field,))
-    components = dict(components)
-    components[operator.contract.component_id] = dataclasses.replace(
-        operator, contract=contract
-    )
-    simulation = make_simulation(tmp_path)
-    with pytest.raises(ContractError, match="checkpointed float64 cell fields only"):
-        GraphCompiler(_ComponentFixture(components, manager.provenance_records())).compile(
-            simulation
-        )
+@pytest.mark.parametrize("forged_key", ["contract", "api_pointer"])
+def test_native_catalog_rejects_forged_component_implementation(
+    tmp_path, monkeypatch, forged_key
+) -> None:
+    from pyquokka import _native
+
+    request, compile_graph = capture_compile_request(tmp_path, monkeypatch)
+    request["components"][0][forged_key] = 0
+
+    with pytest.raises(
+        _native.NativeContractError,
+        match="resolved by the native catalog",
+    ):
+        compile_graph(request)
 
 
-@pytest.mark.parametrize(
-    ("change", "value"),
-    [("checkpoint_policy", "on_change"), ("transfer_policy", "linear")],
-)
-def test_unimplemented_field_policy_is_rejected(tmp_path, change, value) -> None:
-    manager = ComponentCatalog()
-    components = manager.components()
-    operator = components["org.pyquokka.advection:upwind"]
-    field = dataclasses.replace(operator.contract.fields[0], **{change: value})
-    contract = dataclasses.replace(operator.contract, fields=(field,))
-    components = dict(components)
-    components[operator.contract.component_id] = dataclasses.replace(
-        operator, contract=contract
-    )
-    with pytest.raises(ContractError, match="does not implement field policy"):
-        GraphCompiler(
-            _ComponentFixture(components, manager.provenance_records())
-        ).compile(make_simulation(tmp_path))
+def test_native_catalog_rejects_unknown_component_identity(
+    tmp_path, monkeypatch
+) -> None:
+    from pyquokka import _native
+
+    request, compile_graph = capture_compile_request(tmp_path, monkeypatch)
+    request["components"][0]["component_id"] = "org.example:unknown"
+
+    with pytest.raises(
+        _native.NativeContractError,
+        match="not present in the native compiled catalog",
+    ):
+        compile_graph(request)
