@@ -77,7 +77,7 @@ class ExecutionRuntime:
     def _make_session(self):
         from . import _native
 
-        manifest_json, plan_json = checkpoint_identity(
+        manifest, plan = checkpoint_identity(
             self.simulation, self.compiled
         )
         return _native.RunSession(
@@ -86,8 +86,8 @@ class ExecutionRuntime:
             components=self.components,
             steering_handlers=self.compiled.steering_handlers,
             output_directory=str(self.simulation.output_directory),
-            software_manifest_json=manifest_json,
-            simulation_plan_json=plan_json,
+            software_manifest=manifest,
+            simulation_plan=plan,
             plan_hash=self.compiled.plan_hash,
             plot_interval=(self.simulation.plot_interval or -1),
         )

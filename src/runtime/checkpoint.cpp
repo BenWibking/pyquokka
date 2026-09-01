@@ -1,16 +1,15 @@
-// ABOUTME: Implements collective AMReX checkpoint I/O and identity validation.
-// ABOUTME: Identity and hierarchy metadata are verified before any field read.
+// ABOUTME: Implements typed checkpoint metadata and collective AMReX field I/O.
+// ABOUTME: All metadata is decoded and validated before restart reads field
+// data.
 #include "checkpoint.hpp"
 
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_VisMF.H>
 
-#include <array>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <limits>
-#include <optional>
-#include <regex>
 #include <sstream>
 #include <string_view>
 
@@ -19,6 +18,11 @@ namespace pyquokka::runtime {
 namespace {
 
 using Path = std::filesystem::path;
+using compiler::Value;
+
+[[noreturn]] void mismatch(std::string message) {
+  throw CheckpointMismatch(std::move(message) + "; field data were not read");
+}
 
 std::string trim_trailing_whitespace(std::string value) {
   while (!value.empty() && (value.back() == '\n' || value.back() == '\r' ||
@@ -31,14 +35,12 @@ std::string trim_trailing_whitespace(std::string value) {
 std::string read_text(Path const &path) {
   std::ifstream stream(path, std::ios::binary);
   if (!stream) {
-    throw CheckpointMismatch("checkpoint has no " + path.filename().string() +
-                             "; field data were not read");
+    mismatch("checkpoint has no " + path.filename().string());
   }
   std::ostringstream contents;
   contents << stream.rdbuf();
   if (!stream.good() && !stream.eof()) {
-    throw CheckpointMismatch("could not read checkpoint metadata " +
-                             path.string() + "; field data were not read");
+    mismatch("could not read checkpoint metadata " + path.string());
   }
   return trim_trailing_whitespace(contents.str());
 }
@@ -56,182 +58,300 @@ void write_text(Path const &path, std::string_view value) {
   }
 }
 
-std::string real_json(double value) {
-  std::ostringstream stream;
-  stream << std::setprecision(std::numeric_limits<double>::max_digits10)
-         << value;
-  return stream.str();
+void write_json(Path const &path, Value const &value) {
+  write_text(path, compiler::canonical_json(value));
 }
 
-std::string header_json(int coarse_step, double time, int finest_level) {
-  return "{\"checkpoint_safe_point\":\"AFTER_COARSE_STEP\","
-         "\"coarse_step\":" +
-         std::to_string(coarse_step) +
-         ",\"finest_level\":" + std::to_string(finest_level) +
-         ",\"flux_debt\":0,\"hierarchy_synchronized\":true,"
-         "\"mesh_epoch\":0,\"schema\":5,\"time\":" +
-         real_json(time) + "}";
-}
-
-int json_integer(std::string const &json, std::string const &key) {
-  std::smatch match;
-  std::regex const pattern("\\\"" + key + "\\\"\\s*:\\s*([0-9]+)");
-  if (!std::regex_search(json, match, pattern)) {
-    throw CheckpointMismatch("checkpoint header has no " + key +
-                             "; field data were not read");
+Value parse_json(std::string const &text, std::string_view description) {
+  try {
+    return compiler::parse_json(text);
+  } catch (std::exception const &error) {
+    mismatch("checkpoint " + std::string(description) + " is malformed (" +
+             error.what() + ")");
   }
-  return std::stoi(match[1].str());
+}
+
+Value parse_json_file(Path const &path, std::string_view description) {
+  return parse_json(read_text(path), description);
+}
+
+Value::Object const &object(Value const &value, std::string_view description) {
+  auto const *result = std::get_if<Value::Object>(&value.storage);
+  if (result == nullptr) {
+    mismatch("checkpoint " + std::string(description) + " must be an object");
+  }
+  return *result;
+}
+
+Value::Array const &array(Value const &value, std::string_view description) {
+  auto const *result = std::get_if<Value::Array>(&value.storage);
+  if (result == nullptr) {
+    mismatch("checkpoint " + std::string(description) + " must be an array");
+  }
+  return *result;
+}
+
+Value const &member(Value::Object const &value, std::string const &name,
+                    std::string_view description) {
+  auto const found = value.find(name);
+  if (found == value.end()) {
+    mismatch("checkpoint " + std::string(description) + " has no " + name);
+  }
+  return found->second;
+}
+
+int integer(Value const &value, std::string_view description) {
+  auto const *item = std::get_if<std::int64_t>(&value.storage);
+  if (item == nullptr || *item < std::numeric_limits<int>::min() ||
+      *item > std::numeric_limits<int>::max()) {
+    mismatch("checkpoint " + std::string(description) + " must be an integer");
+  }
+  return static_cast<int>(*item);
+}
+
+double real(Value const &value, std::string_view description) {
+  double result = 0.0;
+  if (auto const *item = std::get_if<double>(&value.storage)) {
+    result = *item;
+  } else if (auto const *item = std::get_if<std::int64_t>(&value.storage)) {
+    result = static_cast<double>(*item);
+  } else {
+    mismatch("checkpoint " + std::string(description) + " must be numeric");
+  }
+  if (!std::isfinite(result)) {
+    mismatch("checkpoint " + std::string(description) + " must be finite");
+  }
+  return result;
+}
+
+bool boolean(Value const &value, std::string_view description) {
+  auto const *item = std::get_if<bool>(&value.storage);
+  if (item == nullptr) {
+    mismatch("checkpoint " + std::string(description) + " must be a boolean");
+  }
+  return *item;
+}
+
+std::string string(Value const &value, std::string_view description) {
+  auto const *item = std::get_if<std::string>(&value.storage);
+  if (item == nullptr) {
+    mismatch("checkpoint " + std::string(description) + " must be a string");
+  }
+  return *item;
+}
+
+CheckpointHeader decode_header(Value const &value) {
+  auto const &fields = object(value, "header");
+  auto const safe_point =
+      string(member(fields, "checkpoint_safe_point", "header"),
+             "header checkpoint_safe_point");
+  auto const flux_debt =
+      integer(member(fields, "flux_debt", "header"), "header flux_debt");
+  auto const synchronized =
+      boolean(member(fields, "hierarchy_synchronized", "header"),
+              "header hierarchy_synchronized");
+  auto const schema =
+      integer(member(fields, "schema", "header"), "header schema");
+  if (schema != checkpoint_schema_version) {
+    mismatch("unsupported checkpoint schema");
+  }
+  if (safe_point !=
+          compiler::safe_point_name(compiler::SafePoint::AfterCoarseStep) ||
+      !synchronized || flux_debt != 0) {
+    mismatch("checkpoint header is not a synchronized coarse-step snapshot");
+  }
+  CheckpointHeader result{
+      integer(member(fields, "coarse_step", "header"), "header coarse_step"),
+      integer(member(fields, "finest_level", "header"), "header finest_level"),
+      integer(member(fields, "mesh_epoch", "header"), "header mesh_epoch"),
+      real(member(fields, "time", "header"), "header time")};
+  if (result.coarse_step < 0 || result.finest_level < 0 ||
+      result.finest_level > maximum_checkpoint_finest_level ||
+      result.mesh_epoch < 0 || result.time < 0.0) {
+    mismatch("checkpoint header contains an out-of-range value");
+  }
+  return result;
+}
+
+LevelMetadata decode_level_metadata(Value const &value, int level) {
+  auto const &fields = object(value, "level metadata");
+  auto const format = string(member(fields, "format", "level metadata"),
+                             "level metadata format");
+  auto const time_slot = string(member(fields, "time_slot", "level metadata"),
+                                "level metadata time_slot");
+  LevelMetadata result{integer(member(fields, "ghost_cells", "level metadata"),
+                               "level metadata ghost_cells"),
+                       std::nullopt};
+  if (auto const found = fields.find("coarse_bounds"); found != fields.end()) {
+    auto const &bounds = array(found->second, "level coarse_bounds");
+    if (bounds.size() != 2) {
+      mismatch("checkpoint level coarse_bounds must have two entries");
+    }
+    result.coarse_bounds =
+        std::pair{integer(bounds[0], "level coarse lower bound"),
+                  integer(bounds[1], "level coarse upper bound")};
+    if (result.coarse_bounds->first > result.coarse_bounds->second) {
+      mismatch("checkpoint level coarse_bounds are reversed");
+    }
+  }
+  if (format != "AMReX_VisMF" || time_slot != "old" || result.ghost_cells < 0 ||
+      (level == 0 && result.coarse_bounds)) {
+    mismatch("checkpoint level metadata is incompatible");
+  }
+  return result;
+}
+
+DiagnosticState decode_diagnostic_state(Value const &value) {
+  DiagnosticState result;
+  for (auto const &[instance_id, encoded] : object(value, "diagnostic state")) {
+    result.emplace(instance_id,
+                   string(encoded, "diagnostic state for " + instance_id));
+  }
+  return result;
+}
+
+Value::Array decode_steering_log(std::string const &jsonl) {
+  Value::Array result;
+  std::istringstream lines(jsonl);
+  int line_number = 0;
+  for (std::string line; std::getline(lines, line);) {
+    ++line_number;
+    if (line.empty()) {
+      continue;
+    }
+    auto event =
+        parse_json(line, "steering log line " + std::to_string(line_number));
+    object(event, "steering log event");
+    result.push_back(std::move(event));
+  }
+  return result;
+}
+
+std::string encode_steering_log(Value::Array const &events) {
+  std::string result;
+  for (std::size_t index = 0; index < events.size(); ++index) {
+    if (index != 0) {
+      result += '\n';
+    }
+    result += compiler::canonical_json(events[index]);
+  }
+  return result;
+}
+
+Value diagnostic_state_value(DiagnosticState const &states) {
+  Value::Object result;
+  for (auto const &[instance_id, encoded] : states) {
+    result.emplace(instance_id, encoded);
+  }
+  return result;
 }
 
 amrex::BoxArray read_box_array(Path const &path) {
   std::ifstream stream(path);
   if (!stream) {
-    throw CheckpointMismatch("checkpoint has no " + path.filename().string() +
-                             "; field data were not read");
+    mismatch("checkpoint has no " + path.filename().string());
   }
   amrex::BoxArray result;
   if (result.readFrom(stream) == 0) {
-    throw CheckpointMismatch("checkpoint grid layout is malformed; field data "
-                             "were not read");
+    mismatch("checkpoint grid layout is malformed");
   }
   return result;
-}
-
-std::string level_metadata(
-    int ghost_cells,
-    std::optional<std::pair<int, int>> const &fine_bounds = std::nullopt) {
-  std::string result = "{";
-  if (fine_bounds) {
-    result += "\"coarse_bounds\":[" + std::to_string(fine_bounds->first) + "," +
-              std::to_string(fine_bounds->second) + "],";
-  }
-  result += "\"format\":\"AMReX_VisMF\",\"ghost_cells\":" +
-            std::to_string(ghost_cells) + ",\"time_slot\":\"old\"}";
-  return result;
-}
-
-void require_equal(std::string_view name, std::string const &expected,
-                   std::string const &actual) {
-  if (expected != actual) {
-    throw CheckpointMismatch("checkpoint identity mismatch for " +
-                             std::string(name) + "; field data were not read");
-  }
 }
 
 void require_checkpoint_layout(Path const &checkpoint) {
   if (!std::filesystem::is_directory(checkpoint)) {
-    throw CheckpointMismatch(
-        "checkpoint directory does not exist: " + checkpoint.string() +
-        "; field data were not read");
+    mismatch("checkpoint directory does not exist: " + checkpoint.string());
   }
 }
 
-std::string json_string(std::string const &json, std::string const &key) {
-  std::smatch match;
-  std::regex const pattern("\\\"" + key + "\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
-  if (!std::regex_search(json, match, pattern)) {
-    throw CheckpointMismatch("checkpoint manifest has no " + key +
-                             "; field data were not read");
+void require_equal(std::string_view name, Value const &expected,
+                   Value const &actual) {
+  if (expected != actual) {
+    mismatch("checkpoint identity mismatch for " + std::string(name));
   }
-  return match[1].str();
-}
-
-std::string json_array(std::string const &json, std::string const &key) {
-  auto const key_position = json.find("\"" + key + "\"");
-  auto const begin = key_position == std::string::npos
-                         ? std::string::npos
-                         : json.find('[', key_position);
-  if (begin == std::string::npos) {
-    throw CheckpointMismatch("checkpoint manifest has no " + key +
-                             "; field data were not read");
-  }
-  int depth = 0;
-  bool in_string = false;
-  bool escaped = false;
-  for (std::size_t index = begin; index < json.size(); ++index) {
-    char const character = json[index];
-    if (in_string) {
-      if (escaped) {
-        escaped = false;
-      } else if (character == '\\') {
-        escaped = true;
-      } else if (character == '"') {
-        in_string = false;
-      }
-      continue;
-    }
-    if (character == '"') {
-      in_string = true;
-    } else if (character == '[') {
-      ++depth;
-    } else if (character == ']' && --depth == 0) {
-      return json.substr(begin, index - begin + 1);
-    }
-  }
-  throw CheckpointMismatch("checkpoint manifest has malformed " + key +
-                           "; field data were not read");
 }
 
 RestartRecord inspect_impl(Path const &checkpoint,
-                           std::string const &expected_manifest,
-                           std::string const &expected_plan) {
+                           Value::Object const &expected_manifest,
+                           Value::Object const &expected_plan) {
   require_checkpoint_layout(checkpoint);
-  require_equal("software manifest", expected_manifest,
-                read_text(checkpoint / "SoftwareManifest.json"));
-  require_equal("simulation plan", expected_plan,
-                read_text(checkpoint / "SimulationPlan.json"));
-  auto const header = read_text(checkpoint / "Header.json");
-  std::smatch schema;
-  if (!std::regex_search(header, schema,
-                         std::regex("\\\"schema\\\"\\s*:\\s*([0-9]+)")) ||
-      schema[1].str() != "5") {
-    throw CheckpointMismatch(
-        "unsupported checkpoint schema; field data were not read");
+  auto manifest_value = parse_json_file(checkpoint / "SoftwareManifest.json",
+                                        "software manifest");
+  auto plan_value =
+      parse_json_file(checkpoint / "SimulationPlan.json", "simulation plan");
+  auto const &manifest = object(manifest_value, "software manifest");
+  auto const &plan = object(plan_value, "simulation plan");
+  require_equal("software manifest", Value(expected_manifest), manifest_value);
+  require_equal("simulation plan", Value(expected_plan), plan_value);
+
+  RestartRecord result;
+  result.software_manifest = manifest;
+  result.simulation_plan = plan;
+  result.header =
+      decode_header(parse_json_file(checkpoint / "Header.json", "header"));
+  if (std::filesystem::is_regular_file(checkpoint / "Diagnostics.json")) {
+    auto diagnostics =
+        parse_json_file(checkpoint / "Diagnostics.json", "diagnostics");
+    result.diagnostics = array(diagnostics, "diagnostics");
   }
-  if (!std::filesystem::is_regular_file(checkpoint / "DiagnosticState.json")) {
-    throw CheckpointMismatch(
-        "checkpoint omits diagnostic state; field data were not read");
+  result.diagnostic_state = decode_diagnostic_state(
+      parse_json_file(checkpoint / "DiagnosticState.json", "diagnostic state"));
+  result.steering_log =
+      decode_steering_log(read_text(checkpoint / "SteeringLog.jsonl"));
+
+  result.levels.reserve(
+      static_cast<std::size_t>(result.header.finest_level + 1));
+  for (int level = 0; level <= result.header.finest_level; ++level) {
+    auto const directory = checkpoint / ("Level_" + std::to_string(level));
+    result.levels.push_back(CheckpointLevel{
+        decode_level_metadata(
+            parse_json_file(directory / "metadata.json", "level metadata"),
+            level),
+        read_box_array(directory / "BoxArray")});
   }
-  return RestartRecord{
-      header,
-      std::filesystem::is_regular_file(checkpoint / "Diagnostics.json")
-          ? read_text(checkpoint / "Diagnostics.json")
-          : "[]",
-      read_text(checkpoint / "DiagnosticState.json"),
-      read_text(checkpoint / "SteeringLog.jsonl"),
-  };
+  return result;
 }
 
-void verify_hierarchy_metadata(Path const &checkpoint,
-                               AmrHierarchy const &hierarchy) {
-  for (int level = 0; level < hierarchy.level_count(); ++level) {
-    auto const directory = checkpoint / ("Level_" + std::to_string(level));
-    auto const bounds = level == 1 ? hierarchy.fine_coarse_bounds()
-                                   : std::nullopt;
-    require_equal("level " + std::to_string(level) + " metadata",
-                  level_metadata(hierarchy.old_state(level).nGrow(), bounds),
-                  read_text(directory / "metadata.json"));
-    if (read_box_array(directory / "BoxArray") != hierarchy.box_array(level)) {
-      throw CheckpointMismatch("checkpoint level grid layout does not match; "
-                               "field data were not read");
-    }
-  }
+LevelMetadata expected_level_metadata(AmrHierarchy const &hierarchy,
+                                      int level) {
+  return {hierarchy.old_state(level).nGrow(),
+          level == 1 ? hierarchy.fine_coarse_bounds() : std::nullopt};
 }
 
 } // namespace
 
+compiler::Value CheckpointHeader::canonical() const {
+  return Value::Object{
+      {"checkpoint_safe_point",
+       compiler::safe_point_name(compiler::SafePoint::AfterCoarseStep)},
+      {"coarse_step", coarse_step},
+      {"finest_level", finest_level},
+      {"flux_debt", 0},
+      {"hierarchy_synchronized", true},
+      {"mesh_epoch", mesh_epoch},
+      {"schema", checkpoint_schema_version},
+      {"time", time}};
+}
+
+compiler::Value LevelMetadata::canonical() const {
+  Value::Object result{{"format", "AMReX_VisMF"},
+                       {"ghost_cells", ghost_cells},
+                       {"time_slot", "old"}};
+  if (coarse_bounds) {
+    result["coarse_bounds"] =
+        Value::Array{coarse_bounds->first, coarse_bounds->second};
+  }
+  return result;
+}
+
 CheckpointManager::CheckpointManager(std::filesystem::path output_directory,
-                                     std::string software_manifest_json,
-                                     std::string simulation_plan_json)
+                                     Value::Object software_manifest,
+                                     Value::Object simulation_plan)
     : output_directory_(std::move(output_directory)),
-      software_manifest_json_(
-          trim_trailing_whitespace(std::move(software_manifest_json))),
-      simulation_plan_json_(
-          trim_trailing_whitespace(std::move(simulation_plan_json))) {
-  if (output_directory_.empty() || software_manifest_json_.empty() ||
-      simulation_plan_json_.empty()) {
-    throw std::invalid_argument(
-        "checkpoint output and identity payloads must be configured");
+      software_manifest_(std::move(software_manifest)),
+      simulation_plan_(std::move(simulation_plan)) {
+  if (output_directory_.empty()) {
+    throw std::invalid_argument("checkpoint output must be configured");
   }
 }
 
@@ -259,25 +379,24 @@ CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
       for (int level = 0; level < hierarchy.level_count(); ++level) {
         auto const directory = destination / ("Level_" + std::to_string(level));
         std::filesystem::create_directory(directory);
-        auto const bounds = level == 1 ? hierarchy.fine_coarse_bounds()
-                                       : std::nullopt;
-        write_text(directory / "metadata.json",
-                   level_metadata(hierarchy.old_state(level).nGrow(), bounds));
+        write_json(directory / "metadata.json",
+                   expected_level_metadata(hierarchy, level).canonical());
         std::ofstream boxes(directory / "BoxArray");
         if (!boxes) {
           throw std::runtime_error("could not write checkpoint grid layout");
         }
         hierarchy.box_array(level).writeOn(boxes);
       }
-      write_text(destination / "Header.json",
-                 header_json(coarse_step, time, hierarchy.finest_level()));
-      write_text(destination / "SoftwareManifest.json",
-                 software_manifest_json_);
-      write_text(destination / "SimulationPlan.json", simulation_plan_json_);
-      write_text(destination / "Diagnostics.json", payload.diagnostics_json);
-      write_text(destination / "DiagnosticState.json",
-                 payload.diagnostic_state_json);
-      write_text(destination / "SteeringLog.jsonl", payload.steering_log_jsonl);
+      CheckpointHeader const header{coarse_step, hierarchy.finest_level(), 0,
+                                    time};
+      write_json(destination / "Header.json", header.canonical());
+      write_json(destination / "SoftwareManifest.json", software_manifest_);
+      write_json(destination / "SimulationPlan.json", simulation_plan_);
+      write_json(destination / "Diagnostics.json", payload.diagnostics);
+      write_json(destination / "DiagnosticState.json",
+                 diagnostic_state_value(payload.diagnostic_state));
+      write_text(destination / "SteeringLog.jsonl",
+                 encode_steering_log(payload.steering_log));
     } catch (std::exception const &error) {
       metadata_failed = 1;
       metadata_error = error.what();
@@ -310,60 +429,60 @@ CheckpointManager::written_paths() const noexcept {
 }
 
 RestartRecord
-CheckpointManager::restore(std::filesystem::path const &checkpoint,
-                           AmrHierarchy &hierarchy) const {
-  return restore(checkpoint, hierarchy, software_manifest_json_,
-                 simulation_plan_json_);
+CheckpointManager::inspect(std::filesystem::path const &checkpoint) const {
+  return inspect(checkpoint, software_manifest_, simulation_plan_);
 }
 
 RestartRecord
 CheckpointManager::inspect(std::filesystem::path const &checkpoint,
-                           std::string const &expected_software_manifest_json,
-                           std::string const &expected_simulation_plan_json) {
-  return inspect_impl(checkpoint,
-                      trim_trailing_whitespace(expected_software_manifest_json),
-                      trim_trailing_whitespace(expected_simulation_plan_json));
+                           Value::Object const &expected_software_manifest,
+                           Value::Object const &expected_simulation_plan) {
+  return inspect_impl(checkpoint, expected_software_manifest,
+                      expected_simulation_plan);
 }
 
-void CheckpointManager::verify_identity(std::filesystem::path const &checkpoint,
-                                        CheckpointIdentity const &expected) {
+compiler::Value::Object
+CheckpointManager::verify_identity(std::filesystem::path const &checkpoint,
+                                   CheckpointIdentity const &expected) {
   require_checkpoint_layout(checkpoint);
-  auto const manifest = read_text(checkpoint / "SoftwareManifest.json");
+  auto manifest_value = parse_json_file(checkpoint / "SoftwareManifest.json",
+                                        "software manifest");
+  auto const &manifest = object(manifest_value, "software manifest");
   require_equal("build_id", expected.build_id,
-                json_string(manifest, "build_id"));
-  require_equal("native_extension_sha256", expected.native_extension_sha256,
-                json_string(manifest, "native_extension_sha256"));
-  require_equal("compiled_components", expected.compiled_components_json,
-                json_array(manifest, "compiled_components"));
+                member(manifest, "build_id", "software manifest"));
+  require_equal(
+      "native_extension_sha256", expected.native_extension_sha256,
+      member(manifest, "native_extension_sha256", "software manifest"));
+  require_equal("compiled_components", expected.compiled_components,
+                member(manifest, "compiled_components", "software manifest"));
+  return manifest;
 }
 
-RestartRecord
-CheckpointManager::restore(std::filesystem::path const &checkpoint,
-                           AmrHierarchy &hierarchy,
-                           std::string const &expected_software_manifest_json,
-                           std::string const &expected_simulation_plan_json) {
-  RestartRecord record = inspect(checkpoint, expected_software_manifest_json,
-                                 expected_simulation_plan_json);
-  int const finest_level = json_integer(record.header_json, "finest_level");
-  if (finest_level < 0 || finest_level > hierarchy.maximum_level()) {
-    throw CheckpointMismatch(
-        "checkpoint finest level exceeds the compiled hierarchy; field data "
-        "were not read");
+void CheckpointManager::restore_fields(std::filesystem::path const &checkpoint,
+                                       AmrHierarchy &hierarchy,
+                                       RestartRecord const &record) {
+  if (record.header.finest_level > hierarchy.maximum_level() ||
+      record.levels.size() !=
+          static_cast<std::size_t>(record.header.finest_level + 1)) {
+    mismatch("checkpoint finest level exceeds the compiled hierarchy");
   }
   std::vector<amrex::BoxArray> layouts;
-  layouts.reserve(static_cast<std::size_t>(finest_level + 1));
-  for (int level = 0; level <= finest_level; ++level) {
-    layouts.push_back(read_box_array(
-        checkpoint / ("Level_" + std::to_string(level)) / "BoxArray"));
+  layouts.reserve(record.levels.size());
+  for (auto const &level : record.levels) {
+    layouts.push_back(level.layout);
   }
-  std::smatch time_match;
-  if (!std::regex_search(record.header_json, time_match,
-                         std::regex("\\\"time\\\"\\s*:\\s*([-+0-9.eE]+)"))) {
-    throw CheckpointMismatch(
-        "checkpoint header has no time; field data were not read");
+  hierarchy.restore_layouts(layouts, record.header.time);
+  for (int level = 0; level < hierarchy.level_count(); ++level) {
+    if (record.levels[static_cast<std::size_t>(level)].metadata.canonical() !=
+        expected_level_metadata(hierarchy, level).canonical()) {
+      mismatch("checkpoint level " + std::to_string(level) +
+               " metadata does not match");
+    }
+    if (record.levels[static_cast<std::size_t>(level)].layout !=
+        hierarchy.box_array(level)) {
+      mismatch("checkpoint level grid layout does not match");
+    }
   }
-  hierarchy.restore_layouts(layouts, std::stod(time_match[1].str()));
-  verify_hierarchy_metadata(checkpoint, hierarchy);
   for (int level = 0; level < hierarchy.level_count(); ++level) {
     amrex::VisMF::Read(
         hierarchy.old_state(level),
@@ -371,7 +490,6 @@ CheckpointManager::restore(std::filesystem::path const &checkpoint,
             .string());
     hierarchy.copy_old_to_new(level);
   }
-  return record;
 }
 
 } // namespace pyquokka::runtime

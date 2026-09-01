@@ -54,6 +54,16 @@ compiler::Value value_from_python(py::handle value) {
   throw py::type_error("runtime values must be JSON-compatible");
 }
 
+compiler::Value::Object object_from_python(py::handle value,
+                                           std::string_view name) {
+  auto converted = value_from_python(value);
+  auto *object = std::get_if<compiler::Value::Object>(&converted.storage);
+  if (object == nullptr) {
+    throw py::type_error(std::string(name) + " must be a mapping");
+  }
+  return std::move(*object);
+}
+
 py::object value_to_python(compiler::Value const &value) {
   return std::visit(
       [](auto const &item) -> py::object {
@@ -135,9 +145,8 @@ class PythonRunSession {
 public:
   PythonRunSession(compiler::ExecutionPlan const &plan, py::object amr_core,
                    py::dict components, py::tuple steering_handlers,
-                   std::string output_directory,
-                   std::string software_manifest_json,
-                   std::string simulation_plan_json, std::string plan_hash,
+                   std::string output_directory, py::dict software_manifest,
+                   py::dict simulation_plan, std::string plan_hash,
                    int plot_interval)
       : amr_core_(std::move(amr_core)), components_(std::move(components)),
         steering_handlers_(std::move(steering_handlers)) {
@@ -157,9 +166,10 @@ public:
     session_ = std::make_unique<runtime::RunSession>(
         plan,
         py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
-        std::move(output_directory), std::move(software_manifest_json),
-        std::move(simulation_plan_json), std::move(plan_hash),
-        std::move(callbacks), plot_interval);
+        std::move(output_directory),
+        object_from_python(software_manifest, "software manifest"),
+        object_from_python(simulation_plan, "simulation plan"),
+        std::move(plan_hash), std::move(callbacks), plot_interval);
   }
 
   void initialize() { session_->initialize(); }
@@ -260,10 +270,10 @@ private:
     }
     state["levels"] = levels;
     state["coarse"] = level_summary_to_python(outcome.state.levels.front());
-    state["fine"] = outcome.state.levels.size() > 1
-                        ? py::object(level_summary_to_python(
-                              outcome.state.levels[1]))
-                        : py::none();
+    state["fine"] =
+        outcome.state.levels.size() > 1
+            ? py::object(level_summary_to_python(outcome.state.levels[1]))
+            : py::none();
     state["fine_coarse_bounds"] =
         outcome.state.fine_coarse_bounds
             ? py::object(
@@ -310,11 +320,11 @@ private:
 void bind_native_execution(py::module_ &module) {
   py::class_<PythonRunSession>(module, "RunSession")
       .def(py::init<compiler::ExecutionPlan const &, py::object, py::dict,
-                    py::tuple, std::string, std::string, std::string,
-                    std::string, int>(),
+                    py::tuple, std::string, py::dict, py::dict, std::string,
+                    int>(),
            py::arg("plan"), py::arg("amr_core"), py::arg("components"),
            py::arg("steering_handlers"), py::arg("output_directory"),
-           py::arg("software_manifest_json"), py::arg("simulation_plan_json"),
+           py::arg("software_manifest"), py::arg("simulation_plan"),
            py::arg("plan_hash"), py::arg("plot_interval") = -1,
            // pybind11 3.x counts self as constructor argument 1, so the plan
            // is argument 2; the session pins it for its lifetime.

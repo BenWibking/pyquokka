@@ -4,12 +4,16 @@
 #pragma once
 
 #include "amr_hierarchy.hpp"
+#include "graph.hpp"
 
 #include <AMReX_MultiFab.H>
 
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pyquokka::runtime {
@@ -28,30 +32,59 @@ struct PYQUOKKA_CHECKPOINT_EXPORT CheckpointMismatch : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+inline constexpr int checkpoint_schema_version = 5;
+inline constexpr int maximum_checkpoint_finest_level = 2;
+
+struct CheckpointHeader {
+  int coarse_step = 0;
+  int finest_level = 0;
+  int mesh_epoch = 0;
+  double time = 0.0;
+
+  [[nodiscard]] compiler::Value canonical() const;
+};
+
+struct LevelMetadata {
+  int ghost_cells = 0;
+  std::optional<std::pair<int, int>> coarse_bounds;
+
+  [[nodiscard]] compiler::Value canonical() const;
+};
+
+using DiagnosticState = std::map<std::string, std::string>;
+
 struct CheckpointPayload {
-  std::string diagnostics_json;
-  std::string diagnostic_state_json;
-  std::string steering_log_jsonl;
+  compiler::Value::Array diagnostics;
+  DiagnosticState diagnostic_state;
+  compiler::Value::Array steering_log;
+};
+
+struct CheckpointLevel {
+  LevelMetadata metadata;
+  amrex::BoxArray layout;
 };
 
 struct RestartRecord {
-  std::string header_json;
-  std::string diagnostics_json;
-  std::string diagnostic_state_json;
-  std::string steering_log_jsonl;
+  CheckpointHeader header;
+  compiler::Value::Object software_manifest;
+  compiler::Value::Object simulation_plan;
+  compiler::Value::Array diagnostics;
+  DiagnosticState diagnostic_state;
+  compiler::Value::Array steering_log;
+  std::vector<CheckpointLevel> levels;
 };
 
 struct CheckpointIdentity {
   std::string build_id;
   std::string native_extension_sha256;
-  std::string compiled_components_json;
+  compiler::Value::Array compiled_components;
 };
 
 class PYQUOKKA_CHECKPOINT_EXPORT CheckpointManager {
 public:
   CheckpointManager(std::filesystem::path output_directory,
-                    std::string software_manifest_json,
-                    std::string simulation_plan_json);
+                    compiler::Value::Object software_manifest,
+                    compiler::Value::Object simulation_plan);
 
   std::filesystem::path write(int coarse_step, double time,
                               AmrHierarchy &hierarchy,
@@ -61,26 +94,26 @@ public:
   [[nodiscard]] std::vector<std::filesystem::path> const &
   written_paths() const noexcept;
 
-  RestartRecord restore(std::filesystem::path const &checkpoint,
-                        AmrHierarchy &hierarchy) const;
+  [[nodiscard]] RestartRecord
+  inspect(std::filesystem::path const &checkpoint) const;
 
   static RestartRecord
   inspect(std::filesystem::path const &checkpoint,
-          std::string const &expected_software_manifest_json,
-          std::string const &expected_simulation_plan_json);
+          compiler::Value::Object const &expected_software_manifest,
+          compiler::Value::Object const &expected_simulation_plan);
 
-  static void verify_identity(std::filesystem::path const &checkpoint,
-                              CheckpointIdentity const &expected);
+  static compiler::Value::Object
+  verify_identity(std::filesystem::path const &checkpoint,
+                  CheckpointIdentity const &expected);
 
-  static RestartRecord
-  restore(std::filesystem::path const &checkpoint, AmrHierarchy &hierarchy,
-          std::string const &expected_software_manifest_json,
-          std::string const &expected_simulation_plan_json);
+  static void restore_fields(std::filesystem::path const &checkpoint,
+                             AmrHierarchy &hierarchy,
+                             RestartRecord const &record);
 
 private:
   std::filesystem::path output_directory_;
-  std::string software_manifest_json_;
-  std::string simulation_plan_json_;
+  compiler::Value::Object software_manifest_;
+  compiler::Value::Object simulation_plan_;
   std::vector<std::filesystem::path> written_paths_;
 };
 

@@ -84,8 +84,8 @@ class RunSession {
 public:
   RunSession(compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
              std::filesystem::path output_directory,
-             std::string software_manifest_json,
-             std::string simulation_plan_json, std::string plan_hash,
+             compiler::Value::Object software_manifest,
+             compiler::Value::Object simulation_plan, std::string plan_hash,
              RunCallbacks callbacks, int plot_interval = -1);
 
   void initialize();
@@ -112,6 +112,8 @@ private:
       std::vector<compiler::InvocationBinding> const &invocations, int step,
       double time, amrex::MultiFab const *coarse_override = nullptr);
   [[nodiscard]] int diagnostic_interval(std::string const &instance_id) const;
+  [[nodiscard]] std::map<std::string, std::size_t>
+  diagnostic_state_sizes() const;
   void initialize_diagnostic_states();
   void load_restart_history(std::vector<DiagnosticRecord> diagnostics,
                             std::vector<SteeringEvent> steering_log);

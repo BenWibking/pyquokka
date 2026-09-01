@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import pyquokka as qk
 
-from pyquokka.checkpoint import verify_checkpoint
+from pyquokka.checkpoint import checkpoint_identity, load_checkpoint, verify_checkpoint
 from pyquokka.errors import CheckpointMismatchError
 
 from .helpers import make_simulation
@@ -39,6 +39,42 @@ def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> Non
     assert not list(result.checkpoints[0].rglob("*.npy"))
     assert (result.checkpoints[0] / "Level_0" / "CellState_old_H").is_file()
     assert (result.checkpoints[0] / "Level_1" / "CellState_old_H").is_file()
+    inspected = load_checkpoint(
+        result.checkpoints[0], simulation=uninterrupted, compiled=uninterrupted.compile()
+    )
+    assert inspected["header"]["schema"] == 5
+    assert inspected["fine_bounds"] == (16, 48)
+    assert inspected["diagnostics"][0] == result.diagnostics[0]
+
+
+def test_checkpoint_metadata_is_strictly_typed_and_unicode_safe(
+    tmp_path: Path,
+) -> None:
+    from pyquokka import _native
+
+    simulation = make_simulation(tmp_path / "run", steering=True)
+    checkpoint = simulation.run(stop_time=0.06).checkpoints[0]
+    compiled = simulation.compile()
+    manifest, plan = checkpoint_identity(simulation, compiled)
+    manifest["note"] = "Δ🚀"
+    (checkpoint / "SoftwareManifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=True), encoding="utf-8"
+    )
+    record = _native.inspect_checkpoint(str(checkpoint), manifest, plan)
+    assert record["software_manifest"]["note"] == "Δ🚀"
+    assert isinstance(record["header"], dict)
+    assert isinstance(record["diagnostic_state"], dict)
+    assert isinstance(record["steering_log"], list)
+
+    header_path = checkpoint / "Header.json"
+    header = json.loads(header_path.read_text(encoding="utf-8"))
+    header["schema"] = "5"
+    header_path.write_text(json.dumps(header), encoding="utf-8")
+    with pytest.raises(
+        _native.NativeCheckpointMismatchError,
+        match="schema must be an integer.*field data were not read",
+    ):
+        _native.inspect_checkpoint(str(checkpoint), manifest, plan)
 
 
 def test_checkpoint_build_identity_mismatch_is_rejected_before_state_read(

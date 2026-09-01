@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .canonical import canonical_json, sha256_file, sha256_json
+from .canonical import sha256_file, sha256_json
 from .errors import CheckpointMismatchError
 from .components import ComponentCatalog, build_identity
 
@@ -60,11 +59,8 @@ def software_manifest(
 def checkpoint_identity(
     simulation: "Simulation",
     compiled: "CompiledSimulation",
-) -> tuple[str, str]:
-    return (
-        canonical_json(software_manifest(simulation, compiled)),
-        canonical_json(compiled.execution_plan.canonical()),
-    )
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    return software_manifest(simulation, compiled), compiled.execution_plan.canonical()
 
 
 def verify_checkpoint(
@@ -78,16 +74,13 @@ def verify_checkpoint(
     if simulation is not None and compiled is not None:
         from . import _native
 
-        manifest_json, plan_json = checkpoint_identity(simulation, compiled)
+        manifest, plan = checkpoint_identity(simulation, compiled)
         try:
-            _native.inspect_checkpoint(str(checkpoint), manifest_json, plan_json)
+            record = _native.inspect_checkpoint(str(checkpoint), manifest, plan)
         except _native.NativeCheckpointMismatchError as exc:
             raise CheckpointMismatchError(str(exc)) from exc
-        return json.loads(
-            (checkpoint / "SoftwareManifest.json").read_text(encoding="utf-8")
-        )
+        return dict(record["software_manifest"])
 
-    manifest_path = checkpoint / "SoftwareManifest.json"
     identity = build_identity()
     components = component_catalog or (
         compiled.component_catalog if compiled else ComponentCatalog()
@@ -95,15 +88,15 @@ def verify_checkpoint(
     from . import _native
 
     try:
-        _native.verify_checkpoint_identity(
+        manifest = _native.verify_checkpoint_identity(
             str(checkpoint),
             identity["build_id"],
             sha256_file(Path(_native.__file__).resolve()),
-            canonical_json(components.provenance_records()),
+            components.provenance_records(),
         )
     except _native.NativeCheckpointMismatchError as exc:
         raise CheckpointMismatchError(str(exc)) from exc
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
+    return dict(manifest)
 
 
 def load_checkpoint(
@@ -115,30 +108,17 @@ def load_checkpoint(
     checkpoint = Path(path)
     from . import _native
 
-    manifest_json, plan_json = checkpoint_identity(simulation, compiled)
+    manifest, plan = checkpoint_identity(simulation, compiled)
     try:
-        record = _native.inspect_checkpoint(str(checkpoint), manifest_json, plan_json)
+        record = _native.inspect_checkpoint(str(checkpoint), manifest, plan)
     except _native.NativeCheckpointMismatchError as exc:
         raise CheckpointMismatchError(str(exc)) from exc
-    header = json.loads(record["header_json"])
-    fine_bounds: tuple[int, int] | None = None
-    fine_metadata = checkpoint / "Level_1" / "metadata.json"
-    if fine_metadata.is_file():
-        metadata = json.loads(
-            fine_metadata.read_text(encoding="utf-8")
-        )
-        fine_bounds = tuple(int(item) for item in metadata["coarse_bounds"])
-    steering_log = [
-        json.loads(line)
-        for line in record["steering_log_jsonl"].splitlines()
-        if line.strip()
-    ]
-    diagnostics = json.loads(record["diagnostics_json"])
-    diagnostic_state = json.loads(record["diagnostic_state_json"])
+    levels = record["levels"]
+    fine_bounds = levels[1].get("coarse_bounds") if len(levels) > 1 else None
     return {
-        "header": header,
-        "fine_bounds": fine_bounds,
-        "steering_log": steering_log,
-        "diagnostics": diagnostics,
-        "diagnostic_state": diagnostic_state,
+        "header": record["header"],
+        "fine_bounds": tuple(fine_bounds) if fine_bounds is not None else None,
+        "steering_log": record["steering_log"],
+        "diagnostics": record["diagnostics"],
+        "diagnostic_state": record["diagnostic_state"],
     }

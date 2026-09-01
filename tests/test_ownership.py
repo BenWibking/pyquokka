@@ -24,7 +24,7 @@ class _SessionFixture:
         self.simulation = make_simulation(tmp_path, max_level=max_level)
         self.compiled = self.simulation.compile()
         self.plan = self.compiled.execution_plan
-        manifest_json, plan_json = checkpoint_identity(self.simulation, self.compiled)
+        manifest, plan = checkpoint_identity(self.simulation, self.compiled)
         self.environment = _native.RuntimeEnvironment(
             self.compiled.execution_plan.mesh.max_grid_size
         )
@@ -42,8 +42,8 @@ class _SessionFixture:
             components=self.components,
             steering_handlers=self.compiled.steering_handlers,
             output_directory=str(tmp_path / "out"),
-            software_manifest_json=manifest_json,
-            simulation_plan_json=plan_json,
+            software_manifest=manifest,
+            simulation_plan=plan,
             plan_hash=self.compiled.plan_hash,
         )
 
@@ -79,8 +79,8 @@ def test_run_session_keeps_execution_plan_alive(tmp_path: Path) -> None:
             components=fixture.components,
             steering_handlers=(),
             output_directory=str(tmp_path / "out2"),
-            software_manifest_json="{}",
-            simulation_plan_json="{}",
+            software_manifest={},
+            simulation_plan={},
             plan_hash="hash",
         )
         after = sys.getrefcount(fixture.plan)

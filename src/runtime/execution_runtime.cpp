@@ -448,13 +448,14 @@ LevelStateSummary global_summary(AmrHierarchy const &hierarchy, int level) {
 RunSession::RunSession(compiler::ExecutionPlan const &plan,
                        AmrHierarchy &hierarchy,
                        std::filesystem::path output_directory,
-                       std::string software_manifest_json,
-                       std::string simulation_plan_json, std::string plan_hash,
-                       RunCallbacks callbacks, int plot_interval)
+                       compiler::Value::Object software_manifest,
+                       compiler::Value::Object simulation_plan,
+                       std::string plan_hash, RunCallbacks callbacks,
+                       int plot_interval)
     : plan_(plan), hierarchy_(hierarchy),
       output_directory_(std::move(output_directory)),
-      checkpoint_manager_(output_directory_, std::move(software_manifest_json),
-                          std::move(simulation_plan_json)),
+      checkpoint_manager_(output_directory_, std::move(software_manifest),
+                          std::move(simulation_plan)),
       plan_hash_(std::move(plan_hash)), callbacks_(std::move(callbacks)),
       level_steps_(static_cast<std::size_t>(hierarchy.maximum_level() + 1), 0),
       last_regrid_steps_(
@@ -492,69 +493,76 @@ void RunSession::initialize() {
 
 std::pair<int, double>
 RunSession::restore(std::filesystem::path const &checkpoint) {
-  RestartRecord const record =
-      checkpoint_manager_.restore(checkpoint, hierarchy_);
-  auto const header = compiler::parse_json(record.header_json);
-  int const schema =
-      integer_value(member(header, "schema"), "checkpoint schema");
-  if (schema != 5) {
-    throw std::runtime_error("unsupported checkpoint schema");
-  }
+  RestartRecord const record = checkpoint_manager_.inspect(checkpoint);
 
   std::vector<DiagnosticRecord> diagnostics;
-  auto const diagnostics_value = compiler::parse_json(record.diagnostics_json);
-  auto const *diagnostic_items =
-      std::get_if<compiler::Value::Array>(&diagnostics_value.storage);
-  if (diagnostic_items == nullptr) {
-    throw std::runtime_error("checkpoint diagnostics must be an array");
-  }
-  for (auto const &item : *diagnostic_items) {
-    diagnostics.push_back(diagnostic_record(item));
+  std::vector<SteeringEvent> steering;
+  std::map<std::string, std::vector<std::byte>> restored_states;
+  try {
+    for (auto const &item : record.diagnostics) {
+      diagnostics.push_back(diagnostic_record(item));
+    }
+    for (auto const &event : record.steering_log) {
+      steering.push_back(steering_event(event));
+    }
+
+    auto const state_sizes = diagnostic_state_sizes();
+    for (auto const &diagnostic : diagnostics) {
+      if (!state_sizes.contains(diagnostic.instance_id)) {
+        throw std::runtime_error(
+            "checkpoint contains an unknown diagnostic record");
+      }
+    }
+    for (auto const &event : steering) {
+      if (event.kind == SteeringCommandKind::SetParameter &&
+          !parameters_.contains({event.component_id, event.parameter})) {
+        throw std::runtime_error(
+            "checkpoint steering target is not configured");
+      }
+      if (event.kind == SteeringCommandKind::SetDiagnosticInterval &&
+          !parameters_.contains({event.component_id, "every"})) {
+        throw std::runtime_error(
+            "checkpoint diagnostic target is not configured");
+      }
+    }
+
+    for (auto const &[instance_id, encoded] : record.diagnostic_state) {
+      auto const found = state_sizes.find(instance_id);
+      if (found == state_sizes.end()) {
+        throw std::runtime_error(
+            "checkpoint contains unknown diagnostic state");
+      }
+      auto bytes = bytes_from_hex(encoded);
+      if (bytes.size() != found->second) {
+        throw std::runtime_error("checkpoint diagnostic state size mismatch");
+      }
+      restored_states.emplace(instance_id, std::move(bytes));
+    }
+    for (auto const &[instance_id, size] : state_sizes) {
+      if (!restored_states.contains(instance_id)) {
+        if (size != 0) {
+          throw std::runtime_error("checkpoint omits diagnostic state");
+        }
+        restored_states.emplace(instance_id, std::vector<std::byte>{});
+      }
+    }
+  } catch (CheckpointMismatch const &) {
+    throw;
+  } catch (std::exception const &error) {
+    throw CheckpointMismatch(std::string(error.what()) +
+                             "; field data were not read");
   }
 
-  std::vector<SteeringEvent> steering;
-  std::istringstream lines(record.steering_log_jsonl);
-  for (std::string line; std::getline(lines, line);) {
-    if (!line.empty()) {
-      steering.push_back(steering_event(compiler::parse_json(line)));
-    }
-  }
+  CheckpointManager::restore_fields(checkpoint, hierarchy_, record);
   load_restart_history(std::move(diagnostics), std::move(steering));
-  int const restored_step =
-      integer_value(member(header, "coarse_step"), "checkpoint step");
+  diagnostic_states_ = std::move(restored_states);
   int multiplier = 1;
   for (std::size_t level = 0; level < level_steps_.size(); ++level) {
-    level_steps_[level] = restored_step * multiplier;
+    level_steps_[level] = record.header.coarse_step * multiplier;
     last_regrid_steps_[level] = 0;
     multiplier *= hierarchy_.refinement_ratio();
   }
-  initialize_diagnostic_states();
-
-  auto const state_value = compiler::parse_json(record.diagnostic_state_json);
-  auto const *states =
-      std::get_if<compiler::Value::Object>(&state_value.storage);
-  if (states == nullptr) {
-    throw std::runtime_error("checkpoint diagnostic state must be an object");
-  }
-  for (auto const &[instance_id, encoded] : *states) {
-    auto found = diagnostic_states_.find(instance_id);
-    if (found == diagnostic_states_.end()) {
-      throw std::runtime_error("checkpoint contains unknown diagnostic state");
-    }
-    auto bytes =
-        bytes_from_hex(string_value(encoded, "checkpoint diagnostic state"));
-    if (bytes.size() != found->second.size()) {
-      throw std::runtime_error("checkpoint diagnostic state size mismatch");
-    }
-    found->second = std::move(bytes);
-  }
-  for (auto const &[instance_id, state] : diagnostic_states_) {
-    if (!state.empty() && !states->contains(instance_id)) {
-      throw std::runtime_error("checkpoint omits diagnostic state");
-    }
-  }
-
-  return {restored_step, real_value(member(header, "time"), "checkpoint time")};
+  return {record.header.coarse_step, record.header.time};
 }
 
 void RunSession::load_restart_history(std::vector<DiagnosticRecord> diagnostics,
@@ -765,6 +773,20 @@ void RunSession::initialize_diagnostic_states() {
   }
 }
 
+std::map<std::string, std::size_t> RunSession::diagnostic_state_sizes() const {
+  std::map<std::string, std::size_t> result;
+  for (auto const &node : plan_.bound_nodes) {
+    if (node.op != compiler::NodeOp::Diagnostics) {
+      continue;
+    }
+    for (auto const &invocation : node.invocations) {
+      result.try_emplace(invocation.instance_id,
+                         diagnostic_state_size(invocation.api_address));
+    }
+  }
+  return result;
+}
+
 void RunSession::record_diagnostics(
     std::vector<compiler::InvocationBinding> const &invocations, int step,
     double time, amrex::MultiFab const *coarse_override) {
@@ -813,21 +835,17 @@ CheckpointPayload RunSession::checkpoint_payload() const {
   for (auto const &record : diagnostics_) {
     diagnostic_values.push_back(diagnostic_value(record));
   }
-  compiler::Value::Object diagnostic_states;
+  DiagnosticState diagnostic_states;
   for (auto const &[instance_id, state] : diagnostic_states_) {
     diagnostic_states.emplace(instance_id, hex_bytes(state));
   }
-  std::string steering_jsonl;
-  for (std::size_t index = 0; index < steering_log_.size(); ++index) {
-    if (index != 0) {
-      steering_jsonl += '\n';
-    }
-    steering_jsonl +=
-        compiler::canonical_json(steering_value(steering_log_[index]));
+  compiler::Value::Array steering_values;
+  steering_values.reserve(steering_log_.size());
+  for (auto const &event : steering_log_) {
+    steering_values.push_back(steering_value(event));
   }
-  return {compiler::canonical_json(diagnostic_values),
-          compiler::canonical_json(diagnostic_states),
-          std::move(steering_jsonl)};
+  return {std::move(diagnostic_values), std::move(diagnostic_states),
+          std::move(steering_values)};
 }
 
 HierarchyStateSummary RunSession::state_summary() const {

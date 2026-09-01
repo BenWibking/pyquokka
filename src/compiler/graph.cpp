@@ -562,6 +562,44 @@ private:
     position_ += expected.size();
   }
 
+  unsigned int unicode_code_unit() {
+    if (position_ + 4 > input_.size()) {
+      fail("truncated unicode escape");
+    }
+    unsigned int code = 0;
+    for (int digit = 0; digit < 4; ++digit) {
+      char const hex = input_[position_++];
+      code <<= 4U;
+      if (hex >= '0' && hex <= '9')
+        code += static_cast<unsigned int>(hex - '0');
+      else if (hex >= 'a' && hex <= 'f')
+        code += static_cast<unsigned int>(hex - 'a' + 10);
+      else if (hex >= 'A' && hex <= 'F')
+        code += static_cast<unsigned int>(hex - 'A' + 10);
+      else
+        fail("invalid unicode escape");
+    }
+    return code;
+  }
+
+  void append_utf8(std::string &result, unsigned int code) {
+    if (code <= 0x7fU) {
+      result += static_cast<char>(code);
+    } else if (code <= 0x7ffU) {
+      result += static_cast<char>(0xc0U | (code >> 6U));
+      result += static_cast<char>(0x80U | (code & 0x3fU));
+    } else if (code <= 0xffffU) {
+      result += static_cast<char>(0xe0U | (code >> 12U));
+      result += static_cast<char>(0x80U | ((code >> 6U) & 0x3fU));
+      result += static_cast<char>(0x80U | (code & 0x3fU));
+    } else {
+      result += static_cast<char>(0xf0U | (code >> 18U));
+      result += static_cast<char>(0x80U | ((code >> 12U) & 0x3fU));
+      result += static_cast<char>(0x80U | ((code >> 6U) & 0x3fU));
+      result += static_cast<char>(0x80U | (code & 0x3fU));
+    }
+  }
+
   std::string string() {
     if (!take('"')) {
       fail("expected string");
@@ -571,6 +609,9 @@ private:
       char character = input_[position_++];
       if (character == '"') {
         return result;
+      }
+      if (static_cast<unsigned char>(character) < 0x20U) {
+        fail("unescaped control character");
       }
       if (character != '\\') {
         result += character;
@@ -602,26 +643,22 @@ private:
         result += '\t';
         break;
       case 'u': {
-        if (position_ + 4 > input_.size()) {
-          fail("truncated unicode escape");
+        unsigned int code = unicode_code_unit();
+        if (code >= 0xd800U && code <= 0xdbffU) {
+          if (position_ + 2 > input_.size() || input_[position_] != '\\' ||
+              input_[position_ + 1] != 'u') {
+            fail("high surrogate has no low surrogate");
+          }
+          position_ += 2;
+          unsigned int const low = unicode_code_unit();
+          if (low < 0xdc00U || low > 0xdfffU) {
+            fail("invalid low surrogate");
+          }
+          code = 0x10000U + ((code - 0xd800U) << 10U) + (low - 0xdc00U);
+        } else if (code >= 0xdc00U && code <= 0xdfffU) {
+          fail("unexpected low surrogate");
         }
-        unsigned int code = 0;
-        for (int digit = 0; digit < 4; ++digit) {
-          char const hex = input_[position_++];
-          code <<= 4U;
-          if (hex >= '0' && hex <= '9')
-            code += static_cast<unsigned int>(hex - '0');
-          else if (hex >= 'a' && hex <= 'f')
-            code += static_cast<unsigned int>(hex - 'a' + 10);
-          else if (hex >= 'A' && hex <= 'F')
-            code += static_cast<unsigned int>(hex - 'A' + 10);
-          else
-            fail("invalid unicode escape");
-        }
-        if (code > 0x7fU) {
-          fail("non-ASCII unicode escape is unsupported");
-        }
-        result += static_cast<char>(code);
+        append_utf8(result, code);
         break;
       }
       default:
@@ -667,13 +704,50 @@ private:
   Value number() {
     whitespace();
     std::size_t const begin = position_;
-    while (position_ < input_.size() &&
-           std::string_view("-+0123456789.eE").find(input_[position_]) !=
-               std::string_view::npos) {
+    if (position_ < input_.size() && input_[position_] == '-') {
       ++position_;
     }
-    if (position_ == begin)
+    if (position_ >= input_.size())
       fail("expected number");
+    if (input_[position_] == '0') {
+      ++position_;
+      if (position_ < input_.size() && input_[position_] >= '0' &&
+          input_[position_] <= '9') {
+        fail("leading zero in number");
+      }
+    } else if (input_[position_] >= '1' && input_[position_] <= '9') {
+      while (position_ < input_.size() && input_[position_] >= '0' &&
+             input_[position_] <= '9') {
+        ++position_;
+      }
+    } else {
+      fail("expected number");
+    }
+    if (position_ < input_.size() && input_[position_] == '.') {
+      ++position_;
+      std::size_t const digits = position_;
+      while (position_ < input_.size() && input_[position_] >= '0' &&
+             input_[position_] <= '9') {
+        ++position_;
+      }
+      if (position_ == digits)
+        fail("fraction has no digits");
+    }
+    if (position_ < input_.size() &&
+        (input_[position_] == 'e' || input_[position_] == 'E')) {
+      ++position_;
+      if (position_ < input_.size() &&
+          (input_[position_] == '+' || input_[position_] == '-')) {
+        ++position_;
+      }
+      std::size_t const digits = position_;
+      while (position_ < input_.size() && input_[position_] >= '0' &&
+             input_[position_] <= '9') {
+        ++position_;
+      }
+      if (position_ == digits)
+        fail("exponent has no digits");
+    }
     auto const token = input_.substr(begin, position_ - begin);
     if (token.find_first_of(".eE") == std::string_view::npos) {
       std::int64_t integer = 0;

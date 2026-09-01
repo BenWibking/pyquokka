@@ -25,9 +25,30 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
+
+void test_json_parser() {
+  auto const parsed =
+      pyquokka::compiler::parse_json(R"({"text":"\u0394\ud83d\ude80"})");
+  auto const &object =
+      std::get<pyquokka::compiler::Value::Object>(parsed.storage);
+  assert(std::get<std::string>(object.at("text").storage) ==
+         "\xce\x94\xf0\x9f\x9a\x80");
+  for (std::string_view const invalid :
+       {R"({"key":1,"key":2})", R"({"key":1} trailing)", "01", "1e999",
+        "\"line\nfeed\""}) {
+    bool rejected = false;
+    try {
+      (void)pyquokka::compiler::parse_json(invalid);
+    } catch (pyquokka::compiler::GraphFailure const &) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
+}
 
 template <typename T> std::array<T, AMREX_SPACEDIM> uniform_array(T value) {
   std::array<T, AMREX_SPACEDIM> result{};
@@ -293,7 +314,7 @@ make_session(pyquokka::runtime::AmrHierarchy &hierarchy,
     return std::vector<pyquokka::runtime::SteeringCommand>{};
   };
   return pyquokka::runtime::RunSession(plan, hierarchy, checkpoint_root,
-                                       "{\"identity\":1}", "{\"plan\":1}",
+                                       {{"identity", 1}}, {{"plan", 1}},
                                        "plan-hash", std::move(callbacks));
 }
 
@@ -334,8 +355,10 @@ make_single_level_session(pyquokka::runtime::AmrHierarchy &hierarchy,
     return std::vector<pyquokka::runtime::SteeringCommand>{};
   };
   return pyquokka::runtime::RunSession(
-      plan, hierarchy, output_directory, "{\"identity\":1}", "{\"plan\":1}",
-      "single-level-plan-hash", std::move(callbacks));
+      plan, hierarchy, output_directory,
+      pyquokka::compiler::Value::Object{{"identity", 1}},
+      pyquokka::compiler::Value::Object{{"plan", 1}}, "single-level-plan-hash",
+      std::move(callbacks));
 }
 
 amrex::Real periodic_sine_l1_error(amrex::MultiFab const &state,
@@ -384,6 +407,7 @@ amrex::Real run_periodic_sine(std::filesystem::path const &output_directory,
 } // namespace
 
 int main(int argc, char **argv) {
+  test_json_parser();
   char argument0[] = "pyquokka_execution_runtime_test";
   char argument1[] = "amrex.verbose=0";
   char argument2[] = "tiny_profiler.enabled=0";
@@ -460,12 +484,27 @@ int main(int argc, char **argv) {
     assert(continued.diagnostics.size() == 3);
     assert(continued.diagnostics.back().values.at("evaluations") == 3.0);
 
+    {
+      std::ofstream state(outcome.checkpoints[0] / "DiagnosticState.json",
+                          std::ios::trunc);
+      state << "{\"unknown\":\"00\"}\n";
+    }
+    hierarchy.old_state(0).setVal(7.0);
+    bool runtime_metadata_rejected = false;
+    try {
+      (void)session.restore(outcome.checkpoints[0]);
+    } catch (pyquokka::runtime::CheckpointMismatch const &) {
+      runtime_metadata_rejected = true;
+    }
+    assert(runtime_metadata_rejected);
+    assert(hierarchy.old_state(0).min(0) == 7.0);
+
     bool collision_rejected = false;
     try {
       pyquokka::runtime::CheckpointManager checkpoint_manager(
-          checkpoint_root, "{\"identity\":1}", "{\"plan\":1}");
+          checkpoint_root, {{"identity", 1}}, {{"plan", 1}});
       checkpoint_manager.write(1, 0.012, hierarchy, hierarchy.old_state(0),
-                               {"[]", "{}", ""});
+                               {{}, {}, {}});
     } catch (pyquokka::runtime::CheckpointExists const &) {
       collision_rejected = true;
     }
@@ -479,9 +518,8 @@ int main(int argc, char **argv) {
     hierarchy.old_state(0).setVal(7.0);
     bool identity_rejected = false;
     try {
-      pyquokka::runtime::CheckpointManager::restore(
-          outcome.checkpoints[0], hierarchy, "{\"identity\":1}",
-          "{\"plan\":1}");
+      pyquokka::runtime::CheckpointManager::inspect(
+          outcome.checkpoints[0], {{"identity", 1}}, {{"plan", 1}});
     } catch (pyquokka::runtime::CheckpointMismatch const &) {
       identity_rejected = true;
     }
