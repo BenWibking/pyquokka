@@ -27,9 +27,8 @@ struct CompiledPluginRecord {
 void register_compiled_plugin(plugin::Plugin const &plugin) noexcept;
 std::map<std::string, LoadedComponent> const &compiled_components();
 std::vector<CompiledPluginRecord> const &compiled_plugin_records();
-std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
-                                              int max_level,
-                                              int refinement_ratio,
-                                              bool subcycling);
+std::vector<compiler::ResolvedNode>
+expand_integrator(std::uintptr_t api_pointer, int max_level,
+                  int refinement_ratio, bool subcycling);
 
 } // namespace pyquokka::runtime

@@ -1026,7 +1026,8 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       if (!node.safe_point) {
         throw std::runtime_error("steering node has no safe point");
       }
-      handle_safe_point(next_step, next_time, *node.safe_point);
+      handle_safe_point(next_step, next_time,
+                        compiler::safe_point_name(*node.safe_point));
       break;
     case NodeOp::OptionalCheckpoint:
       if (checkpoint_requested_) {

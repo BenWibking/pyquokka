@@ -29,7 +29,7 @@ namespace {
 using pyquokka::compiler::CompileInput;
 using pyquokka::compiler::ComponentContract;
 using pyquokka::compiler::ComponentInstance;
-using pyquokka::compiler::Node;
+using pyquokka::compiler::ResolvedNode;
 using pyquokka::compiler::Value;
 
 Value value_from_python(py::handle value) {
@@ -85,14 +85,6 @@ py::object value_to_python(Value const &value) {
       value.storage);
 }
 
-std::vector<std::string> string_vector(py::handle value) {
-  std::vector<std::string> result;
-  for (auto const &item : py::reinterpret_borrow<py::sequence>(value)) {
-    result.push_back(py::cast<std::string>(item));
-  }
-  return result;
-}
-
 std::optional<std::string> optional_string(py::handle value) {
   return value.is_none() ? std::nullopt
                          : std::optional(py::cast<std::string>(value));
@@ -100,24 +92,6 @@ std::optional<std::string> optional_string(py::handle value) {
 
 Value::Object object_from_python(py::handle value) {
   return std::get<Value::Object>(value_from_python(value).storage);
-}
-
-Node node_from_python(py::dict raw, std::int64_t index) {
-  Node node;
-  node.index = index;
-  node.kind = py::cast<std::string>(raw["kind"]);
-  node.level = raw["level"].is_none()
-                   ? std::nullopt
-                   : std::optional(py::cast<int>(raw["level"]));
-  node.reads = string_vector(raw["reads"]);
-  node.creates = string_vector(raw["creates"]);
-  node.contributes = string_vector(raw["contributes"]);
-  node.requirements = string_vector(raw["requires"]);
-  node.produces = string_vector(raw["produces"]);
-  node.time = optional_string(raw["time"]);
-  node.dt = optional_string(raw["dt"]);
-  node.metadata = object_from_python(raw["metadata"]);
-  return node;
 }
 
 CompileInput compile_input_from_python(py::dict raw) {
@@ -263,48 +237,59 @@ PYBIND11_MODULE(_native, module) {
                                                          "NativeContractError");
   auto native_graph_error = py::exception<pyquokka::compiler::GraphFailure>(
       module, "NativeGraphValidationError");
-  py::class_<pyquokka::compiler::Node>(module, "ResolvedNode")
-      .def_property_readonly("index",
-                             [](Node const &value) { return value.index; })
+  py::class_<ResolvedNode>(module, "ResolvedNode")
+      .def_property_readonly(
+          "index", [](ResolvedNode const &value) { return value.index; })
       .def_property_readonly("kind",
-                             [](Node const &value) { return value.kind; })
+                             [](ResolvedNode const &value) {
+                               return pyquokka::compiler::node_op_name(
+                                   value.op);
+                             })
       .def_property_readonly("level",
-                             [](Node const &value) -> py::object {
+                             [](ResolvedNode const &value) -> py::object {
                                return value.level ? py::cast(*value.level)
                                                   : py::none();
                              })
-      .def_property_readonly(
-          "reads",
-          [](Node const &value) { return py::tuple(py::cast(value.reads)); })
-      .def_property_readonly(
-          "creates",
-          [](Node const &value) { return py::tuple(py::cast(value.creates)); })
+      .def_property_readonly("reads",
+                             [](ResolvedNode const &) { return py::tuple(); })
+      .def_property_readonly("creates",
+                             [](ResolvedNode const &) { return py::tuple(); })
       .def_property_readonly("contributes",
-                             [](Node const &value) {
-                               return py::tuple(py::cast(value.contributes));
-                             })
+                             [](ResolvedNode const &) { return py::tuple(); })
       .def_property_readonly("requires",
-                             [](Node const &value) {
-                               return py::tuple(py::cast(value.requirements));
-                             })
+                             [](ResolvedNode const &) { return py::tuple(); })
+      .def_property_readonly("produces",
+                             [](ResolvedNode const &) { return py::tuple(); })
       .def_property_readonly(
-          "produces",
-          [](Node const &value) { return py::tuple(py::cast(value.produces)); })
-      .def_property_readonly("time",
-                             [](Node const &value) -> py::object {
-                               return value.time ? py::cast(*value.time)
-                                                 : py::none();
-                             })
-      .def_property_readonly("dt",
-                             [](Node const &value) -> py::object {
-                               return value.dt ? py::cast(*value.dt)
-                                               : py::none();
-                             })
-      .def_property_readonly("metadata",
-                             [](Node const &value) {
-                               return value_to_python(Value(value.metadata));
-                             })
-      .def("canonical", [](Node const &value) {
+          "time",
+          [](ResolvedNode const &value) -> py::object {
+            return value.time ? py::cast(pyquokka::compiler::time_point_name(
+                                    *value.time))
+                              : py::none();
+          })
+      .def_property_readonly(
+          "dt",
+          [](ResolvedNode const &value) -> py::object {
+            if (!value.dt_divisor)
+              return py::none();
+            return py::cast(*value.dt_divisor == 1
+                                ? std::string("dt")
+                                : "dt/" + std::to_string(*value.dt_divisor));
+          })
+      .def_property_readonly(
+          "metadata",
+          [](ResolvedNode const &value) -> py::object {
+            Value::Object metadata;
+            if (value.coarse_temporal_interpolation) {
+              metadata["coarse_temporal_interpolation"] = true;
+            }
+            if (value.safe_point) {
+              metadata["safe_point"] =
+                  pyquokka::compiler::safe_point_name(*value.safe_point);
+            }
+            return value_to_python(Value(std::move(metadata)));
+          })
+      .def("canonical", [](ResolvedNode const &value) {
         return value_to_python(value.canonical());
       });
   py::class_<pyquokka::compiler::StorageBinding>(module, "StorageBinding")
@@ -416,7 +401,10 @@ PYBIND11_MODULE(_native, module) {
       .def_property_readonly(
           "safe_point",
           [](pyquokka::compiler::BoundNode const &value) -> py::object {
-            return value.safe_point ? py::cast(*value.safe_point) : py::none();
+            return value.safe_point
+                       ? py::cast(pyquokka::compiler::safe_point_name(
+                             *value.safe_point))
+                       : py::none();
           })
       .def_readonly("invocations", &pyquokka::compiler::BoundNode::invocations);
   py::class_<pyquokka::compiler::ExecutionPlan>(module, "ExecutionPlan")

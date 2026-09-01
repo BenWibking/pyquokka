@@ -116,22 +116,6 @@ struct ComponentInstance {
   std::uintptr_t api_address = 0;
 };
 
-struct Node {
-  std::int64_t index = 0;
-  std::string kind;
-  std::optional<int> level;
-  std::vector<std::string> reads;
-  std::vector<std::string> creates;
-  std::vector<std::string> contributes;
-  std::vector<std::string> requirements;
-  std::vector<std::string> produces;
-  std::optional<std::string> time;
-  std::optional<std::string> dt;
-  Value::Object metadata;
-
-  Value canonical() const;
-};
-
 enum class NodeOp {
   BeginCoarseStep,
   MaybeRegrid,
@@ -148,7 +132,28 @@ enum class NodeOp {
   CommitCoarseStep,
 };
 
+enum class TimePoint { Start, Midpoint, End };
+
+enum class SafePoint { AfterCoarseStep };
+
 const char *node_op_name(NodeOp op);
+const char *time_point_name(TimePoint time);
+const char *safe_point_name(SafePoint safe_point);
+
+struct ResolvedNode {
+  ResolvedNode(std::int64_t index, NodeOp op) : index(index), op(op) {}
+
+  std::int64_t index;
+  NodeOp op;
+  std::optional<int> level;
+  std::optional<TimePoint> time;
+  std::optional<int> dt_divisor;
+  bool coarse_temporal_interpolation = false;
+  std::optional<SafePoint> safe_point;
+
+  Value canonical() const;
+};
+
 struct StorageBinding;
 
 // The execution-time resolution of an integrator node: a typed opcode, a
@@ -181,14 +186,14 @@ struct BoundNode {
   std::optional<double> time_offset;
   std::optional<double> dt_scale;
   bool coarse_temporal_interpolation = false;
-  std::optional<std::string> safe_point;
+  std::optional<SafePoint> safe_point;
   std::vector<InvocationBinding> invocations;
 
   Value canonical() const;
 };
 
 std::vector<BoundNode>
-bind_nodes(std::vector<Node> const &nodes,
+bind_nodes(std::vector<ResolvedNode> const &nodes,
            std::vector<ComponentInstance> const &instances,
            std::vector<StorageBinding> const &storage);
 
@@ -237,7 +242,7 @@ struct CompileInput {
   std::optional<std::string> refinement_field;
   std::vector<Value::Object> steering_handlers;
   std::vector<Value::Object> compiled_components;
-  std::vector<Node> integrator_nodes;
+  std::vector<ResolvedNode> integrator_nodes;
 };
 
 struct ResolvedPlan {
@@ -246,7 +251,7 @@ struct ResolvedPlan {
   MeshConfiguration mesh;
   std::vector<Value::Object> components;
   std::vector<Value::Object> fields;
-  std::vector<Node> nodes;
+  std::vector<ResolvedNode> nodes;
   std::vector<std::string> safe_points;
   std::vector<Value::Object> compiled_components;
 

@@ -192,49 +192,52 @@ plan_storage(std::vector<ComponentInstance> const &instances,
   return result;
 }
 
-void validate_dependencies(std::vector<Node> const &nodes,
+void validate_dependencies(std::vector<ResolvedNode> const &nodes,
                            std::vector<ComponentInstance> const &instances) {
-  std::vector<std::string> kinds;
-  kinds.reserve(nodes.size());
+  std::vector<NodeOp> operations;
+  operations.reserve(nodes.size());
   bool has_fine_level = false;
   int finest_scheduled_level = 0;
   for (auto const &node : nodes) {
-    kinds.push_back(node.kind);
+    operations.push_back(node.op);
     if (node.level) {
       finest_scheduled_level = std::max(finest_scheduled_level, *node.level);
       has_fine_level = has_fine_level || *node.level > 0;
     }
   }
-  std::vector<std::string> required{"Diagnostics", "SteeringSafePoint",
-                                    "CommitCoarseStep"};
+  std::vector<NodeOp> required{NodeOp::Diagnostics, NodeOp::SteeringSafePoint,
+                               NodeOp::CommitCoarseStep};
   if (has_fine_level) {
-    required.insert(required.end(),
-                    {"ZeroFluxRegister", "Reflux", "AverageDown"});
+    required.insert(required.end(), {NodeOp::ZeroFluxRegister, NodeOp::Reflux,
+                                     NodeOp::AverageDown});
   }
-  for (auto const &kind : required) {
-    if (!contains(kinds, kind)) {
-      throw GraphFailure("integrator graph omits required node " + kind);
+  for (auto const operation : required) {
+    if (std::find(operations.begin(), operations.end(), operation) ==
+        operations.end()) {
+      throw GraphFailure("integrator graph omits required node " +
+                         std::string(node_op_name(operation)));
     }
   }
-  auto position = [&](std::string const &kind) {
+  auto position = [&](NodeOp operation) {
     return static_cast<std::size_t>(std::distance(
-        kinds.begin(), std::find(kinds.begin(), kinds.end(), kind)));
+        operations.begin(),
+        std::find(operations.begin(), operations.end(), operation)));
   };
-  auto const diagnostics = position("Diagnostics");
-  auto const steering = position("SteeringSafePoint");
-  auto const commit = position("CommitCoarseStep");
+  auto const diagnostics = position(NodeOp::Diagnostics);
+  auto const steering = position(NodeOp::SteeringSafePoint);
+  auto const commit = position(NodeOp::CommitCoarseStep);
   std::size_t average_down = 0;
   if (has_fine_level) {
-    auto const reflux = position("Reflux");
-    average_down = position("AverageDown");
+    auto const reflux = position(NodeOp::Reflux);
+    average_down = position(NodeOp::AverageDown);
     if (!(reflux < average_down && average_down < diagnostics)) {
       throw GraphFailure(
           "synchronized diagnostics must run after reflux and average-down");
     }
   }
   std::vector<std::size_t> checkpoints;
-  for (std::size_t index = 0; index < kinds.size(); ++index) {
-    if (kinds[index] == "OptionalCheckpoint")
+  for (std::size_t index = 0; index < operations.size(); ++index) {
+    if (operations[index] == NodeOp::OptionalCheckpoint)
       checkpoints.push_back(index);
   }
   if (checkpoints.size() != 1 ||
@@ -258,13 +261,13 @@ void validate_dependencies(std::vector<Node> const &nodes,
   std::vector<int> flux_debt(static_cast<std::size_t>(finest_scheduled_level),
                              0);
   for (auto const &node : nodes) {
-    if (node.kind == "ZeroFluxRegister") {
+    if (node.op == NodeOp::ZeroFluxRegister) {
       if (!node.level || *node.level < 0 ||
           *node.level >= finest_scheduled_level) {
         throw GraphFailure("flux-register reset has an invalid interface");
       }
       flux_debt[static_cast<std::size_t>(*node.level)] = 0;
-    } else if (has_fine_level && node.kind == "Advance" &&
+    } else if (has_fine_level && node.op == NodeOp::Advance &&
                operator_contributes) {
       if (!node.level) {
         throw GraphFailure("advance node has no level");
@@ -275,18 +278,18 @@ void validate_dependencies(std::vector<Node> const &nodes,
       if (*node.level > 0) {
         ++flux_debt[static_cast<std::size_t>(*node.level - 1)];
       }
-    } else if (node.kind == "Reflux") {
+    } else if (node.op == NodeOp::Reflux) {
       if (!node.level || *node.level < 0 ||
           *node.level >= finest_scheduled_level ||
           flux_debt[static_cast<std::size_t>(*node.level)] == 0) {
         throw GraphFailure("reflux has no accumulated flux contributions");
       }
       flux_debt[static_cast<std::size_t>(*node.level)] = 0;
-    } else if ((node.kind == "Diagnostics" ||
-                node.kind == "OptionalCheckpoint") &&
+    } else if ((node.op == NodeOp::Diagnostics ||
+                node.op == NodeOp::OptionalCheckpoint) &&
                std::any_of(flux_debt.begin(), flux_debt.end(),
                            [](int debt) { return debt != 0; })) {
-      throw GraphFailure(node.kind +
+      throw GraphFailure(std::string(node_op_name(node.op)) +
                          " is scheduled while flux-register debt is live");
     }
   }
@@ -334,6 +337,26 @@ const char *node_op_name(NodeOp op) {
     return "OptionalCheckpoint";
   case NodeOp::CommitCoarseStep:
     return "CommitCoarseStep";
+  }
+  return "unknown";
+}
+
+const char *time_point_name(TimePoint time) {
+  switch (time) {
+  case TimePoint::Start:
+    return "t";
+  case TimePoint::Midpoint:
+    return "t+dt/2";
+  case TimePoint::End:
+    return "t+dt";
+  }
+  return "unknown";
+}
+
+const char *safe_point_name(SafePoint safe_point) {
+  switch (safe_point) {
+  case SafePoint::AfterCoarseStep:
+    return "AFTER_COARSE_STEP";
   }
   return "unknown";
 }
@@ -395,93 +418,38 @@ bind_invocations(std::string_view kind,
 }
 
 std::vector<BoundNode>
-bind_nodes(std::vector<Node> const &nodes,
+bind_nodes(std::vector<ResolvedNode> const &nodes,
            std::vector<ComponentInstance> const &instances,
            std::vector<StorageBinding> const &storage) {
   std::vector<BoundNode> result;
   result.reserve(nodes.size());
   for (auto const &node : nodes) {
     BoundNode bound;
-    if (node.kind == "BeginCoarseStep") {
-      bound.op = NodeOp::BeginCoarseStep;
-    } else if (node.kind == "MaybeRegrid") {
-      bound.op = NodeOp::MaybeRegrid;
-    } else if (node.kind == "ZeroFluxRegister") {
-      bound.op = NodeOp::ZeroFluxRegister;
-    } else if (node.kind == "FillGhosts") {
-      bound.op = NodeOp::FillGhosts;
-    } else if (node.kind == "Advance") {
-      bound.op = NodeOp::Advance;
+    bound.op = node.op;
+    if (node.op == NodeOp::Advance) {
       bound.invocations = bind_invocations("operator", instances, storage);
-    } else if (node.kind == "FillPatch") {
-      bound.op = NodeOp::FillPatch;
-    } else if (node.kind == "CommitFineSubstep") {
-      bound.op = NodeOp::CommitFineSubstep;
-    } else if (node.kind == "Reflux") {
-      bound.op = NodeOp::Reflux;
-    } else if (node.kind == "AverageDown") {
-      bound.op = NodeOp::AverageDown;
-    } else if (node.kind == "Diagnostics") {
-      bound.op = NodeOp::Diagnostics;
+    } else if (node.op == NodeOp::Diagnostics) {
       bound.invocations = bind_invocations("diagnostic", instances, storage);
-    } else if (node.kind == "SteeringSafePoint") {
-      bound.op = NodeOp::SteeringSafePoint;
-    } else if (node.kind == "OptionalCheckpoint") {
-      bound.op = NodeOp::OptionalCheckpoint;
-    } else if (node.kind == "CommitCoarseStep") {
-      bound.op = NodeOp::CommitCoarseStep;
-    } else {
-      throw GraphFailure("execution plan cannot bind node kind " + node.kind);
     }
     bound.level = node.level.value_or(0);
     if (node.time) {
-      if (*node.time == "t") {
+      switch (*node.time) {
+      case TimePoint::Start:
         bound.time_offset = 0.0;
-      } else if (*node.time == "t+dt/2") {
+        break;
+      case TimePoint::Midpoint:
         bound.time_offset = 0.5;
-      } else if (*node.time == "t+dt") {
+        break;
+      case TimePoint::End:
         bound.time_offset = 1.0;
-      } else {
-        throw GraphFailure("execution plan cannot bind time point " +
-                           *node.time);
+        break;
       }
     }
-    if (node.dt) {
-      if (*node.dt == "dt") {
-        bound.dt_scale = 1.0;
-      } else if (node.dt->starts_with("dt/")) {
-        int divisor = 0;
-        auto const [end, error] = std::from_chars(
-            node.dt->data() + 3, node.dt->data() + node.dt->size(), divisor);
-        if (error != std::errc{} || end != node.dt->data() + node.dt->size() ||
-            divisor <= 0) {
-          throw GraphFailure("execution plan cannot bind timestep " + *node.dt);
-        }
-        bound.dt_scale = 1.0 / static_cast<double>(divisor);
-      } else {
-        throw GraphFailure("execution plan cannot bind timestep " + *node.dt);
-      }
+    if (node.dt_divisor) {
+      bound.dt_scale = 1.0 / static_cast<double>(*node.dt_divisor);
     }
-    auto const interpolation =
-        node.metadata.find("coarse_temporal_interpolation");
-    if (interpolation != node.metadata.end()) {
-      auto const *flag = std::get_if<bool>(&interpolation->second.storage);
-      if (flag == nullptr) {
-        throw GraphFailure("coarse temporal interpolation is not a flag");
-      }
-      bound.coarse_temporal_interpolation = *flag;
-    }
-    if (bound.op == NodeOp::SteeringSafePoint) {
-      auto const found = node.metadata.find("safe_point");
-      if (found == node.metadata.end()) {
-        throw GraphFailure("steering safe point node has no safe point");
-      }
-      auto const *name = std::get_if<std::string>(&found->second.storage);
-      if (name == nullptr) {
-        throw GraphFailure("steering safe point is not a string");
-      }
-      bound.safe_point = *name;
-    }
+    bound.coarse_temporal_interpolation = node.coarse_temporal_interpolation;
+    bound.safe_point = node.safe_point;
     result.push_back(bound);
   }
   return result;
@@ -750,21 +718,29 @@ std::string sha256_hex(std::string const &value) {
   return stream.str();
 }
 
-Value Node::canonical() const {
-  Value::Object result{{"contributes", strings(contributes)},
-                       {"creates", strings(creates)},
+Value ResolvedNode::canonical() const {
+  Value::Object result{{"contributes", Value::Array{}},
+                       {"creates", Value::Array{}},
                        {"index", index},
-                       {"kind", kind},
+                       {"kind", node_op_name(op)},
                        {"level", level ? Value(*level) : Value(nullptr)},
-                       {"produces", strings(produces)},
-                       {"reads", strings(reads)},
-                       {"requires", strings(requirements)}};
+                       {"produces", Value::Array{}},
+                       {"reads", Value::Array{}},
+                       {"requires", Value::Array{}}};
   if (time)
-    result["time"] = *time;
-  if (dt)
-    result["dt"] = *dt;
+    result["time"] = time_point_name(*time);
+  if (dt_divisor) {
+    result["dt"] = *dt_divisor == 1
+                       ? Value("dt")
+                       : Value("dt/" + std::to_string(*dt_divisor));
+  }
+  Value::Object metadata;
+  if (coarse_temporal_interpolation)
+    metadata["coarse_temporal_interpolation"] = true;
+  if (safe_point)
+    metadata["safe_point"] = safe_point_name(*safe_point);
   if (!metadata.empty())
-    result["metadata"] = metadata;
+    result["metadata"] = std::move(metadata);
   return result;
 }
 
@@ -838,7 +814,7 @@ Value BoundNode::canonical() const {
     result["coarse_temporal_interpolation"] = true;
   }
   if (safe_point) {
-    result["safe_point"] = *safe_point;
+    result["safe_point"] = safe_point_name(*safe_point);
   }
   return result;
 }
@@ -1174,11 +1150,8 @@ CompiledPlan compile(CompileInput const &input) {
 
   std::vector<std::string> safe_points;
   for (auto const &node : input.integrator_nodes) {
-    if (node.kind == "SteeringSafePoint") {
-      auto const found = node.metadata.find("safe_point");
-      if (found != node.metadata.end()) {
-        safe_points.push_back(std::get<std::string>(found->second.storage));
-      }
+    if (node.safe_point) {
+      safe_points.emplace_back(safe_point_name(*node.safe_point));
     }
   }
   ResolvedPlan resolved{input.dimension,

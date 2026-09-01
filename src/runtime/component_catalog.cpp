@@ -181,79 +181,79 @@ struct RegistrationContext {
   std::map<std::string, LoadedComponent> components;
 };
 
-compiler::Node resolved_node(pyquokka_graph_node_v1 const &source,
-                             std::int64_t index) {
-  compiler::Node node;
-  node.index = index;
+compiler::ResolvedNode resolved_node(pyquokka_graph_node_v1 const &source,
+                                     std::int64_t index) {
+  using compiler::NodeOp;
+  using compiler::SafePoint;
+  using compiler::TimePoint;
+
+  auto const operation = [&] {
+    switch (source.kind) {
+    case PYQUOKKA_NODE_BEGIN_COARSE_STEP_V1:
+      return NodeOp::BeginCoarseStep;
+    case PYQUOKKA_NODE_MAYBE_REGRID_V1:
+      return NodeOp::MaybeRegrid;
+    case PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V1:
+      return NodeOp::ZeroFluxRegister;
+    case PYQUOKKA_NODE_FILL_GHOSTS_V1:
+      return NodeOp::FillGhosts;
+    case PYQUOKKA_NODE_ADVANCE_V1:
+      return NodeOp::Advance;
+    case PYQUOKKA_NODE_FILL_PATCH_V1:
+      return NodeOp::FillPatch;
+    case PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V1:
+      return NodeOp::CommitFineSubstep;
+    case PYQUOKKA_NODE_REFLUX_V1:
+      return NodeOp::Reflux;
+    case PYQUOKKA_NODE_AVERAGE_DOWN_V1:
+      return NodeOp::AverageDown;
+    case PYQUOKKA_NODE_DIAGNOSTICS_V1:
+      return NodeOp::Diagnostics;
+    case PYQUOKKA_NODE_STEERING_SAFE_POINT_V1:
+      return NodeOp::SteeringSafePoint;
+    case PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V1:
+      return NodeOp::OptionalCheckpoint;
+    case PYQUOKKA_NODE_COMMIT_COARSE_STEP_V1:
+      return NodeOp::CommitCoarseStep;
+    default:
+      throw std::runtime_error("integrator emitted an invalid node kind");
+    }
+  }();
+  compiler::ResolvedNode node(index, operation);
   if (source.level >= 0)
     node.level = source.level;
-  auto time = [&]() -> std::optional<std::string> {
+  node.time = [&]() -> std::optional<TimePoint> {
     switch (source.time) {
     case PYQUOKKA_TIME_NONE_V1:
       return std::nullopt;
     case PYQUOKKA_TIME_T_V1:
-      return "t";
+      return TimePoint::Start;
     case PYQUOKKA_TIME_HALF_V1:
-      return "t+dt/2";
+      return TimePoint::Midpoint;
     case PYQUOKKA_TIME_FULL_V1:
-      return "t+dt";
+      return TimePoint::End;
     }
     throw std::runtime_error("integrator emitted an invalid time point");
   }();
-  node.time = time;
-  if (source.dt_divisor > 0) {
-    node.dt = source.dt_divisor == 1
-                  ? "dt"
-                  : "dt/" + std::to_string(source.dt_divisor);
+  if (source.dt_divisor < 0) {
+    throw std::runtime_error("integrator emitted a negative timestep divisor");
   }
-  switch (source.kind) {
-  case PYQUOKKA_NODE_BEGIN_COARSE_STEP_V1:
-    node.kind = "BeginCoarseStep";
-    break;
-  case PYQUOKKA_NODE_MAYBE_REGRID_V1:
-    node.kind = "MaybeRegrid";
-    break;
-  case PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V1:
-    node.kind = "ZeroFluxRegister";
-    break;
-  case PYQUOKKA_NODE_FILL_GHOSTS_V1:
-    node.kind = "FillGhosts";
-    break;
-  case PYQUOKKA_NODE_ADVANCE_V1: {
-    node.kind = "Advance";
-    break;
+  if (source.dt_divisor > 0)
+    node.dt_divisor = source.dt_divisor;
+  if (source.coarse_temporal_interpolation != 0 &&
+      source.coarse_temporal_interpolation != 1) {
+    throw std::runtime_error(
+        "integrator emitted an invalid temporal interpolation flag");
   }
-  case PYQUOKKA_NODE_FILL_PATCH_V1:
-    node.kind = "FillPatch";
-    if (source.coarse_temporal_interpolation != 0) {
-      node.metadata["coarse_temporal_interpolation"] = true;
-    }
-    break;
-  case PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V1:
-    node.kind = "CommitFineSubstep";
-    break;
-  case PYQUOKKA_NODE_REFLUX_V1:
-    node.kind = "Reflux";
-    break;
-  case PYQUOKKA_NODE_AVERAGE_DOWN_V1:
-    node.kind = "AverageDown";
-    break;
-  case PYQUOKKA_NODE_DIAGNOSTICS_V1:
-    node.kind = "Diagnostics";
-    break;
-  case PYQUOKKA_NODE_STEERING_SAFE_POINT_V1:
-    node.kind = "SteeringSafePoint";
-    node.metadata["safe_point"] = "AFTER_COARSE_STEP";
-    break;
-  case PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V1:
-    node.kind = "OptionalCheckpoint";
-    break;
-  case PYQUOKKA_NODE_COMMIT_COARSE_STEP_V1:
-    node.kind = "CommitCoarseStep";
-    break;
-  default:
-    throw std::runtime_error("integrator emitted an invalid node kind");
+  if (source.coarse_temporal_interpolation != 0 &&
+      operation != NodeOp::FillPatch) {
+    throw std::runtime_error(
+        "temporal interpolation is only valid for fill-patch nodes");
   }
+  node.coarse_temporal_interpolation =
+      source.coarse_temporal_interpolation != 0;
+  if (operation == NodeOp::SteeringSafePoint)
+    node.safe_point = SafePoint::AfterCoarseStep;
   return node;
 }
 
@@ -327,10 +327,9 @@ std::vector<CompiledPluginRecord> const &compiled_plugin_records() {
   return catalog().plugins;
 }
 
-std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
-                                              int max_level,
-                                              int refinement_ratio,
-                                              bool subcycling) {
+std::vector<compiler::ResolvedNode>
+expand_integrator(std::uintptr_t api_pointer, int max_level,
+                  int refinement_ratio, bool subcycling) {
   if (api_pointer == 0)
     throw std::runtime_error("integrator has a null API");
   auto const &api =
@@ -353,7 +352,7 @@ std::vector<compiler::Node> expand_integrator(std::uintptr_t api_pointer,
     throw std::runtime_error(
         "native integrator rejected the requested hierarchy");
   }
-  std::vector<compiler::Node> result;
+  std::vector<compiler::ResolvedNode> result;
   result.reserve(logical.size());
   for (std::size_t index = 0; index < logical.size(); ++index) {
     result.push_back(

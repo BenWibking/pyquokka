@@ -57,6 +57,31 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
         "OptionalCheckpoint",
         "CommitCoarseStep",
     ]
+    advances = [
+        node for node in compiled.resolved_plan.nodes if node.kind == "Advance"
+    ]
+    assert [(node.time, node.dt) for node in advances] == [
+        (None, "dt"),
+        (None, "dt/2"),
+        (None, "dt/2"),
+    ]
+    steering = next(
+        node
+        for node in compiled.resolved_plan.nodes
+        if node.kind == "SteeringSafePoint"
+    )
+    assert steering.metadata == {"safe_point": "AFTER_COARSE_STEP"}
+    assert steering.canonical() == {
+        "contributes": [],
+        "creates": [],
+        "index": 14,
+        "kind": "SteeringSafePoint",
+        "level": None,
+        "metadata": {"safe_point": "AFTER_COARSE_STEP"},
+        "produces": [],
+        "reads": [],
+        "requires": [],
+    }
     storage = compiled.execution_plan.storage[0]
     assert storage.ghost_cells == 1
     assert "UpwindAdvance reads offsets [-1,1]" in storage.reason

@@ -269,7 +269,7 @@ make_session(pyquokka::runtime::AmrHierarchy &hierarchy,
                 std::nullopt,
                 {diagnostic_invocation()}},
       BoundNode{NodeOp::SteeringSafePoint, -1, std::nullopt, std::nullopt,
-                false, std::string("AFTER_COARSE_STEP")},
+                false, pyquokka::compiler::SafePoint::AfterCoarseStep},
       BoundNode{NodeOp::OptionalCheckpoint, -1},
       BoundNode{NodeOp::CommitCoarseStep, 0},
   };
