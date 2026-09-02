@@ -193,14 +193,15 @@ py::dict contract_to_python(ComponentContract const &contract) {
   }
   py::list tasks;
   for (auto const &item : contract.tasks) {
-    tasks.append(
-        py::dict("id"_a = item.id, "reads"_a = item.reads,
-                 "creates"_a = item.creates, "contributes"_a = item.contributes,
-                 "footprint"_a =
-                     py::make_tuple(item.footprint_lower, item.footprint_upper),
-                 "scope"_a = item.scope,
-                 "requires_synchronized_hierarchy"_a =
-                     item.requires_synchronized_hierarchy));
+    tasks.append(py::dict("id"_a = item.id, "reads"_a = item.reads,
+                          "creates"_a = item.creates,
+                          "flux_contributions"_a = item.flux_contributions,
+                          "source_contributions"_a = item.source_contributions,
+                          "footprint"_a = py::make_tuple(item.footprint_lower,
+                                                         item.footprint_upper),
+                          "scope"_a = item.scope,
+                          "requires_synchronized_hierarchy"_a =
+                              item.requires_synchronized_hierarchy));
   }
   py::dict parameters;
   for (auto const &[name, policy] : contract.parameters) {
@@ -218,8 +219,10 @@ py::dict contract_to_python(ComponentContract const &contract) {
       "kind"_a = contract.kind, "semantic_types"_a = std::move(semantic_types),
       "fields"_a = std::move(fields), "owns"_a = contract.owns,
       "provides"_a = contract.provides, "requires"_a = contract.requirements,
-      "authority"_a = py::dict("create"_a = contract.create_authority,
-                               "contribute"_a = contract.contribute_authority),
+      "authority"_a = py::dict(
+          "create"_a = contract.create_authority,
+          "flux_contribute"_a = contract.flux_contribute_authority,
+          "source_contribute"_a = contract.source_contribute_authority),
       "tasks"_a = std::move(tasks), "parameters"_a = std::move(parameters),
       "exposed_fields"_a = std::move(exposed_fields));
 }
@@ -371,8 +374,11 @@ PYBIND11_MODULE(_native, module) {
       .def_readonly("task_id", &pyquokka::compiler::InvocationBinding::task_id)
       .def_readonly("reads", &pyquokka::compiler::InvocationBinding::reads)
       .def_readonly("creates", &pyquokka::compiler::InvocationBinding::creates)
-      .def_readonly("contributes",
-                    &pyquokka::compiler::InvocationBinding::contributes);
+      .def_readonly("flux_contributions",
+                    &pyquokka::compiler::InvocationBinding::flux_contributions)
+      .def_readonly(
+          "source_contributions",
+          &pyquokka::compiler::InvocationBinding::source_contributions);
   py::class_<pyquokka::compiler::BoundNode>(module, "BoundNode")
       .def_property_readonly("op",
                              [](pyquokka::compiler::BoundNode const &value) {

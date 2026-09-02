@@ -32,13 +32,11 @@ Plugin definition() {
   auto &first =
       plugin.add(Component::operator_component<FirstComponent>("test:first"));
   first.field(density)
-      .provides({Capability::explicit_advance(density),
-                 Capability::dt_constraint(density), Capability::flux(density)})
+      .provides({Capability::dt_constraint(density), Capability::flux(density)})
       .requirements({Capability::field(selected_field.resource())})
       .task(Task("shared")
                 .reads({density})
-                .creates({density.next()})
-                .contributes({density.flux()})
+                .contributes_flux({density.flux()})
                 .footprint(-1, 1)
                 .timestep([cfl](OperatorInvocation const &call) {
                   return call.get(cfl);
@@ -55,12 +53,15 @@ Plugin definition() {
 
   auto &second =
       plugin.add(Component::operator_component<SecondComponent>("test:second"));
-  second.task(Task("shared")
-                  .timestep([](OperatorInvocation const &) { return 42.0; })
-                  .advance([](OperatorInvocation const &) {
-                    ++second_advances;
-                    return 0;
-                  }));
+  second.provides({Capability::physical_source(selected_field.resource())})
+      .task(Task("source")
+                .reads({selected_field.resource()})
+                .contributes_source({selected_field.local_source()})
+                .timestep([](OperatorInvocation const &) { return 42.0; })
+                .advance([](OperatorInvocation const &) {
+                  ++second_advances;
+                  return 0;
+                }));
 
   auto &integrator =
       plugin.add(Component::integrator_component<IntegratorComponent>(
@@ -145,21 +146,29 @@ int main() {
   assert(contract.fields[0].persistence ==
          contract.semantic_types[0].persistence);
   assert(contract.task_count == 2);
-  assert(contract.create_authority.size == 1);
-  assert(std::strcmp(contract.create_authority.data[0], "next:density") == 0);
-  assert(contract.contribute_authority.size == 1);
-  assert(std::strcmp(contract.contribute_authority.data[0], "flux:density") ==
-         0);
+  assert(contract.create_authority.size == 0);
+  assert(contract.flux_contribute_authority.size == 1);
+  assert(std::strcmp(contract.flux_contribute_authority.data[0],
+                     "flux:density") == 0);
+  assert(contract.source_contribute_authority.size == 0);
   assert(contract.parameter_count == 2);
   assert(contract.exposed_field_count == 1);
   assert(std::strcmp(contract.provides.data[0], "field:density") == 0);
-  assert(std::strcmp(contract.provides.data[1],
-                     "effect:explicit_advance:density") == 0);
+  assert(std::strcmp(contract.provides.data[1], "dt_constraint:density") == 0);
   assert(std::strcmp(contract.requirements.data[0], "field:$field") == 0);
   assert(std::strcmp(contract.tasks[0].reads.data[0], "density") == 0);
-  assert(std::strcmp(contract.tasks[0].creates.data[0], "next:density") == 0);
-  assert(std::strcmp(contract.tasks[0].contributes.data[0], "flux:density") ==
-         0);
+  assert(contract.tasks[0].creates.size == 0);
+  assert(std::strcmp(contract.tasks[0].flux_contributions.data[0],
+                     "flux:density") == 0);
+  assert(contract.tasks[0].source_contributions.size == 0);
+
+  auto const &source_contract = *components[1].contract;
+  assert(source_contract.flux_contribute_authority.size == 0);
+  assert(source_contract.source_contribute_authority.size == 1);
+  assert(std::strcmp(source_contract.source_contribute_authority.data[0],
+                     "source:$field") == 0);
+  assert(std::strcmp(source_contract.tasks[0].source_contributions.data[0],
+                     "source:$field") == 0);
 
   auto const &first_api =
       *static_cast<pyquokka_operator_api_v1 const *>(component.component_api);
@@ -174,8 +183,11 @@ int main() {
 
   context.task_id = "shared";
   assert(first_api.dt_constraint({}, context, parameters) == 2.0);
+  context.task_id = "source";
   assert(second_api.dt_constraint({}, context, {}) == 42.0);
+  context.task_id = "shared";
   assert(first_api.advance({}, {}, {}, context, {}) == 0);
+  context.task_id = "source";
   assert(second_api.advance({}, {}, {}, context, {}) == 0);
   assert(first_advances == 1);
   assert(second_advances == 1);

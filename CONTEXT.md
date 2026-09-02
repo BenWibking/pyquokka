@@ -12,7 +12,18 @@ A mesh quantity whose semantic identity and storage schema are declared together
 A stable description of what a quantity means independently of its storage.
 
 **Resource**:
-A versioned use of a field or semantic type, such as current state, next state, or flux contribution.
+A versioned use of a Field or Semantic Type, such as current state, next state,
+a Transport Flux, or a Local Source.
+
+**Transport Flux**:
+A face-centered transfer of a conserved Field between control volumes.
+Transport Fluxes participate in flux-register accumulation and reflux at
+coarse-fine interfaces.
+
+**Local Source**:
+A cell-centered creation, destruction, or exchange rate that does not
+represent transport between control volumes. A Local Source is applied by the
+stage update and never enters a flux register.
 
 **Task**:
 A declared operation with explicit resource reads, creations, contributions, and spatial footprint.
@@ -23,14 +34,20 @@ The authoritative ordered form containing resolved storage, invocations, and AMR
 ## Relationships
 
 - A **Field** has exactly one **Semantic Type** identity.
-- A **Field** supplies current, next, and flux **Resources**.
+- A **Field** supplies current, next, **Transport Flux**, and **Local Source**
+  Resources.
 - A **Task** reads, creates, or contributes **Resources**.
+- A transport **Task** contributes a **Transport Flux**; a source **Task**
+  contributes a **Local Source**.
+- A **Local Source** Task has zero spatial footprint and requires explicit
+  physical-source authority.
+- The stage update is the sole creator of a Field's next **Resource**.
 - The compiler lowers **Tasks** into one **Execution Plan**.
 
 ## Example dialogue
 
 > **Developer:** "Does the advection operator separately register the scalar's storage and meaning?"
-> **Domain expert:** "No. It declares one **Field**, then its **Task** reads the current **Resource**, creates the next one, and contributes flux."
+> **Domain expert:** "No. It declares one **Field**. Physics Tasks contribute either a **Transport Flux** or a **Local Source**, and the stage update creates the next **Resource**."
 
 ## Flagged ambiguities
 

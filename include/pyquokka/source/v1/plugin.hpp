@@ -34,8 +34,8 @@ void register_compiled_plugin(plugin::Plugin const &plugin) noexcept;
 namespace pyquokka::plugin {
 
 using CellReads = pyquokka_cell_read_span_v1;
-using CellWrites = pyquokka_cell_write_span_v1;
 using FaceFluxes = pyquokka_face_flux_span_v1;
+using CellSources = pyquokka_cell_source_span_v1;
 using TaskContext = pyquokka_task_context_v1;
 using Parameters = pyquokka_runtime_parameters_v1;
 using ParameterValue = pyquokka_runtime_parameter_value_v1;
@@ -51,7 +51,8 @@ public:
   explicit Resource(std::string wire_name) : wire_name_(std::move(wire_name)) {}
   [[nodiscard]] std::string const &wire_name() const { return wire_name_; }
   [[nodiscard]] std::string semantic_type_id() const {
-    for (auto prefix : {std::string_view("next:"), std::string_view("flux:")})
+    for (auto prefix : {std::string_view("next:"), std::string_view("flux:"),
+                        std::string_view("source:")})
       if (wire_name_.starts_with(prefix))
         return wire_name_.substr(prefix.size());
     return wire_name_;
@@ -68,6 +69,9 @@ public:
   [[nodiscard]] Resource resource() const { return Resource(id_); }
   [[nodiscard]] Resource next() const { return Resource("next:" + id_); }
   [[nodiscard]] Resource flux() const { return Resource("flux:" + id_); }
+  [[nodiscard]] Resource local_source() const {
+    return Resource("source:" + id_);
+  }
   operator Resource() const { return resource(); }
   SemanticType &scalar_type(std::string value) {
     scalar_type_ = std::move(value);
@@ -116,9 +120,15 @@ public:
   static Capability service(std::string v) {
     return Capability("service:" + std::move(v));
   }
-  static Capability explicit_advance(Field const &v);
   static Capability dt_constraint(Field const &v);
+  static Capability flux(Resource const &v) {
+    return Capability("flux:" + v.semantic_type_id());
+  }
   static Capability flux(Field const &v);
+  static Capability physical_source(Resource const &v) {
+    return Capability("effect:physical_source:" + v.semantic_type_id());
+  }
+  static Capability physical_source(Field const &v);
   static Capability diagnostic(SemanticType const &v) {
     return Capability("diagnostic:" + v.id());
   }
@@ -138,6 +148,9 @@ public:
   [[nodiscard]] Resource resource() const { return semantic_type_.resource(); }
   [[nodiscard]] Resource next() const { return semantic_type_.next(); }
   [[nodiscard]] Resource flux() const { return semantic_type_.flux(); }
+  [[nodiscard]] Resource local_source() const {
+    return semantic_type_.local_source();
+  }
   operator Resource() const { return resource(); }
   Field &scalar_type(std::string value) {
     semantic_type_.scalar_type(std::move(value));
@@ -192,14 +205,14 @@ private:
 inline Capability Capability::field(Field const &v) {
   return field(v.resource());
 }
-inline Capability Capability::explicit_advance(Field const &v) {
-  return Capability("effect:explicit_advance:" + v.id());
-}
 inline Capability Capability::dt_constraint(Field const &v) {
   return Capability("dt_constraint:" + v.id());
 }
 inline Capability Capability::flux(Field const &v) {
-  return Capability(v.flux().wire_name());
+  return flux(v.resource());
+}
+inline Capability Capability::physical_source(Field const &v) {
+  return physical_source(v.resource());
 }
 
 class Parameter {
@@ -281,6 +294,10 @@ public:
     semantic_type_default() = default_;
   }
   [[nodiscard]] Resource resource() const { return Resource("$" + name()); }
+  [[nodiscard]] Resource flux() const { return Resource("flux:$" + name()); }
+  [[nodiscard]] Resource local_source() const {
+    return Resource("source:$" + name());
+  }
   [[nodiscard]] std::string const &default_value() const { return default_; }
 
 private:
@@ -346,10 +363,10 @@ private:
 
 class OperatorInvocation {
 public:
-  OperatorInvocation(CellReads r, CellWrites c, FaceFluxes f, TaskContext x,
+  OperatorInvocation(CellReads r, FaceFluxes f, CellSources s, TaskContext x,
                      Parameters p)
-      : reads_(r), creates_(c), fluxes_(f), context_(x), parameters_(p) {
-    if ((r.size && !r.data) || (c.size && !c.data) || (f.size && !f.data))
+      : reads_(r), fluxes_(f), sources_(s), context_(x), parameters_(p) {
+    if ((r.size && !r.data) || (f.size && !f.data) || (s.size && !s.data))
       throw std::invalid_argument("null resource span");
   }
   [[nodiscard]] TaskContext const &context() const { return context_; }
@@ -365,21 +382,6 @@ public:
     auto const &n = unique(reads_, v.semantic_type_id());
     if (!n.view.ok())
       throw std::invalid_argument("invalid read");
-    return n.view;
-  }
-  [[nodiscard]] pyquokka::RealCellWriteView const &
-  create(SemanticType const &v) const {
-    return create(v.next());
-  }
-  [[nodiscard]] pyquokka::RealCellWriteView const &
-  create(Field const &v) const {
-    return create(v.next());
-  }
-  [[nodiscard]] pyquokka::RealCellWriteView const &
-  create(Resource const &v) const {
-    auto const &n = unique(creates_, v.semantic_type_id());
-    if (!n.view.ok())
-      throw std::invalid_argument("invalid create");
     return n.view;
   }
   [[nodiscard]] pyquokka::RealFaceFluxView const &flux(SemanticType const &v,
@@ -409,6 +411,21 @@ public:
       throw std::invalid_argument("missing flux");
     return r->view;
   }
+  [[nodiscard]] pyquokka::RealCellWriteView const &
+  source(SemanticType const &v) const {
+    return source(v.local_source());
+  }
+  [[nodiscard]] pyquokka::RealCellWriteView const &
+  source(Field const &v) const {
+    return source(v.local_source());
+  }
+  [[nodiscard]] pyquokka::RealCellWriteView const &
+  source(Resource const &v) const {
+    auto const &n = unique(sources_, v.semantic_type_id());
+    if (!n.view.ok())
+      throw std::invalid_argument("invalid local source");
+    return n.view;
+  }
   template <class H> [[nodiscard]] auto get(H const &h) const {
     return parameters_.get(h);
   }
@@ -432,8 +449,8 @@ private:
     return *r;
   }
   CellReads reads_;
-  CellWrites creates_;
   FaceFluxes fluxes_;
+  CellSources sources_;
   TaskContext context_;
   ParameterLookup parameters_;
 };
@@ -720,12 +737,20 @@ public:
     append(creates_, v);
     return *this;
   }
-  Task &contributes(std::initializer_list<Resource> v) {
-    append(contributes_, v);
+  Task &contributes_flux(std::initializer_list<Resource> v) {
+    append(flux_contributions_, v);
     return *this;
   }
-  Task &contributes(std::initializer_list<std::string_view> v) {
-    append(contributes_, v);
+  Task &contributes_flux(std::initializer_list<std::string_view> v) {
+    append(flux_contributions_, v);
+    return *this;
+  }
+  Task &contributes_source(std::initializer_list<Resource> v) {
+    append(source_contributions_, v);
+    return *this;
+  }
+  Task &contributes_source(std::initializer_list<std::string_view> v) {
+    append(source_contributions_, v);
     return *this;
   }
   Task &footprint(int l, int u) {
@@ -768,7 +793,8 @@ private:
       to.emplace_back(x);
   }
   std::string id_;
-  std::vector<std::string> reads_, creates_, contributes_;
+  std::vector<std::string> reads_, creates_, flux_contributions_,
+      source_contributions_;
   int footprint_lower_ = 0, footprint_upper_ = 0;
   Scope scope_ = Scope::level;
   bool requires_synchronized_hierarchy_ = false;
@@ -903,7 +929,8 @@ private:
     std::string name, semantic_type_id;
   };
   struct LoweredTaskStrings {
-    std::vector<const char *> reads, creates, contributes;
+    std::vector<const char *> reads, creates, flux_contributions,
+        source_contributions;
   };
   Component(pyquokka_component_kind_v1 k, std::string id)
       : kind_(k), id_(std::move(id)) {}
@@ -955,12 +982,12 @@ private:
       throw std::invalid_argument("missing timestep callback");
     return t.timestep_(OperatorInvocation(r, {}, {}, x, p));
   }
-  int invoke_advance(CellReads r, CellWrites c, FaceFluxes f, TaskContext x,
+  int invoke_advance(CellReads r, FaceFluxes f, CellSources s, TaskContext x,
                      Parameters p) const {
     auto const &t = operator_task(x);
     if (!t.advance_)
       throw std::invalid_argument("missing advance callback");
-    return t.advance_(OperatorInvocation(r, c, f, x, p));
+    return t.advance_(OperatorInvocation(r, f, s, x, p));
   }
   int invoke_initialize_diagnostic_state(Parameters parameters, void *state,
                                          std::size_t state_size) const {
@@ -1057,7 +1084,7 @@ private:
   mutable std::vector<pyquokka_field_schema_v1> lowered_fields_;
   mutable std::vector<const char *> lowered_owns_, lowered_provides_,
       lowered_requirements_, lowered_create_authority_,
-      lowered_contribute_authority_;
+      lowered_flux_contribute_authority_, lowered_source_contribute_authority_;
   mutable std::vector<LoweredTaskStrings> lowered_task_strings_;
   mutable std::vector<pyquokka_task_contract_v1> lowered_tasks_;
   mutable std::vector<pyquokka_parameter_v1> lowered_parameters_;
@@ -1081,10 +1108,10 @@ template <class Tag> struct TypedAdapter {
       return -1;
     }
   }
-  static int advance(CellReads r, CellWrites c, FaceFluxes f, TaskContext x,
+  static int advance(CellReads r, FaceFluxes f, CellSources s, TaskContext x,
                      Parameters p) noexcept {
     try {
-      return component ? component->invoke_advance(r, c, f, x, p) : 1;
+      return component ? component->invoke_advance(r, f, s, x, p) : 1;
     } catch (...) {
       return 1;
     }
@@ -1159,10 +1186,14 @@ inline void Component::prepare() const {
   lower_strings(provides_, lowered_provides_);
   lower_strings(requirements_, lowered_requirements_);
   lowered_create_authority_.clear();
-  lowered_contribute_authority_.clear();
+  lowered_flux_contribute_authority_.clear();
+  lowered_source_contribute_authority_.clear();
   for (auto const &t : tasks_) {
     append_unique_strings(t.creates_, lowered_create_authority_);
-    append_unique_strings(t.contributes_, lowered_contribute_authority_);
+    append_unique_strings(t.flux_contributions_,
+                          lowered_flux_contribute_authority_);
+    append_unique_strings(t.source_contributions_,
+                          lowered_source_contribute_authority_);
   }
   lowered_task_strings_.clear();
   lowered_task_strings_.resize(tasks_.size());
@@ -1172,9 +1203,11 @@ inline void Component::prepare() const {
     auto &s = lowered_task_strings_[i];
     lower_strings(v.reads_, s.reads);
     lower_strings(v.creates_, s.creates);
-    lower_strings(v.contributes_, s.contributes);
+    lower_strings(v.flux_contributions_, s.flux_contributions);
+    lower_strings(v.source_contributions_, s.source_contributions);
     lowered_tasks_.push_back({v.id_.c_str(), span(s.reads), span(s.creates),
-                              span(s.contributes), v.footprint_lower_,
+                              span(s.flux_contributions),
+                              span(s.source_contributions), v.footprint_lower_,
                               v.footprint_upper_,
                               v.scope_ == Scope::level ? "level" : "hierarchy",
                               v.requires_synchronized_hierarchy_ ? 1 : 0});
@@ -1206,7 +1239,8 @@ inline void Component::prepare() const {
       span(lowered_provides_),
       span(lowered_requirements_),
       span(lowered_create_authority_),
-      span(lowered_contribute_authority_),
+      span(lowered_flux_contribute_authority_),
+      span(lowered_source_contribute_authority_),
       lowered_tasks_.empty() ? nullptr : lowered_tasks_.data(),
       lowered_tasks_.size(),
       lowered_parameters_.empty() ? nullptr : lowered_parameters_.data(),

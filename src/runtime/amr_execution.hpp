@@ -35,10 +35,16 @@ void initialize_diagnostic_state(std::uintptr_t address,
 
 void invoke_operator(compiler::InvocationBinding const &invocation,
                      amrex::MultiFab const &old_state,
-                     amrex::MultiFab &next_state,
                      amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux,
+                     amrex::MultiFab &cell_source,
                      pyquokka_task_context_v1 context,
                      pyquokka_runtime_parameters_v1 parameters);
+
+void apply_stage_update(
+    amrex::MultiFab const &old_state, amrex::MultiFab &next_state,
+    amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> face_flux,
+    amrex::MultiFab const &cell_source, amrex::Geometry const &geometry,
+    amrex::Real dt);
 
 amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
                               amrex::MultiFab const &state,

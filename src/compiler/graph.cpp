@@ -152,6 +152,26 @@ std::string resolve_resource(ComponentInstance const &instance,
   return prefix + *semantic;
 }
 
+bool contains_resolved(ComponentInstance const &instance,
+                       std::vector<std::string> const &values,
+                       std::string const &candidate) {
+  return std::any_of(values.begin(), values.end(), [&](auto const &value) {
+    return resolve_resource(instance, value) == candidate;
+  });
+}
+
+std::string semantic_type_id_from_resource(std::string resource) {
+  for (std::string_view const prefix :
+       {std::string_view("next:"), std::string_view("flux:"),
+        std::string_view("source:")}) {
+    if (resource.starts_with(prefix)) {
+      resource.erase(0, prefix.size());
+      break;
+    }
+  }
+  return resource;
+}
+
 std::vector<StorageBinding>
 plan_storage(std::vector<ComponentInstance> const &instances,
              std::map<std::string, FieldSchema> const &fields) {
@@ -205,11 +225,23 @@ void validate_dependencies(std::vector<ResolvedNode> const &nodes,
       has_fine_level = has_fine_level || *node.level > 0;
     }
   }
-  std::vector<NodeOp> required{NodeOp::Diagnostics, NodeOp::SteeringSafePoint,
+  bool const operator_contributes_flux =
+      std::any_of(instances.begin(), instances.end(), [](auto const &instance) {
+        return instance.contract.kind == "operator" &&
+               std::any_of(instance.contract.tasks.begin(),
+                           instance.contract.tasks.end(), [](auto const &task) {
+                             return !task.flux_contributions.empty();
+                           });
+      });
+  std::vector<NodeOp> required{NodeOp::Advance, NodeOp::Diagnostics,
+                               NodeOp::SteeringSafePoint,
                                NodeOp::CommitCoarseStep};
   if (has_fine_level) {
-    required.insert(required.end(), {NodeOp::ZeroFluxRegister, NodeOp::Reflux,
-                                     NodeOp::AverageDown});
+    required.push_back(NodeOp::AverageDown);
+    if (operator_contributes_flux) {
+      required.push_back(NodeOp::ZeroFluxRegister);
+      required.push_back(NodeOp::Reflux);
+    }
   }
   for (auto const operation : required) {
     if (std::find(operations.begin(), operations.end(), operation) ==
@@ -228,11 +260,15 @@ void validate_dependencies(std::vector<ResolvedNode> const &nodes,
   auto const commit = position(NodeOp::CommitCoarseStep);
   std::size_t average_down = 0;
   if (has_fine_level) {
-    auto const reflux = position(NodeOp::Reflux);
     average_down = position(NodeOp::AverageDown);
-    if (!(reflux < average_down && average_down < diagnostics)) {
+    bool ordered = average_down < diagnostics;
+    if (operator_contributes_flux) {
+      ordered = position(NodeOp::Reflux) < average_down && ordered;
+    }
+    if (!ordered) {
       throw GraphFailure(
-          "synchronized diagnostics must run after reflux and average-down");
+          "synchronized diagnostics must run after flux correction and "
+          "average-down");
     }
   }
   std::vector<std::size_t> checkpoints;
@@ -250,14 +286,6 @@ void validate_dependencies(std::vector<ResolvedNode> const &nodes,
     throw GraphFailure(
         "checkpoints are only legal at synchronized coarse-step boundaries");
   }
-  bool const operator_contributes =
-      std::any_of(instances.begin(), instances.end(), [](auto const &instance) {
-        return instance.contract.kind == "operator" &&
-               std::any_of(instance.contract.tasks.begin(),
-                           instance.contract.tasks.end(), [](auto const &task) {
-                             return !task.contributes.empty();
-                           });
-      });
   std::vector<int> flux_debt(static_cast<std::size_t>(finest_scheduled_level),
                              0);
   for (auto const &node : nodes) {
@@ -268,7 +296,7 @@ void validate_dependencies(std::vector<ResolvedNode> const &nodes,
       }
       flux_debt[static_cast<std::size_t>(*node.level)] = 0;
     } else if (has_fine_level && node.op == NodeOp::Advance &&
-               operator_contributes) {
+               operator_contributes_flux) {
       if (!node.level) {
         throw GraphFailure("advance node has no level");
       }
@@ -278,7 +306,7 @@ void validate_dependencies(std::vector<ResolvedNode> const &nodes,
       if (*node.level > 0) {
         ++flux_debt[static_cast<std::size_t>(*node.level - 1)];
       }
-    } else if (node.op == NodeOp::Reflux) {
+    } else if (node.op == NodeOp::Reflux && operator_contributes_flux) {
       if (!node.level || *node.level < 0 ||
           *node.level >= finest_scheduled_level ||
           flux_debt[static_cast<std::size_t>(*node.level)] == 0) {
@@ -364,10 +392,12 @@ const char *safe_point_name(SafePoint safe_point) {
 ResourceBinding bind_resource(ComponentInstance const &instance,
                               std::string const &name,
                               std::vector<StorageBinding> const &storage,
-                              bool face_flux) {
+                              std::string_view contribution_bundle = {},
+                              int read_ghost_cells = -1) {
   std::string semantic_type_id = resolve_resource(instance, name);
   for (std::string_view const prefix :
-       {std::string_view("next:"), std::string_view("flux:")}) {
+       {std::string_view("next:"), std::string_view("flux:"),
+        std::string_view("source:")}) {
     if (semantic_type_id.starts_with(prefix)) {
       semantic_type_id.erase(0, prefix.size());
       break;
@@ -381,8 +411,11 @@ ResourceBinding bind_resource(ComponentInstance const &instance,
     throw GraphFailure("cannot bind runtime resource " + name);
   }
   return ResourceBinding{
-      semantic_type_id, face_flux ? "face_flux" : found->bundle,
-      found->component_offset, found->components, found->ghost_cells};
+      semantic_type_id,
+      contribution_bundle.empty() ? found->bundle
+                                  : std::string(contribution_bundle),
+      found->component_offset, found->components,
+      read_ghost_cells >= 0 ? read_ghost_cells : found->ghost_cells};
 }
 
 std::vector<InvocationBinding>
@@ -395,21 +428,27 @@ bind_invocations(std::string_view kind,
       continue;
     }
     for (auto const &task : instance.contract.tasks) {
+      int const task_ghost_cells = std::max(std::abs(task.footprint_lower),
+                                            std::abs(task.footprint_upper));
       InvocationBinding invocation;
       invocation.instance_id = instance.instance_id;
       invocation.task_id = task.id;
       invocation.api_address = instance.api_address;
       for (auto const &resource : task.reads) {
         invocation.reads.push_back(
-            bind_resource(instance, resource, storage, false));
+            bind_resource(instance, resource, storage, {}, task_ghost_cells));
       }
       for (auto const &resource : task.creates) {
         invocation.creates.push_back(
-            bind_resource(instance, resource, storage, false));
+            bind_resource(instance, resource, storage));
       }
-      for (auto const &resource : task.contributes) {
-        invocation.contributes.push_back(
-            bind_resource(instance, resource, storage, true));
+      for (auto const &resource : task.flux_contributions) {
+        invocation.flux_contributions.push_back(
+            bind_resource(instance, resource, storage, "face_flux"));
+      }
+      for (auto const &resource : task.source_contributions) {
+        invocation.source_contributions.push_back(
+            bind_resource(instance, resource, storage, "cell_source"));
       }
       result.push_back(std::move(invocation));
     }
@@ -863,11 +902,13 @@ Value InvocationBinding::canonical() const {
     }
     return result;
   };
-  return Value::Object{{"contributes", resources(contributes)},
-                       {"creates", resources(creates)},
-                       {"instance_id", instance_id},
-                       {"task_id", task_id},
-                       {"reads", resources(reads)}};
+  return Value::Object{
+      {"creates", resources(creates)},
+      {"flux_contributions", resources(flux_contributions)},
+      {"instance_id", instance_id},
+      {"source_contributions", resources(source_contributions)},
+      {"task_id", task_id},
+      {"reads", resources(reads)}};
 }
 
 Value BoundNode::canonical() const {
@@ -1083,6 +1124,11 @@ CompiledPlan compile(CompileInput const &input) {
         throw ContractFailure("diagnostic task " + task.id +
                               " must have hierarchy scope");
       }
+      if (instance.contract.kind == "operator" && !task.creates.empty()) {
+        throw ContractFailure("operator task " + task.id +
+                              " cannot create next state; Advance owns the "
+                              "finite-volume stage update");
+      }
       for (auto const &created : task.creates) {
         if (!contains(instance.contract.create_authority, created)) {
           throw ContractFailure("task " + task.id + " exceeds " +
@@ -1090,15 +1136,64 @@ CompiledPlan compile(CompileInput const &input) {
                                 " authority: " + created);
         }
       }
-      for (auto const &contributed : task.contributes) {
-        if (!contains(instance.contract.contribute_authority, contributed)) {
-          throw ContractFailure("task " + task.id + " exceeds " +
-                                instance.instance_id +
-                                " authority: " + contributed);
+      std::set<std::string> flux_targets;
+      for (auto const &contributed : task.flux_contributions) {
+        auto const resolved = resolve_resource(instance, contributed);
+        if (!resolved.starts_with("flux:")) {
+          throw ContractFailure("task " + task.id +
+                                " declares a non-flux Resource as a transport "
+                                "flux: " +
+                                resolved);
+        }
+        if (!contains_resolved(instance,
+                               instance.contract.flux_contribute_authority,
+                               resolved) ||
+            !contains_resolved(instance, instance.contract.provides,
+                               resolved)) {
+          throw ContractFailure("task " + task.id +
+                                " lacks transport-flux "
+                                "authority: " +
+                                resolved);
+        }
+        flux_targets.insert(semantic_type_id_from_resource(resolved));
+      }
+      std::set<std::string> source_targets;
+      for (auto const &contributed : task.source_contributions) {
+        auto const resolved = resolve_resource(instance, contributed);
+        if (!resolved.starts_with("source:")) {
+          throw ContractFailure("task " + task.id +
+                                " declares a non-source Resource as a local "
+                                "source: " +
+                                resolved);
+        }
+        auto const target = semantic_type_id_from_resource(resolved);
+        auto const capability = "effect:physical_source:" + target;
+        if (!contains_resolved(instance,
+                               instance.contract.source_contribute_authority,
+                               resolved) ||
+            !contains_resolved(instance, instance.contract.provides,
+                               capability)) {
+          throw ContractFailure("task " + task.id +
+                                " lacks physical-source authority: " + target);
+        }
+        source_targets.insert(target);
+      }
+      if (!task.source_contributions.empty() &&
+          (task.footprint_lower != 0 || task.footprint_upper != 0)) {
+        throw ContractFailure("local-source task " + task.id +
+                              " must have zero-width spatial footprint");
+      }
+      for (auto const &target : source_targets) {
+        if (flux_targets.contains(target)) {
+          throw ContractFailure("task " + task.id +
+                                " contributes both a "
+                                "transport flux and local source for " +
+                                target);
         }
       }
       if (instance.contract.kind == "diagnostic" &&
-          (!task.creates.empty() || !task.contributes.empty())) {
+          (!task.creates.empty() || !task.flux_contributions.empty() ||
+           !task.source_contributions.empty())) {
         throw ContractFailure("diagnostic " + instance.instance_id +
                               " requests state write access");
       }

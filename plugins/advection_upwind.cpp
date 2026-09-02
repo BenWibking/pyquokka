@@ -41,16 +41,15 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
   auto const cfl = invocation.get(cfl_parameter);
   auto const &context = invocation.context();
   auto const &old_state = invocation.read(scalar);
-  auto const &next_state = invocation.create(scalar);
-  auto const &valid_box = next_state.region();
-  if (!old_state.ok() || !next_state.ok() ||
+  auto const &first_flux = invocation.flux(scalar, 0);
+  auto const valid_box = amrex::enclosedCells(first_flux.region(), 0);
+  if (!old_state.ok() || !first_flux.ok() ||
       !old_state.region().contains(amrex::grow(valid_box, 1)) ||
-      context.dt < 0.0) {
+      context.dt < 0.0 || cfl <= 0.0 || cfl > 1.0) {
     return 1;
   }
 
   auto const old = old_state.array();
-  auto const next = next_state.array();
   amrex::GpuArray<amrex::Array4<amrex::Real>, AMREX_SPACEDIM> flux{};
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
     auto const &view = invocation.flux(scalar, direction);
@@ -74,15 +73,6 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
         });
   }
 
-  amrex::ParallelFor(
-      valid_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-        amrex::Real divergence =
-            (flux[0](i + 1, j, k) - flux[0](i, j, k)) / context.dx[0];
-#if (AMREX_SPACEDIM == 2)
-        divergence += (flux[1](i, j + 1, k) - flux[1](i, j, k)) / context.dx[1];
-#endif
-        next(i, j, k) = old(i, j, k) - context.dt * divergence;
-      });
   amrex::Gpu::streamSynchronize();
   return 0;
 }
@@ -116,13 +106,11 @@ pyquokka::plugin::Plugin plugin_definition() {
   component.field(scalar)
       .semantic_type(velocity_type)
       .provides({Capability::service(velocity_type),
-                 Capability::explicit_advance(scalar),
                  Capability::dt_constraint(scalar), Capability::flux(scalar)})
       .task(
           Task("UpwindAdvance")
               .reads({scalar})
-              .creates({scalar.next()})
-              .contributes({scalar.flux()})
+              .contributes_flux({scalar.flux()})
               .footprint(-1, 1)
               .scope(Scope::level)
               .timestep(

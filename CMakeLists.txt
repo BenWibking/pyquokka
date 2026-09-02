@@ -170,5 +170,15 @@ target_link_libraries(pyquokka_source_plugin_authoring_test PRIVATE
 add_test(NAME source-plugin-authoring-native
   COMMAND pyquokka_source_plugin_authoring_test)
 
+add_executable(pyquokka_compiler_contracts_test EXCLUDE_FROM_ALL
+  tests/cpp/test_compiler_contracts.cpp)
+target_compile_features(pyquokka_compiler_contracts_test PRIVATE cxx_std_20)
+target_include_directories(pyquokka_compiler_contracts_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
+  "${_generated_include}")
+target_link_libraries(pyquokka_compiler_contracts_test PRIVATE pyquokka_core)
+add_test(NAME compiler-contracts-native
+  COMMAND pyquokka_compiler_contracts_test)
+
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build_identity.json"
   "${PYQUOKKA_BUILD_IDENTITY_JSON}\n")

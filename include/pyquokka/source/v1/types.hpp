@@ -69,7 +69,8 @@ struct pyquokka_task_contract_v1 {
   const char *id;
   pyquokka_string_span_v1 reads;
   pyquokka_string_span_v1 creates;
-  pyquokka_string_span_v1 contributes;
+  pyquokka_string_span_v1 flux_contributions;
+  pyquokka_string_span_v1 source_contributions;
   int footprint_lower;
   int footprint_upper;
   const char *scope;
@@ -113,14 +114,14 @@ struct pyquokka_named_cell_read_view_v1 {
   pyquokka::RealCellReadView view;
 };
 
-struct pyquokka_named_cell_write_view_v1 {
-  const char *semantic_type_id;
-  pyquokka::RealCellWriteView view;
-};
-
 struct pyquokka_named_face_flux_view_v1 {
   const char *semantic_type_id;
   pyquokka::RealFaceFluxView view;
+};
+
+struct pyquokka_named_cell_source_view_v1 {
+  const char *semantic_type_id;
+  pyquokka::RealCellWriteView view;
 };
 
 struct pyquokka_cell_read_span_v1 {
@@ -128,14 +129,14 @@ struct pyquokka_cell_read_span_v1 {
   const pyquokka_named_cell_read_view_v1 *data;
 };
 
-struct pyquokka_cell_write_span_v1 {
-  std::size_t size;
-  const pyquokka_named_cell_write_view_v1 *data;
-};
-
 struct pyquokka_face_flux_span_v1 {
   std::size_t size;
   const pyquokka_named_face_flux_view_v1 *data;
+};
+
+struct pyquokka_cell_source_span_v1 {
+  std::size_t size;
+  const pyquokka_named_cell_source_view_v1 *data;
 };
 
 struct pyquokka_task_context_v1 {
@@ -152,10 +153,12 @@ struct pyquokka_task_context_v1 {
 using pyquokka_dt_constraint_fn_v1 = amrex::Real (*)(
     pyquokka_cell_read_span_v1 reads, pyquokka_task_context_v1 context,
     pyquokka_runtime_parameters_v1 parameters);
-using pyquokka_advance_fn_v1 = int (*)(
-    pyquokka_cell_read_span_v1 reads, pyquokka_cell_write_span_v1 creates,
-    pyquokka_face_flux_span_v1 contributes, pyquokka_task_context_v1 context,
-    pyquokka_runtime_parameters_v1 parameters);
+using pyquokka_advance_fn_v1 =
+    int (*)(pyquokka_cell_read_span_v1 reads,
+            pyquokka_face_flux_span_v1 flux_contributions,
+            pyquokka_cell_source_span_v1 source_contributions,
+            pyquokka_task_context_v1 context,
+            pyquokka_runtime_parameters_v1 parameters);
 
 struct pyquokka_operator_api_v1 {
   pyquokka_dt_constraint_fn_v1 dt_constraint;
@@ -225,7 +228,8 @@ struct pyquokka_component_contract_v1 {
   pyquokka_string_span_v1 provides;
   pyquokka_string_span_v1 requirements;
   pyquokka_string_span_v1 create_authority;
-  pyquokka_string_span_v1 contribute_authority;
+  pyquokka_string_span_v1 flux_contribute_authority;
+  pyquokka_string_span_v1 source_contribute_authority;
   const pyquokka_task_contract_v1 *tasks;
   std::size_t task_count;
   const pyquokka_parameter_v1 *parameters;

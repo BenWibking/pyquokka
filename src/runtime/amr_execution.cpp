@@ -19,7 +19,8 @@ namespace {
 
 void require_binding(pyquokka::compiler::ResourceBinding const &binding,
                      amrex::MultiFab const &values) {
-  if (binding.bundle != "cell_state" && binding.bundle != "face_flux") {
+  if (binding.bundle != "cell_state" && binding.bundle != "face_flux" &&
+      binding.bundle != "cell_source") {
     throw std::invalid_argument("unsupported runtime bundle " + binding.bundle);
   }
   if (binding.component_offset < 0 || binding.components <= 0 ||
@@ -181,12 +182,12 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
 
 void invoke_operator(compiler::InvocationBinding const &invocation,
                      amrex::MultiFab const &old_state,
-                     amrex::MultiFab &next_state,
                      amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux,
+                     amrex::MultiFab &cell_source,
                      pyquokka_task_context_v1 context,
                      pyquokka_runtime_parameters_v1 parameters) {
-  if (old_state.nComp() != next_state.nComp() ||
-      old_state.boxArray() != next_state.boxArray()) {
+  if (old_state.nComp() != cell_source.nComp() ||
+      old_state.boxArray() != cell_source.boxArray()) {
     throw std::invalid_argument("incompatible MultiFab operator bindings");
   }
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
@@ -206,8 +207,8 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
   for (amrex::MFIter iterator(old_state); iterator.isValid(); ++iterator) {
     auto const valid_box = iterator.validbox();
     std::vector<pyquokka_named_cell_read_view_v1> reads;
-    std::vector<pyquokka_named_cell_write_view_v1> creates;
-    std::vector<pyquokka_named_face_flux_view_v1> contributes;
+    std::vector<pyquokka_named_face_flux_view_v1> flux_contributions;
+    std::vector<pyquokka_named_cell_source_view_v1> source_contributions;
     for (auto const &binding : invocation.reads) {
       require_binding(binding, old_state);
       if (old_state.nGrow() < binding.ghost_cells) {
@@ -221,34 +222,78 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
                old_state.const_array(iterator, binding.component_offset),
                binding.components)});
     }
-    for (auto const &binding : invocation.creates) {
-      require_binding(binding, next_state);
-      creates.push_back(
-          {binding.semantic_type_id.c_str(),
-           pyquokka::RealCellWriteView(
-               valid_box, next_state.array(iterator, binding.component_offset),
-               binding.components)});
-    }
-    for (auto const &binding : invocation.contributes) {
+    for (auto const &binding : invocation.flux_contributions) {
       for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
         auto &flux = *face_flux[direction];
         require_binding(binding, flux);
         auto const flux_box = amrex::surroundingNodes(valid_box, direction);
-        contributes.push_back(
+        flux_contributions.push_back(
             {binding.semantic_type_id.c_str(),
              pyquokka::RealFaceFluxView(
                  flux_box, flux.array(iterator, binding.component_offset),
                  binding.components, direction)});
       }
     }
-    int const status = api.advance(
-        {reads.size(), reads.data()}, {creates.size(), creates.data()},
-        {contributes.size(), contributes.data()}, context, parameters);
+    for (auto const &binding : invocation.source_contributions) {
+      require_binding(binding, cell_source);
+      source_contributions.push_back(
+          {binding.semantic_type_id.c_str(),
+           pyquokka::RealCellWriteView(
+               valid_box, cell_source.array(iterator, binding.component_offset),
+               binding.components)});
+    }
+    int const status =
+        api.advance({reads.size(), reads.data()},
+                    {flux_contributions.size(), flux_contributions.data()},
+                    {source_contributions.size(), source_contributions.data()},
+                    context, parameters);
     if (status != 0) {
       throw std::runtime_error("native MultiFab advance failed with status " +
                                std::to_string(status));
     }
   }
+}
+
+void apply_stage_update(
+    amrex::MultiFab const &old_state, amrex::MultiFab &next_state,
+    amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> face_flux,
+    amrex::MultiFab const &cell_source, amrex::Geometry const &geometry,
+    amrex::Real dt) {
+  if (dt < 0.0 || old_state.nComp() != next_state.nComp() ||
+      old_state.nComp() != cell_source.nComp() ||
+      old_state.boxArray() != next_state.boxArray() ||
+      old_state.boxArray() != cell_source.boxArray()) {
+    throw std::invalid_argument("incompatible finite-volume stage update");
+  }
+  auto const dx = geometry.CellSizeArray();
+  for (amrex::MFIter iterator(old_state); iterator.isValid(); ++iterator) {
+    auto const valid = iterator.validbox();
+    auto const old_values = old_state.const_array(iterator);
+    auto const source_values = cell_source.const_array(iterator);
+    auto const next_values = next_state.array(iterator);
+    amrex::GpuArray<amrex::Array4<amrex::Real const>, AMREX_SPACEDIM> flux{};
+    for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+      if (face_flux[direction] == nullptr) {
+        throw std::invalid_argument(
+            "finite-volume update has a null face flux");
+      }
+      flux[direction] = face_flux[direction]->const_array(iterator);
+    }
+    int const components = old_state.nComp();
+    amrex::ParallelFor(
+        valid, components,
+        [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
+          amrex::Real divergence =
+              (flux[0](i + 1, j, k, n) - flux[0](i, j, k, n)) / dx[0];
+#if (AMREX_SPACEDIM == 2)
+          divergence += (flux[1](i, j + 1, k, n) - flux[1](i, j, k, n)) / dx[1];
+#endif
+          next_values(i, j, k, n) =
+              old_values(i, j, k, n) +
+              dt * (source_values(i, j, k, n) - divergence);
+        });
+  }
+  amrex::Gpu::streamSynchronize();
 }
 
 void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,

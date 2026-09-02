@@ -142,7 +142,10 @@ copy_contract(pyquokka_component_v1 const &component) {
   result.provides = span_strings(source.provides);
   result.requirements = span_strings(source.requirements);
   result.create_authority = span_strings(source.create_authority);
-  result.contribute_authority = span_strings(source.contribute_authority);
+  result.flux_contribute_authority =
+      span_strings(source.flux_contribute_authority);
+  result.source_contribute_authority =
+      span_strings(source.source_contribute_authority);
   if (source.task_count != 0 && source.tasks == nullptr) {
     throw std::runtime_error("plugin contract contains a null task array");
   }
@@ -150,7 +153,8 @@ copy_contract(pyquokka_component_v1 const &component) {
     auto const &item = source.tasks[index];
     result.tasks.push_back(
         {item.id, span_strings(item.reads), span_strings(item.creates),
-         span_strings(item.contributes), item.footprint_lower,
+         span_strings(item.flux_contributions),
+         span_strings(item.source_contributions), item.footprint_lower,
          item.footprint_upper, item.scope,
          item.requires_synchronized_hierarchy != 0});
   }

@@ -50,8 +50,59 @@ component.field(density);
 
 Registering the field also registers its semantic type, ownership, storage
 schema, and `field:` capability. Tasks refer to the same typed handle with
-`density.resource()`, `density.next()`, and `density.flux()`. Use a standalone
+`density.resource()`, `density.next()`, `density.flux()`, and
+`density.local_source()`. Use a standalone
 `SemanticType` for non-field concepts such as services and diagnostic results.
+
+## Fluxes and local sources
+
+Physics Tasks contribute terms; the native stage update is the sole creator of
+next state. Transport and source contributions are intentionally different
+APIs:
+
+```cpp
+component
+    .provides({Capability::flux(density)})
+    .task(Task("TransportDensity")
+              .reads({density})
+              .contributes_flux({density.flux()})
+              .footprint(-2, 2)
+              .advance([density](OperatorInvocation const &call) {
+                auto const &x1_flux = call.flux(density, 0);
+                // Assign this invocation's numerical face flux.
+                return 0;
+              }));
+```
+
+A face flux represents transfer between control volumes and therefore enters
+flux-register accounting and reflux. Do not discretize a transport divergence
+as a Local Source.
+
+```cpp
+component
+    .provides({Capability::physical_source(energy)})
+    .task(Task("DepositEnergy")
+              .reads({energy})
+              .contributes_source({energy.local_source()})
+              .footprint(0, 0)
+              .advance([energy](OperatorInvocation const &call) {
+                auto const &source = call.source(energy);
+                // Assign this invocation's cell-local rate.
+                return 0;
+              }));
+```
+
+A Local Source is creation, destruction, or exchange within a control volume.
+It requires explicit physical-source authority, must have zero spatial
+footprint, and never enters a flux register. The v1 Local Source callback
+cannot perform stencil or global-solve work. Such work needs a separately
+prepared Field; scheduling Tasks that create transient preparation Fields is
+deferred to a future source-interface revision.
+
+Each callback receives private zeroed contribution scratch. Assign its fluxes
+or sources rather than attempting to update next state or combine contributions
+from other components. The runtime sums all scratch contributions and applies
+the finite-volume stage update.
 
 Numerical traversal must use AMReX execution primitives. Pointwise work uses
 `amrex::ParallelFor`; reductions use AMReX reduction types and the required MPI

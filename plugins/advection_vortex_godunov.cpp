@@ -100,9 +100,9 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
     return 1;
   }
   auto const &old_view = invocation.read(scalar);
-  auto const &new_view = invocation.create(scalar);
-  auto const valid = new_view.region();
-  if (!old_view.ok() || !new_view.ok() ||
+  auto const &first_flux = invocation.flux(scalar, 0);
+  auto const valid = amrex::enclosedCells(first_flux.region(), 0);
+  if (!old_view.ok() || !first_flux.ok() ||
       !old_view.region().contains(amrex::grow(valid, 3))) {
     return 1;
   }
@@ -117,7 +117,6 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
   }
 
   auto const old_state = old_view.array();
-  auto const new_state = new_view.array();
   amrex::FArrayBox scratch(amrex::grow(valid, 2), 4);
   auto const scratch_lifetime = scratch.elixir();
   auto const slope2 = scratch.array(0);
@@ -200,11 +199,6 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
                                  state_x_read(i, source_j, k))) *
                            vy;
                      });
-  amrex::ParallelFor(valid, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-    new_state(i, j, k) = old_state(i, j, k) -
-                         dtdx * (flux[0](i + 1, j, k) - flux[0](i, j, k)) -
-                         dtdy * (flux[1](i, j + 1, k) - flux[1](i, j, k));
-  });
   amrex::Gpu::streamSynchronize();
   return 0;
 }
@@ -226,12 +220,10 @@ pyquokka::plugin::Plugin plugin_definition() {
   auto &component = plugin.add(Component::operator_component<VortexComponent>(
       "org.pyquokka.advection:vortex_godunov"));
   component.field(scalar)
-      .provides({Capability::explicit_advance(scalar),
-                 Capability::dt_constraint(scalar), Capability::flux(scalar)})
+      .provides({Capability::dt_constraint(scalar), Capability::flux(scalar)})
       .task(Task("AdvanceVortexScalar")
                 .reads({scalar})
-                .creates({scalar.next()})
-                .contributes({scalar.flux()})
+                .contributes_flux({scalar.flux()})
                 .footprint(-3, 3)
                 .scope(Scope::level)
                 .timestep([cfl](OperatorInvocation const &call) {

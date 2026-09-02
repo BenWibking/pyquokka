@@ -37,6 +37,22 @@ generic runtime owns data motion, scheduling, synchronization, persistence,
 and generic result transport. Plugin kernels never receive NumPy pointers or
 unrestricted packed state.
 
+Physics Tasks do not create next state directly. They contribute one of two
+distinct Resource kinds:
+
+- A Transport Flux is face-centered transfer between control volumes. It is
+  accumulated into AMR flux registers and is refluxed at coarse-fine
+  interfaces.
+- A Local Source is a cell-centered creation, destruction, or exchange rate.
+  It is accumulated into the stage update and never enters a flux register.
+
+Local Source Tasks must have zero spatial footprint and the component must
+explicitly provide physical-source authority for the target Field. A Task
+cannot contribute both a Transport Flux and a Local Source for the same Field.
+The v1 interface does not yet schedule transient preparation Fields, so
+nonlocal source preparation is outside the Local Source callback. The compiler
+rejects operator Tasks that attempt to create next state.
+
 ## State and execution
 
 The C++ `AmrHierarchy` owns packed old and new AMReX `MultiFab`s for every
@@ -55,6 +71,10 @@ execute runtime policy or materialize complete distributed levels.
 Parent old/new state remains available during child substeps. Flux registers
 accumulate directional time-integrated interface fluxes. Reflux precedes
 average-down, and diagnostics and checkpoints run only at synchronized nodes.
+Within each Advance node, the runtime separately sums every Transport Flux and
+Local Source contribution, then performs the finite-volume stage update that
+creates next state. Contribution scratch is private to each invocation, so
+multiple physics components cannot overwrite one another's terms.
 
 ## Build and provenance
 

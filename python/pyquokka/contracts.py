@@ -18,7 +18,8 @@ class TaskContract:
     id: str
     reads: tuple[str, ...]
     creates: tuple[str, ...]
-    contributes: tuple[str, ...]
+    flux_contributions: tuple[str, ...]
+    source_contributions: tuple[str, ...]
     footprint: tuple[int, int]
     scope: str
     requires_synchronized_hierarchy: bool = False
@@ -30,7 +31,12 @@ class TaskContract:
             id=str(raw["id"]),
             reads=tuple(str(item) for item in raw.get("reads", ())),
             creates=tuple(str(item) for item in raw.get("creates", ())),
-            contributes=tuple(str(item) for item in raw.get("contributes", ())),
+            flux_contributions=tuple(
+                str(item) for item in raw.get("flux_contributions", ())
+            ),
+            source_contributions=tuple(
+                str(item) for item in raw.get("source_contributions", ())
+            ),
             footprint=(int(footprint[0]), int(footprint[1])),
             scope=str(raw.get("scope", "level")),
             requires_synchronized_hierarchy=bool(
@@ -60,7 +66,8 @@ class ComponentContract:
     provides: tuple[str, ...]
     requires: tuple[str, ...]
     create_authority: tuple[str, ...]
-    contribute_authority: tuple[str, ...]
+    flux_contribute_authority: tuple[str, ...]
+    source_contribute_authority: tuple[str, ...]
     tasks: tuple[TaskContract, ...]
     parameters: dict[str, ParameterPolicy]
     exposed_fields: dict[str, SemanticTypeId]
@@ -92,8 +99,11 @@ class ComponentContract:
             provides=tuple(str(item) for item in raw.get("provides", ())),
             requires=tuple(str(item) for item in raw.get("requires", ())),
             create_authority=tuple(str(item) for item in authority.get("create", ())),
-            contribute_authority=tuple(
-                str(item) for item in authority.get("contribute", ())
+            flux_contribute_authority=tuple(
+                str(item) for item in authority.get("flux_contribute", ())
+            ),
+            source_contribute_authority=tuple(
+                str(item) for item in authority.get("source_contribute", ())
             ),
             tasks=tuple(TaskContract.from_dict(item) for item in raw.get("tasks", ())),
             parameters=parameters,

@@ -55,7 +55,8 @@ struct TaskContract {
   std::string id;
   std::vector<std::string> reads;
   std::vector<std::string> creates;
-  std::vector<std::string> contributes;
+  std::vector<std::string> flux_contributions;
+  std::vector<std::string> source_contributions;
   int footprint_lower = 0;
   int footprint_upper = 0;
   std::string scope;
@@ -102,7 +103,8 @@ struct ComponentContract {
   std::vector<std::string> provides;
   std::vector<std::string> requirements;
   std::vector<std::string> create_authority;
-  std::vector<std::string> contribute_authority;
+  std::vector<std::string> flux_contribute_authority;
+  std::vector<std::string> source_contribute_authority;
   std::vector<TaskContract> tasks;
   std::map<std::string, ParameterPolicy> parameters;
   std::map<std::string, std::string> exposed_fields;
@@ -175,7 +177,8 @@ struct InvocationBinding {
   std::uintptr_t api_address = 0;
   std::vector<ResourceBinding> reads;
   std::vector<ResourceBinding> creates;
-  std::vector<ResourceBinding> contributes;
+  std::vector<ResourceBinding> flux_contributions;
+  std::vector<ResourceBinding> source_contributions;
 
   Value canonical() const;
 };

@@ -80,22 +80,21 @@ amrex::Real timestep(pyquokka_cell_read_span_v1 reads,
 }
 
 int advance(pyquokka_cell_read_span_v1 reads,
-            pyquokka_cell_write_span_v1 creates,
-            pyquokka_face_flux_span_v1 contributes,
+            pyquokka_face_flux_span_v1 flux_contributions,
+            pyquokka_cell_source_span_v1 source_contributions,
             pyquokka_task_context_v1 context,
             pyquokka_runtime_parameters_v1 parameters) {
-  if (reads.size != 1 || creates.size != 1 ||
-      contributes.size != AMREX_SPACEDIM) {
+  if (reads.size != 1 || flux_contributions.size != AMREX_SPACEDIM ||
+      source_contributions.size != 0) {
     return 1;
   }
   auto const &old_state = reads.data[0].view;
-  auto const &next_state = creates.data[0].view;
   pyquokka::RealFaceFluxView const *face_flux = nullptr;
-  for (std::size_t index = 0; index < contributes.size; ++index) {
-    if (contributes.data[index].view.direction() == 0) {
-      face_flux = &contributes.data[index].view;
+  for (std::size_t index = 0; index < flux_contributions.size; ++index) {
+    if (flux_contributions.data[index].view.direction() == 0) {
+      face_flux = &flux_contributions.data[index].view;
     } else {
-      auto const other = contributes.data[index].view;
+      auto const other = flux_contributions.data[index].view;
       auto const other_flux = other.array();
       amrex::ParallelFor(other.region(), [=](int i, int j, int k) noexcept {
         other_flux(i, j, k) = 0.0;
@@ -112,22 +111,35 @@ int advance(pyquokka_cell_read_span_v1 reads,
     }
   }
   auto const old = old_state.array();
-  auto const next = next_state.array();
   auto const flux = face_flux->array();
-  auto const valid = next_state.region();
   auto const faces = face_flux->region();
   amrex::ParallelFor(faces, [=](int i, int j, int k) noexcept {
     flux(i, j, k) = velocity * old(i - 1, j, k);
-  });
-  amrex::Real const scale = context.dt / context.dx[0];
-  amrex::ParallelFor(valid, [=](int i, int j, int k) noexcept {
-    next(i, j, k) = old(i, j, k) - scale * (flux(i + 1, j, k) - flux(i, j, k));
   });
   amrex::Gpu::streamSynchronize();
   return 0;
 }
 
 pyquokka_operator_api_v1 const test_operator{&timestep, &advance};
+
+int local_source(pyquokka_cell_read_span_v1 reads,
+                 pyquokka_face_flux_span_v1 flux_contributions,
+                 pyquokka_cell_source_span_v1 source_contributions,
+                 pyquokka_task_context_v1, pyquokka_runtime_parameters_v1) {
+  if (reads.size != 0 || flux_contributions.size != 0 ||
+      source_contributions.size != 1) {
+    return 1;
+  }
+  auto const source = source_contributions.data[0].view;
+  auto const values = source.array();
+  amrex::ParallelFor(source.region(), [=](int i, int j, int k) noexcept {
+    values(i, j, k) = 2.0;
+  });
+  amrex::Gpu::streamSynchronize();
+  return 0;
+}
+
+pyquokka_operator_api_v1 const source_operator{nullptr, &local_source};
 
 int diagnostic_initialize_state(pyquokka_runtime_parameters_v1, void *state,
                                 std::size_t size) {
@@ -184,20 +196,62 @@ pyquokka_diagnostic_api_v1 const test_diagnostic_v1{
 
 pyquokka::compiler::InvocationBinding operator_invocation(
     std::uintptr_t api = reinterpret_cast<std::uintptr_t>(&test_operator)) {
-  return {"operator",
-          "advance",
-          api,
-          {{"scalar", "cell_state", 0, 1, 1}},
-          {{"scalar", "cell_state", 0, 1, 0}},
-          {{"flux", "face_flux", 0, 1, 0}}};
+  return {"operator", "advance",
+          api,        {{"scalar", "cell_state", 0, 1, 1}},
+          {},         {{"scalar", "face_flux", 0, 1, 0}},
+          {}};
 }
 
 pyquokka::compiler::InvocationBinding
 diagnostic_invocation(std::uintptr_t api = reinterpret_cast<std::uintptr_t>(
                           &test_diagnostic_v1)) {
-  return {"diagnostic", "diagnostic",
-          api,          {{"scalar", "cell_state", 0, 1, 0}},
-          {},           {}};
+  return {"diagnostic", "diagnostic", api, {{"scalar", "cell_state", 0, 1, 0}},
+          {},           {},           {}};
+}
+
+void test_local_source_stage_update() {
+  pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+  callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                            amrex::MultiFab &state) { state.setVal(1.0); };
+  pyquokka::runtime::AmrHierarchy hierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(8), 0, 2, 1, 0, uniform_array<int>(1)},
+      std::move(callbacks));
+  hierarchy.initialize_from_scratch(0.0);
+  auto const &old_state = hierarchy.old_state(0);
+  auto &next_state = hierarchy.new_state(0);
+  amrex::MultiFab source(old_state.boxArray(), old_state.DistributionMap(), 1,
+                         0);
+  source.setVal(0.0);
+  amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> flux{};
+  amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> const_flux{};
+  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+    flux[direction] = &hierarchy.face_flux(0, direction);
+    flux[direction]->setVal(0.0);
+    const_flux[direction] = flux[direction];
+  }
+  pyquokka::compiler::InvocationBinding invocation{
+      "source",
+      "local_source",
+      reinterpret_cast<std::uintptr_t>(&source_operator),
+      {},
+      {},
+      {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  pyquokka_task_context_v1 context{};
+  context.task_id = "local_source";
+  context.level = 0;
+  context.dt = 0.25;
+  context.dx = hierarchy.geometry(0).CellSizeArray();
+  pyquokka::runtime::invoke_operator(invocation, old_state, flux, source,
+                                     context, {});
+  pyquokka::runtime::apply_stage_update(old_state, next_state, const_flux,
+                                        source, hierarchy.geometry(0),
+                                        context.dt);
+  assert(next_state.min(0) == 1.5);
+  assert(next_state.max(0) == 1.5);
+  hierarchy.clear();
 }
 
 pyquokka::runtime::AmrHierarchy make_hierarchy() {
@@ -420,6 +474,7 @@ int main(int argc, char **argv) {
   argv = arguments;
   amrex::Initialize(argc, argv);
   {
+    test_local_source_stage_update();
     auto hierarchy = make_hierarchy();
     hierarchy.initialize_from_scratch(0.0);
     assert(hierarchy.level_count() == 2);

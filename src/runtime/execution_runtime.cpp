@@ -953,13 +953,29 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       double const level_dt = dt * *node.dt_scale;
       auto const &old_state = hierarchy_.old_state(node.level);
       auto &new_state = hierarchy_.new_state(node.level);
-      amrex::MultiFab::Copy(new_state, old_state, 0, 0, old_state.nComp(), 0);
       amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux{};
+      amrex::Array<std::unique_ptr<amrex::MultiFab>, AMREX_SPACEDIM>
+          flux_scratch{};
       for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
         face_flux[direction] = &hierarchy_.face_flux(node.level, direction);
         face_flux[direction]->setVal(0.0);
+        flux_scratch[direction] = std::make_unique<amrex::MultiFab>(
+            face_flux[direction]->boxArray(),
+            face_flux[direction]->DistributionMap(), old_state.nComp(), 0);
       }
+      amrex::MultiFab source(old_state.boxArray(), old_state.DistributionMap(),
+                             old_state.nComp(), 0);
+      amrex::MultiFab source_scratch(old_state.boxArray(),
+                                     old_state.DistributionMap(),
+                                     old_state.nComp(), 0);
+      source.setVal(0.0);
       for (auto const &invocation : node.invocations) {
+        source_scratch.setVal(0.0);
+        amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> scratch_flux{};
+        for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+          flux_scratch[direction]->setVal(0.0);
+          scratch_flux[direction] = flux_scratch[direction].get();
+        }
         auto const parameters =
             runtime_parameters(parameters_, invocation.instance_id);
         auto const &geometry = hierarchy_.geometry(node.level);
@@ -968,9 +984,21 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
                          level_time.at(static_cast<std::size_t>(node.level)) +
                              0.5 * level_dt,
                          level_dt, geometry);
-        invoke_operator(invocation, old_state, new_state, face_flux, context,
-                        parameters.view());
+        invoke_operator(invocation, old_state, scratch_flux, source_scratch,
+                        context, parameters.view());
+        amrex::MultiFab::Add(source, source_scratch, 0, 0, old_state.nComp(),
+                             0);
+        for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+          amrex::MultiFab::Add(*face_flux[direction], *scratch_flux[direction],
+                               0, 0, old_state.nComp(), 0);
+        }
       }
+      amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> applied_flux{};
+      for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+        applied_flux[direction] = face_flux[direction];
+      }
+      apply_stage_update(old_state, new_state, applied_flux, source,
+                         hierarchy_.geometry(node.level), level_dt);
       if (auto *child_register = hierarchy_.flux_register(node.level + 1)) {
         for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
           child_register->add_coarse(

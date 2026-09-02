@@ -128,8 +128,9 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
     assert invocation.reads[0].semantic_type_id.endswith("cell_average@1")
     assert invocation.reads[0].bundle == "cell_state"
     assert invocation.reads[0].component_offset == 0
-    assert invocation.creates[0].bundle == "cell_state"
-    assert invocation.contributes[0].bundle == "face_flux"
+    assert invocation.creates == []
+    assert invocation.flux_contributions[0].bundle == "face_flux"
+    assert invocation.source_contributions == []
     diagnostics = [node for node in bound if node.op == "Diagnostics"]
     assert diagnostics[0].invocations[0].instance_id.endswith(
         "diagnostic:conserved_mass#0"

@@ -1,0 +1,180 @@
+#include "graph.hpp"
+
+#include <pyquokka/generated/build_identity.hpp>
+
+#include <cassert>
+#include <functional>
+#include <string>
+
+namespace {
+
+using namespace pyquokka::compiler;
+
+constexpr char field_id[] = "test.conserved.cell_average@1";
+
+ResolvedNode node(std::int64_t index, NodeOp op, int level = 0) {
+  ResolvedNode result(index, op);
+  result.level = level;
+  if (op == NodeOp::Advance)
+    result.dt_divisor = level == 0 ? 1 : 2;
+  if (op == NodeOp::SteeringSafePoint) {
+    result.level.reset();
+    result.safe_point = SafePoint::AfterCoarseStep;
+  }
+  if (op == NodeOp::Diagnostics || op == NodeOp::OptionalCheckpoint) {
+    result.level.reset();
+  }
+  return result;
+}
+
+CompileInput local_source_input() {
+  ComponentContract source;
+  source.component_id = "test:source";
+  source.kind = "operator";
+  source.semantic_types.push_back({field_id,
+                                   "float64",
+                                   {},
+                                   "density",
+                                   "cell",
+                                   "cell_average",
+                                   "checkpointed",
+                                   "conserved"});
+  source.fields.push_back({field_id, "cell", 1, "float64", "checkpointed",
+                           "always", "conservative_cell_average"});
+  source.owns.push_back(field_id);
+  source.provides = {std::string("field:") + field_id,
+                     std::string("effect:physical_source:") + field_id};
+  source.source_contribute_authority.push_back(std::string("source:") +
+                                               field_id);
+  TaskContract task;
+  task.id = "LocalHeating";
+  task.reads.push_back(field_id);
+  task.source_contributions.push_back(std::string("source:") + field_id);
+  task.scope = "level";
+  source.tasks.push_back(std::move(task));
+
+  ComponentContract integrator;
+  integrator.component_id = "test:integrator";
+  integrator.kind = "integrator";
+
+  CompileInput input;
+  input.dimension = PYQUOKKA_SPACEDIM;
+  input.mesh = {PYQUOKKA_SPACEDIM,
+                std::vector<double>(PYQUOKKA_SPACEDIM, 0.0),
+                std::vector<double>(PYQUOKKA_SPACEDIM, 1.0),
+                std::vector<int>(PYQUOKKA_SPACEDIM, 16),
+                16,
+                1,
+                2,
+                -1,
+                true,
+                std::vector<int>(PYQUOKKA_SPACEDIM, 1)};
+  input.components = {
+      {"source", "operator", std::move(source), {}, 0},
+      {"integrator", "integrator", std::move(integrator), {}, 0}};
+  input.initial_conditions.emplace(field_id, "test.initialize");
+  input.integrator_nodes = {
+      node(0, NodeOp::BeginCoarseStep),   node(1, NodeOp::FillGhosts),
+      node(2, NodeOp::Advance),           node(3, NodeOp::FillPatch, 1),
+      node(4, NodeOp::Advance, 1),        node(5, NodeOp::CommitFineSubstep, 1),
+      node(6, NodeOp::AverageDown),       node(7, NodeOp::Diagnostics),
+      node(8, NodeOp::SteeringSafePoint), node(9, NodeOp::OptionalCheckpoint),
+      node(10, NodeOp::CommitCoarseStep),
+  };
+  return input;
+}
+
+void expect_contract_failure(CompileInput input,
+                             std::string const &message_fragment) {
+  try {
+    static_cast<void>(compile(input));
+  } catch (ContractFailure const &error) {
+    assert(std::string(error.what()).find(message_fragment) !=
+           std::string::npos);
+    return;
+  }
+  assert(false && "expected contract failure");
+}
+
+void expect_graph_failure(CompileInput input,
+                          std::string const &message_fragment) {
+  try {
+    static_cast<void>(compile(input));
+  } catch (GraphFailure const &error) {
+    assert(std::string(error.what()).find(message_fragment) !=
+           std::string::npos);
+    return;
+  }
+  assert(false && "expected graph failure");
+}
+
+} // namespace
+
+int main() {
+  auto valid = local_source_input();
+  auto compiled = compile(valid);
+  auto const &invocation =
+      compiled.execution_plan.bound_nodes[2].invocations[0];
+  assert(invocation.creates.empty());
+  assert(invocation.flux_contributions.empty());
+  assert(invocation.source_contributions.size() == 1);
+  assert(invocation.source_contributions[0].bundle == "cell_source");
+  assert(invocation.reads[0].ghost_cells == 0);
+  for (auto const &resolved : compiled.resolved_plan.nodes) {
+    assert(resolved.op != NodeOp::ZeroFluxRegister);
+    assert(resolved.op != NodeOp::Reflux);
+  }
+
+  auto parameterized = local_source_input();
+  auto &parameterized_instance = parameterized.components[0];
+  auto &parameterized_contract = parameterized_instance.contract;
+  parameterized_contract.parameters.emplace(
+      "field", ParameterPolicy{"semantic_type", field_id, std::nullopt});
+  parameterized_contract.provides.back() = "effect:physical_source:$field";
+  parameterized_contract.source_contribute_authority[0] = "source:$field";
+  parameterized_contract.tasks[0].reads[0] = "$field";
+  parameterized_contract.tasks[0].source_contributions[0] = "source:$field";
+  auto parameterized_compiled = compile(parameterized);
+  auto const &parameterized_invocation =
+      parameterized_compiled.execution_plan.bound_nodes[2].invocations[0];
+  assert(parameterized_invocation.source_contributions[0].semantic_type_id ==
+         field_id);
+
+  auto nonlocal = local_source_input();
+  nonlocal.components[0].contract.tasks[0].footprint_lower = -1;
+  nonlocal.components[0].contract.tasks[0].footprint_upper = 1;
+  expect_contract_failure(std::move(nonlocal), "zero-width spatial footprint");
+
+  auto unauthorized = local_source_input();
+  unauthorized.components[0].contract.provides.pop_back();
+  expect_contract_failure(std::move(unauthorized), "physical-source authority");
+
+  auto mixed = local_source_input();
+  auto &mixed_contract = mixed.components[0].contract;
+  mixed_contract.provides.push_back(std::string("flux:") + field_id);
+  mixed_contract.flux_contribute_authority.push_back(std::string("flux:") +
+                                                     field_id);
+  mixed_contract.tasks[0].flux_contributions.push_back(std::string("flux:") +
+                                                       field_id);
+  expect_contract_failure(std::move(mixed),
+                          "both a transport flux and local source");
+
+  auto flux_without_reflux = local_source_input();
+  auto &flux_contract = flux_without_reflux.components[0].contract;
+  flux_contract.provides.back() = std::string("flux:") + field_id;
+  flux_contract.source_contribute_authority.clear();
+  flux_contract.flux_contribute_authority.push_back(std::string("flux:") +
+                                                    field_id);
+  flux_contract.tasks[0].source_contributions.clear();
+  flux_contract.tasks[0].flux_contributions.push_back(std::string("flux:") +
+                                                      field_id);
+  expect_graph_failure(std::move(flux_without_reflux),
+                       "omits required node ZeroFluxRegister");
+
+  auto creates = local_source_input();
+  creates.components[0].contract.tasks[0].creates.push_back(
+      "next:test.conserved.cell_average@1");
+  creates.components[0].contract.create_authority.push_back(
+      "next:test.conserved.cell_average@1");
+  expect_contract_failure(std::move(creates), "cannot create next state");
+}
