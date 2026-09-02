@@ -16,6 +16,7 @@ pyquokka = "pyquokka.cli:main"
 
 [tool.scikit-build]
 build-dir = "build/{wheel_tag}"
+cmake.version = ">=4.4.2"
 cmake.build-type = "Release"
 cmake.args = ["-DPYQUOKKA_SPACEDIM=1"]
 editable.mode = "redirect"
