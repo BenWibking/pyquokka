@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "PyQuokka graph compiler and federated plugin runtime prototype"
 authors = ["PyQuokka contributors"]
 channels = ["conda-forge"]
-platforms = ["osx-arm64", "linux-aarch64"]
+platforms = ["osx-arm64", "linux-aarch64", { name = "linux-x86-64-v3", platform = "linux-64", archspec = "x86_64_v3" }]
 
 [dependencies]
 python = "3.12.*"
