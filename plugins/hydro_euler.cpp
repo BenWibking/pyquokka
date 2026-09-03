@@ -41,10 +41,12 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   auto const gamma = invocation.get(gamma_parameter);
   auto const cfl = invocation.get(cfl_parameter);
   auto const &context = invocation.context();
+
   if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0) ||
       !periodic_domain(context)) {
     return -1.0;
   }
+
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
     if (!(context.dx[direction] > 0.0)) {
@@ -52,22 +54,27 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
     }
     minimum_spacing = amrex::min(minimum_spacing, context.dx[direction]);
   }
+
   auto const &density_view = invocation.read(density);
   auto const &momentum_view = invocation.read(momentum);
   auto const &energy_view = invocation.read(energy);
   if (!valid_views(density_view, momentum_view, energy_view)) {
     return -1.0;
   }
+
   auto valid = density_view.region();
   valid.grow(-1);
   if (!valid.ok()) {
     return -1.0;
   }
+
   auto const rho = density_view.array();
   auto const mom = momentum_view.array();
   auto const total_energy = energy_view.array();
+
   amrex::ReduceOps<amrex::ReduceOpMax> reduce_ops;
   amrex::ReduceData<amrex::Real> reduce_data(reduce_ops);
+
   reduce_ops.eval(valid, reduce_data,
                   [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
                       -> amrex::GpuTuple<amrex::Real> {
@@ -83,10 +90,12 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
                                 ? pyquokka::hydro::signal_speed(primitive)
                                 : std::numeric_limits<amrex::Real>::infinity()};
                   });
+
   amrex::Real const maximum_signal = amrex::get<0>(reduce_data.value());
   if (!(maximum_signal > 0.0) || !std::isfinite(maximum_signal)) {
     return -1.0;
   }
+
   return cfl * minimum_spacing / maximum_signal;
 }
 
@@ -110,6 +119,7 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
   if (!valid_views(density_view, momentum_view, energy_view)) {
     return 1;
   }
+
   auto const rho = density_view.array();
   auto const mom = momentum_view.array();
   auto const total_energy = energy_view.array();
@@ -133,11 +143,13 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
     auto const momentum_flux = momentum_flux_view.array();
     auto const total_energy_flux = energy_flux_view.array();
     auto const face_box = density_flux_view.region();
+
     amrex::ParallelFor(
         face_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
           int left_i = i;
           int left_j = j;
           int left_k = k;
+
           if (direction == 0) {
             --left_i;
           }
@@ -146,22 +158,29 @@ int advance(pyquokka::plugin::OperatorInvocation const &invocation,
             --left_j;
           }
 #endif
+
           ConservedState left{};
           left.density = rho(left_i, left_j, left_k);
           left.total_energy = total_energy(left_i, left_j, left_k);
+          for (int component = 0; component < 3; ++component) {
+            left.momentum[component] = mom(left_i, left_j, left_k, component);
+          }
+
           ConservedState right{};
           right.density = rho(i, j, k);
           right.total_energy = total_energy(i, j, k);
           for (int component = 0; component < 3; ++component) {
-            left.momentum[component] = mom(left_i, left_j, left_k, component);
             right.momentum[component] = mom(i, j, k, component);
           }
+
           auto const primitive_left =
               pyquokka::hydro::conserved_to_primitive(left, gamma);
           auto const primitive_right =
               pyquokka::hydro::conserved_to_primitive(right, gamma);
+
           EulerFlux const flux = pyquokka::hydro::hllc_flux(
               primitive_left, primitive_right, gamma, direction);
+
           mass_flux(i, j, k) = flux.mass;
           total_energy_flux(i, j, k) = flux.total_energy;
           for (int component = 0; component < 3; ++component) {
@@ -178,22 +197,25 @@ struct EulerHllcComponent;
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
-  Field density("org.pyquokka.hydro.mass_density.cell_average@1");
+  Field density("hydro.mass_density.cell_average");
   density.dimensions("mass_per_volume")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
-  Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
+
+  Field momentum("hydro.momentum_density.cell_average");
   momentum.shape({3})
       .dimensions("mass_per_area_per_time")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
-  Field total_energy("org.pyquokka.hydro.total_energy_density.cell_average@1");
+
+  Field total_energy("hydro.total_energy_density.cell_average");
   total_energy.dimensions("energy_per_volume")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
+
   RealParameter gamma("gamma", 5.0 / 3.0);
   RealParameter cfl("cfl", 0.4);
   cfl.mutable_at("AFTER_COARSE_STEP");
@@ -202,6 +224,7 @@ pyquokka::plugin::Plugin plugin_definition() {
   auto &component =
       plugin.add(Component::operator_component<EulerHllcComponent>(
           "org.pyquokka.hydro:euler_hllc"));
+
   component.field(density)
       .field(momentum)
       .field(total_energy)
