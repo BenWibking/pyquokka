@@ -31,7 +31,7 @@ set(PYQUOKKA_SOURCE_INTERFACE_VERSION 1)
 
 function(pyquokka_add_source_plugin)
   cmake_parse_arguments(PARSE_ARGV 0 PLUGIN "" "SOURCE_INTERFACE"
-    "SOURCES;INCLUDE_DIRECTORIES;LINK_LIBRARIES")
+    "SOURCES;INCLUDE_DIRECTORIES;LINK_LIBRARIES;PROVENANCE_FILES")
   if(NOT PLUGIN_SOURCE_INTERFACE STREQUAL
       "${PYQUOKKA_SOURCE_INTERFACE_VERSION}")
     message(FATAL_ERROR
@@ -43,6 +43,8 @@ function(pyquokka_add_source_plugin)
   endif()
   set_property(GLOBAL APPEND PROPERTY PYQUOKKA_COMPILED_PLUGIN_SOURCES
     ${PLUGIN_SOURCES})
+  set_property(GLOBAL APPEND PROPERTY PYQUOKKA_PLUGIN_PROVENANCE_FILES
+    ${PLUGIN_SOURCES} ${PLUGIN_PROVENANCE_FILES})
   set_property(GLOBAL APPEND PROPERTY PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES
     ${PLUGIN_INCLUDE_DIRECTORIES})
   set_property(GLOBAL APPEND PROPERTY PYQUOKKA_PLUGIN_LINK_LIBRARIES
@@ -51,8 +53,11 @@ endfunction()
 
 pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/advection_upwind.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/hydro_euler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/integrator_forward_euler.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/diagnostic_conserved_mass.cpp")
+  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/diagnostic_conserved_mass.cpp"
+  PROVENANCE_FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/ideal_gas_hllc.hpp")
 if(PYQUOKKA_SPACEDIM EQUAL 2)
   pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/advection_vortex_godunov.cpp")
@@ -73,6 +78,8 @@ get_property(PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES GLOBAL PROPERTY
   PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES)
 get_property(PYQUOKKA_PLUGIN_LINK_LIBRARIES GLOBAL PROPERTY
   PYQUOKKA_PLUGIN_LINK_LIBRARIES)
+get_property(PYQUOKKA_PLUGIN_PROVENANCE_FILES GLOBAL PROPERTY
+  PYQUOKKA_PLUGIN_PROVENANCE_FILES)
 
 file(GLOB_RECURSE PYQUOKKA_PUBLIC_HEADERS
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -86,11 +93,13 @@ endforeach()
 string(SHA256 PYQUOKKA_SOURCE_INTERFACE_SHA256 "${_header_material}")
 
 set(_plugin_source_material "")
-foreach(_source IN LISTS PYQUOKKA_COMPILED_PLUGIN_SOURCES)
+list(REMOVE_DUPLICATES PYQUOKKA_PLUGIN_PROVENANCE_FILES)
+list(SORT PYQUOKKA_PLUGIN_PROVENANCE_FILES)
+foreach(_source IN LISTS PYQUOKKA_PLUGIN_PROVENANCE_FILES)
   get_filename_component(_source_abs "${_source}" ABSOLUTE
     BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
   if(NOT EXISTS "${_source_abs}")
-    message(FATAL_ERROR "compiled plugin source does not exist: ${_source}")
+    message(FATAL_ERROR "plugin provenance file does not exist: ${_source}")
   endif()
   file(SHA256 "${_source_abs}" _source_sha)
   string(APPEND _plugin_source_material "${_source_sha}\n")
@@ -169,6 +178,14 @@ target_link_libraries(pyquokka_source_plugin_authoring_test PRIVATE
   pyquokka_core ${PYQUOKKA_AMREX_TARGET})
 add_test(NAME source-plugin-authoring-native
   COMMAND pyquokka_source_plugin_authoring_test)
+
+add_executable(pyquokka_hydro_test EXCLUDE_FROM_ALL
+  tests/cpp/test_hydro.cpp)
+target_compile_features(pyquokka_hydro_test PRIVATE cxx_std_20)
+target_include_directories(pyquokka_hydro_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(pyquokka_hydro_test PRIVATE ${PYQUOKKA_AMREX_TARGET})
+add_test(NAME hydro-native COMMAND pyquokka_hydro_test)
 
 add_executable(pyquokka_compiler_contracts_test EXCLUDE_FROM_ALL
   tests/cpp/test_compiler_contracts.cpp)

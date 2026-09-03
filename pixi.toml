@@ -32,6 +32,7 @@ test = { cmd = "python -m pytest -q", depends-on = ["install"] }
 test-mpi = { cmd = "mpiexec -n 2 python tests/mpi_smoke.py", depends-on = ["install"] }
 inspect = { cmd = "pyquokka inspect examples/advection_amr.py --stage execution", depends-on = ["install"] }
 run-example = { cmd = "pyquokka run examples/advection_amr.py", depends-on = ["install"] }
+run-hydro = { cmd = "pyquokka run examples/hydro_acoustic.py", depends-on = ["install"] }
 install-2d = "CMAKE_ARGS=-DPYQUOKKA_SPACEDIM=2 python -m pip install -e . --no-build-isolation"
 test-2d = { cmd = "python -m pytest -q tests/test_vortex_2d.py", depends-on = ["install-2d"] }
 run-vortex-2d = { cmd = "pyquokka run examples/advection_vortex_2d.py", depends-on = ["install-2d"] }

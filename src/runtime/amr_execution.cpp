@@ -383,7 +383,7 @@ evaluate_diagnostic(compiler::InvocationBinding const &invocation,
 FluxRegister::FluxRegister(amrex::MultiFab const &fine_state,
                            int refinement_ratio)
     : register_(fine_state.boxArray(), fine_state.DistributionMap(),
-                amrex::IntVect(refinement_ratio), fine_state.nComp(), 1),
+                amrex::IntVect(refinement_ratio), 1, fine_state.nComp()),
       components_(fine_state.nComp()) {
   if (refinement_ratio <= 0) {
     throw std::invalid_argument("refinement ratio must be positive");
@@ -396,7 +396,7 @@ void FluxRegister::reset() { register_.setVal(0.0); }
 void FluxRegister::add_coarse(amrex::MultiFab const &flux, int direction,
                               amrex::Real time_face_area) {
   register_.CrseInit(flux, direction, 0, 0, components_, -time_face_area,
-                     amrex::FluxRegister::COPY);
+                     amrex::FluxRegister::ADD);
 }
 
 void FluxRegister::add_fine(amrex::MultiFab const &flux, int direction,

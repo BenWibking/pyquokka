@@ -268,7 +268,7 @@ pyquokka::runtime::AmrHierarchy make_hierarchy() {
   return pyquokka::runtime::AmrHierarchy(
       pyquokka::runtime::AmrHierarchyConfig{
           uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
-          uniform_array<int>(64), 1, 2, 2, 1, uniform_array<int>(1)},
+          uniform_array<int>(64), 1, 2, 5, 1, uniform_array<int>(1)},
       std::move(callbacks));
 }
 
@@ -482,7 +482,7 @@ int main(int argc, char **argv) {
     assert((hierarchy.fine_coarse_bounds() == std::pair{16, 48}));
     assert(hierarchy.old_state(0).min(0) == 1.0);
     assert(hierarchy.old_state(1).max(0) == 1.0);
-    assert(hierarchy.old_state(0).nComp() == 2);
+    assert(hierarchy.old_state(0).nComp() == 5);
 
     auto *initial_old = &hierarchy.old_state(0);
     auto *initial_new = &hierarchy.new_state(0);

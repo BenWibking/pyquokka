@@ -25,6 +25,7 @@ sdist.include = [
   "CMakeLists.txt",
   "cmake/**",
   "include/**",
+  "LICENSES/**",
   "plugins/**",
   "src/**",
   "python/**",

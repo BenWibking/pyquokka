@@ -9,6 +9,7 @@ from pyquokka.components import ComponentCatalog, build_identity
 def test_base_components_are_compiled_into_the_installed_build() -> None:
     expected = {
         "org.pyquokka.advection:upwind",
+        "org.pyquokka.hydro:euler_hllc",
         "org.pyquokka.integrator:subcycled_forward_euler",
         "org.pyquokka.diagnostic:conserved_mass",
     }

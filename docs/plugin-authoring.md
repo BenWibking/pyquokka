@@ -137,6 +137,23 @@ The stock `pip install pyquokka` wheel compiles the base operator, integrator,
 and diagnostic sources from this repository. Two-dimensional builds also
 compile the vortex-Godunov operator.
 
+## Stock ideal-gas hydro operator
+
+`org.pyquokka.hydro:euler_hllc` provides a Quokka-derived, donor-cell HLLC
+Transport Flux for an ideal gamma-law Euler gas. It owns and exposes separate
+`density`, three-component `momentum`, and `total_energy` Fields. Parameters
+are `gamma` (default `5/3`) and steerable `cfl` (default `0.4`).
+
+This first hydro component supports periodic one- and two-dimensional CPU
+cases. It intentionally does not yet provide Quokka's PPM reconstruction,
+dual-energy update, first-order flux correction, retry policy, passive
+scalars, physical boundary conditions, MHD, dust, or radiation coupling. It
+uses the stock subcycled Forward Euler integrator, so it is first order in
+space and time.
+
+Numerical code derived from Quokka is tracked in the plugin build identity and
+retains the upstream MIT license in `LICENSES/Quokka-MIT.txt`.
+
 ## Provenance and restart
 
 The build identity covers the source-interface headers, compiled plugin source

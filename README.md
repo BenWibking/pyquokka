@@ -11,14 +11,15 @@ The reference environment is managed by Pixi:
 PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi install
 PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run test
 PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run run-example
+PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run run-hydro
 PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run run-vortex-2d
 ```
 
-One `pip install pyquokka` includes the upwind operator, Forward Euler
-integrator, and conserved-mass diagnostic. A 2D build also includes the
-vortex-Godunov operator. External plugins are source extensions: including one
-requires rebuilding the PyQuokka wheel rather than installing a separate
-binary package. See `docs/plugin-authoring.md`.
+One `pip install pyquokka` includes the upwind and ideal-gas Euler/HLLC
+operators, Forward Euler integrator, and conserved-mass diagnostic. A 2D build
+also includes the vortex-Godunov operator. External plugins are source
+extensions: including one requires rebuilding the PyQuokka wheel rather than
+installing a separate binary package. See `docs/plugin-authoring.md`.
 
 The optional reference harness runs the 2D case to `t=0.1` beside a built
 AMReX `Advection_AmrCore` executable, compares the conserved sum, and uses
