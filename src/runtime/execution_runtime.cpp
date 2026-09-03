@@ -622,7 +622,7 @@ void RunSession::validate() const {
       if (node.op == compiler::NodeOp::Advance) {
         auto const &api =
             component_api<pyquokka_operator_api_v1>(invocation.api_address);
-        if (api.dt_constraint == nullptr || api.advance == nullptr) {
+        if (api.dt_constraint == nullptr || api.evaluate_rhs == nullptr) {
           throw std::invalid_argument("operator registered an incomplete API");
         }
       } else if (node.op == compiler::NodeOp::Diagnostics) {
@@ -951,23 +951,53 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
         throw std::runtime_error("advance node has no bound timestep");
       }
       double const level_dt = dt * *node.dt_scale;
-      auto const &old_state = hierarchy_.old_state(node.level);
-      auto &new_state = hierarchy_.new_state(node.level);
-      amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux{};
+      bool const first_stage = node.stage_index == 0;
+      bool const final_stage = node.stage_index + 1 == node.stage_count;
+      auto const &step_start = hierarchy_.old_state(node.level);
+      auto &working_state = hierarchy_.new_state(node.level);
+      auto &stage_input =
+          first_stage ? hierarchy_.old_state(node.level) : working_state;
+      double const stage_time =
+          level_time.at(static_cast<std::size_t>(node.level)) +
+          node.time_offset.value_or(0.0) * level_dt;
+      if (node.level == 0) {
+        stage_input.FillBoundary(hierarchy_.geometry(node.level).periodicity());
+      } else {
+        int const coarse_level = node.level - 1;
+        double const coarse_time =
+            level_time.at(static_cast<std::size_t>(coarse_level));
+        fill_patch_two_levels(
+            stage_input, stage_time, hierarchy_.old_state(coarse_level),
+            coarse_time, hierarchy_.new_state(coarse_level),
+            coarse_time + pending_dt.at(static_cast<std::size_t>(coarse_level)),
+            stage_time, hierarchy_.geometry(coarse_level),
+            hierarchy_.geometry(node.level), hierarchy_.refinement_ratio());
+      }
+      amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> stage_flux{};
+      amrex::Array<std::unique_ptr<amrex::MultiFab>, AMREX_SPACEDIM>
+          stage_flux_storage{};
       amrex::Array<std::unique_ptr<amrex::MultiFab>, AMREX_SPACEDIM>
           flux_scratch{};
       for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-        face_flux[direction] = &hierarchy_.face_flux(node.level, direction);
-        face_flux[direction]->setVal(0.0);
+        if (first_stage) {
+          hierarchy_.face_flux(node.level, direction).setVal(0.0);
+        }
+        stage_flux_storage[direction] = std::make_unique<amrex::MultiFab>(
+            hierarchy_.face_flux(node.level, direction).boxArray(),
+            hierarchy_.face_flux(node.level, direction).DistributionMap(),
+            step_start.nComp(), 0);
+        stage_flux[direction] = stage_flux_storage[direction].get();
+        stage_flux[direction]->setVal(0.0);
         flux_scratch[direction] = std::make_unique<amrex::MultiFab>(
-            face_flux[direction]->boxArray(),
-            face_flux[direction]->DistributionMap(), old_state.nComp(), 0);
+            stage_flux[direction]->boxArray(),
+            stage_flux[direction]->DistributionMap(), step_start.nComp(), 0);
       }
-      amrex::MultiFab source(old_state.boxArray(), old_state.DistributionMap(),
-                             old_state.nComp(), 0);
-      amrex::MultiFab source_scratch(old_state.boxArray(),
-                                     old_state.DistributionMap(),
-                                     old_state.nComp(), 0);
+      amrex::MultiFab source(step_start.boxArray(),
+                             step_start.DistributionMap(), step_start.nComp(),
+                             0);
+      amrex::MultiFab source_scratch(step_start.boxArray(),
+                                     step_start.DistributionMap(),
+                                     step_start.nComp(), 0);
       source.setVal(0.0);
       for (auto const &invocation : node.invocations) {
         source_scratch.setVal(0.0);
@@ -980,33 +1010,40 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
             runtime_parameters(parameters_, invocation.instance_id);
         auto const &geometry = hierarchy_.geometry(node.level);
         auto const context =
-            task_context(invocation.task_id.c_str(), node.level,
-                         level_time.at(static_cast<std::size_t>(node.level)) +
-                             0.5 * level_dt,
+            task_context(invocation.task_id.c_str(), node.level, stage_time,
                          level_dt, geometry);
-        invoke_operator(invocation, old_state, scratch_flux, source_scratch,
+        invoke_operator(invocation, stage_input, scratch_flux, source_scratch,
                         context, parameters.view());
-        amrex::MultiFab::Add(source, source_scratch, 0, 0, old_state.nComp(),
+        amrex::MultiFab::Add(source, source_scratch, 0, 0, step_start.nComp(),
                              0);
         for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-          amrex::MultiFab::Add(*face_flux[direction], *scratch_flux[direction],
-                               0, 0, old_state.nComp(), 0);
+          amrex::MultiFab::Add(*stage_flux[direction], *scratch_flux[direction],
+                               0, 0, step_start.nComp(), 0);
         }
       }
       amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> applied_flux{};
       for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-        applied_flux[direction] = face_flux[direction];
+        applied_flux[direction] = stage_flux[direction];
+        amrex::MultiFab::Saxpy(hierarchy_.face_flux(node.level, direction),
+                               node.flux_weight, *stage_flux[direction], 0, 0,
+                               step_start.nComp(), 0);
       }
-      apply_stage_update(old_state, new_state, applied_flux, source,
-                         hierarchy_.geometry(node.level), level_dt);
-      if (auto *child_register = hierarchy_.flux_register(node.level + 1)) {
+      apply_stage_update(step_start, stage_input, working_state, applied_flux,
+                         source, hierarchy_.geometry(node.level), level_dt,
+                         node.start_weight, node.input_weight, node.rhs_weight);
+      if (final_stage) {
+        pending_dt.at(static_cast<std::size_t>(node.level)) = level_dt;
+      }
+      if (auto *child_register = final_stage
+                                     ? hierarchy_.flux_register(node.level + 1)
+                                     : nullptr) {
         for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
           child_register->add_coarse(
               hierarchy_.face_flux(node.level, direction), direction,
               level_dt * face_area(hierarchy_.geometry(node.level), direction));
         }
       }
-      if (node.level > 0) {
+      if (final_stage && node.level > 0) {
         auto *parent_register = hierarchy_.flux_register(node.level);
         if (parent_register == nullptr) {
           throw std::runtime_error("fine advance has no flux register");
@@ -1017,7 +1054,6 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
               level_dt * face_area(hierarchy_.geometry(node.level), direction));
         }
       }
-      pending_dt.at(static_cast<std::size_t>(node.level)) = level_dt;
       break;
     }
     case NodeOp::FillPatch: {
@@ -1101,7 +1137,7 @@ RunOutcome RunSession::run(double stop_time, int start_step,
   }
   std::map<std::string, compiler::InvocationBinding const *> operators;
   for (auto const &node : plan_.bound_nodes) {
-    if (node.op == compiler::NodeOp::Advance) {
+    if (node.op == compiler::NodeOp::Advance && node.stage_index == 0) {
       for (auto const &invocation : node.invocations) {
         operators.emplace(invocation.instance_id, &invocation);
       }
@@ -1123,7 +1159,8 @@ RunOutcome RunSession::run(double stop_time, int start_step,
           hierarchy_.geometry(level).periodicity());
     }
     for (auto const &node : plan_.bound_nodes) {
-      if (node.op != compiler::NodeOp::Advance || !node.dt_scale) {
+      if (node.op != compiler::NodeOp::Advance || node.stage_index != 0 ||
+          !node.dt_scale) {
         continue;
       }
       if (node.level < 0 || node.level >= hierarchy_.level_count()) {

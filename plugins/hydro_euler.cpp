@@ -99,12 +99,12 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   return cfl * minimum_spacing / maximum_signal;
 }
 
-int advance(pyquokka::plugin::OperatorInvocation const &invocation,
-            pyquokka::plugin::Field const &density,
-            pyquokka::plugin::Field const &momentum,
-            pyquokka::plugin::Field const &energy,
-            pyquokka::plugin::RealParameter const &gamma_parameter,
-            pyquokka::plugin::RealParameter const &cfl_parameter) {
+int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
+                 pyquokka::plugin::Field const &density,
+                 pyquokka::plugin::Field const &momentum,
+                 pyquokka::plugin::Field const &energy,
+                 pyquokka::plugin::RealParameter const &gamma_parameter,
+                 pyquokka::plugin::RealParameter const &cfl_parameter) {
   auto const gamma = invocation.get(gamma_parameter);
   auto const cfl = invocation.get(cfl_parameter);
   auto const &context = invocation.context();
@@ -231,6 +231,7 @@ pyquokka::plugin::Plugin plugin_definition() {
       .provides({Capability::dt_constraint(density), Capability::flux(density),
                  Capability::flux(momentum), Capability::flux(total_energy)})
       .task(Task("EulerHllcFlux")
+                .method_of_lines()
                 .reads({density, momentum, total_energy})
                 .contributes_flux(
                     {density.flux(), momentum.flux(), total_energy.flux()})
@@ -241,10 +242,10 @@ pyquokka::plugin::Plugin plugin_definition() {
                   return dt_constraint(call, density, momentum, total_energy,
                                        gamma, cfl);
                 })
-                .advance([density, momentum, total_energy, gamma,
-                          cfl](OperatorInvocation const &call) {
-                  return advance(call, density, momentum, total_energy, gamma,
-                                 cfl);
+                .evaluate_rhs([density, momentum, total_energy, gamma,
+                               cfl](OperatorInvocation const &call) {
+                  return evaluate_rhs(call, density, momentum, total_energy,
+                                      gamma, cfl);
                 }))
       .parameter(gamma)
       .parameter(cfl)

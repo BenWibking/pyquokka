@@ -11,10 +11,9 @@ def test_base_components_are_compiled_into_the_installed_build() -> None:
         "org.pyquokka.advection:upwind",
         "org.pyquokka.hydro:euler_hllc",
         "org.pyquokka.integrator:subcycled_forward_euler",
+        "org.pyquokka.integrator:ssprk2",
         "org.pyquokka.diagnostic:conserved_mass",
     }
-    if build_identity()["dimension"] == 2:
-        expected.add("org.pyquokka.advection:vortex_godunov")
 
     catalog = ComponentCatalog()
     assert set(catalog.components()) == expected

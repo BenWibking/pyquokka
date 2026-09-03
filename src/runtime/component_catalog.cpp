@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <stdexcept>
 
 namespace pyquokka::runtime {
@@ -156,6 +157,7 @@ copy_contract(pyquokka_component_v1 const &component) {
          span_strings(item.flux_contributions),
          span_strings(item.source_contributions), item.footprint_lower,
          item.footprint_upper, item.scope,
+         item.integration_form == nullptr ? "" : item.integration_form,
          item.requires_synchronized_hierarchy != 0});
   }
   if (source.parameter_count != 0 && source.parameters == nullptr) {
@@ -244,6 +246,24 @@ compiler::ResolvedNode resolved_node(pyquokka_graph_node_v1 const &source,
   }
   if (source.dt_divisor > 0)
     node.dt_divisor = source.dt_divisor;
+  if (operation == NodeOp::Advance) {
+    if (source.stage_index < 0 || source.stage_count <= 0 ||
+        source.stage_index >= source.stage_count ||
+        !std::isfinite(source.stage_time) || source.stage_time < 0.0 ||
+        source.stage_time > 1.0 || !std::isfinite(source.start_weight) ||
+        !std::isfinite(source.input_weight) ||
+        !std::isfinite(source.rhs_weight) ||
+        !std::isfinite(source.flux_weight)) {
+      throw std::runtime_error("integrator emitted an invalid explicit stage");
+    }
+    node.stage_index = source.stage_index;
+    node.stage_count = source.stage_count;
+    node.stage_time = source.stage_time;
+    node.start_weight = source.start_weight;
+    node.input_weight = source.input_weight;
+    node.rhs_weight = source.rhs_weight;
+    node.flux_weight = source.flux_weight;
+  }
   if (source.coarse_temporal_interpolation != 0 &&
       source.coarse_temporal_interpolation != 1) {
     throw std::runtime_error(

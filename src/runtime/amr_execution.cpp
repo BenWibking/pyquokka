@@ -201,8 +201,9 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
   }
   auto const &api =
       component_api<pyquokka_operator_api_v1>(invocation.api_address);
-  if (api.advance == nullptr) {
-    throw std::invalid_argument("operator registered no advance function");
+  if (api.evaluate_rhs == nullptr) {
+    throw std::invalid_argument(
+        "operator registered no right-hand-side function");
   }
   for (amrex::MFIter iterator(old_state); iterator.isValid(); ++iterator) {
     auto const valid_box = iterator.validbox();
@@ -242,35 +243,41 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
                valid_box, cell_source.array(iterator, binding.component_offset),
                binding.components)});
     }
-    int const status =
-        api.advance({reads.size(), reads.data()},
-                    {flux_contributions.size(), flux_contributions.data()},
-                    {source_contributions.size(), source_contributions.data()},
-                    context, parameters);
+    int const status = api.evaluate_rhs(
+        {reads.size(), reads.data()},
+        {flux_contributions.size(), flux_contributions.data()},
+        {source_contributions.size(), source_contributions.data()}, context,
+        parameters);
     if (status != 0) {
-      throw std::runtime_error("native MultiFab advance failed with status " +
-                               std::to_string(status));
+      throw std::runtime_error(
+          "native MultiFab right-hand-side evaluation failed with status " +
+          std::to_string(status));
     }
   }
 }
 
 void apply_stage_update(
-    amrex::MultiFab const &old_state, amrex::MultiFab &next_state,
+    amrex::MultiFab const &step_start, amrex::MultiFab const &stage_input,
+    amrex::MultiFab &stage_output,
     amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> face_flux,
     amrex::MultiFab const &cell_source, amrex::Geometry const &geometry,
-    amrex::Real dt) {
-  if (dt < 0.0 || old_state.nComp() != next_state.nComp() ||
-      old_state.nComp() != cell_source.nComp() ||
-      old_state.boxArray() != next_state.boxArray() ||
-      old_state.boxArray() != cell_source.boxArray()) {
+    amrex::Real dt, amrex::Real start_weight, amrex::Real input_weight,
+    amrex::Real rhs_weight) {
+  if (dt < 0.0 || step_start.nComp() != stage_input.nComp() ||
+      step_start.nComp() != stage_output.nComp() ||
+      step_start.nComp() != cell_source.nComp() ||
+      step_start.boxArray() != stage_input.boxArray() ||
+      step_start.boxArray() != stage_output.boxArray() ||
+      step_start.boxArray() != cell_source.boxArray()) {
     throw std::invalid_argument("incompatible finite-volume stage update");
   }
   auto const dx = geometry.CellSizeArray();
-  for (amrex::MFIter iterator(old_state); iterator.isValid(); ++iterator) {
+  for (amrex::MFIter iterator(step_start); iterator.isValid(); ++iterator) {
     auto const valid = iterator.validbox();
-    auto const old_values = old_state.const_array(iterator);
+    auto const start_values = step_start.const_array(iterator);
+    auto const input_values = stage_input.const_array(iterator);
     auto const source_values = cell_source.const_array(iterator);
-    auto const next_values = next_state.array(iterator);
+    auto const output_values = stage_output.array(iterator);
     amrex::GpuArray<amrex::Array4<amrex::Real const>, AMREX_SPACEDIM> flux{};
     for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
       if (face_flux[direction] == nullptr) {
@@ -279,7 +286,7 @@ void apply_stage_update(
       }
       flux[direction] = face_flux[direction]->const_array(iterator);
     }
-    int const components = old_state.nComp();
+    int const components = step_start.nComp();
     amrex::ParallelFor(
         valid, components,
         [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
@@ -288,9 +295,10 @@ void apply_stage_update(
 #if (AMREX_SPACEDIM == 2)
           divergence += (flux[1](i, j + 1, k, n) - flux[1](i, j, k, n)) / dx[1];
 #endif
-          next_values(i, j, k, n) =
-              old_values(i, j, k, n) +
-              dt * (source_values(i, j, k, n) - divergence);
+          output_values(i, j, k, n) =
+              start_weight * start_values(i, j, k, n) +
+              input_weight * input_values(i, j, k, n) +
+              rhs_weight * dt * (source_values(i, j, k, n) - divergence);
         });
   }
   amrex::Gpu::streamSynchronize();

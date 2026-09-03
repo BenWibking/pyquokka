@@ -12,6 +12,7 @@ def make_simulation(
     cells: int = 64,
     max_level: int = 1,
     steering: bool = False,
+    integrator: str = "org.pyquokka.integrator:subcycled_forward_euler",
 ) -> qk.Simulation:
     sim = qk.Simulation(
         dimension=1,
@@ -33,7 +34,7 @@ def make_simulation(
     advection = sim.add(
         "org.pyquokka.advection:upwind", velocity=(1.0,), cfl=0.8
     )
-    sim.set_integrator("org.pyquokka.integrator:subcycled_forward_euler")
+    sim.set_integrator(integrator)
     diagnostic = sim.add_diagnostic(
         "org.pyquokka.diagnostic:conserved_mass",
         field=advection.scalar,
@@ -67,4 +68,3 @@ def make_simulation(
             return commands
 
     return sim
-

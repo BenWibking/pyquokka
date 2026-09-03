@@ -19,7 +19,8 @@ IR or Python compiler.
 
 ## Compiled component catalog
 
-Physics operators, integrators, and diagnostics are source plugins compiled
+Method-of-Lines physics operators, integrators, and diagnostics are source
+plugins compiled
 into the same `_native` extension as the runtime. The stock wheel includes the
 base source plugins in this repository. A customized build may include
 additional source directories, but PyQuokka has no plugin binary ABI, dynamic
@@ -53,6 +54,13 @@ The v1 interface does not yet schedule transient preparation Fields, so
 nonlocal source preparation is outside the Local Source callback. The compiler
 rejects operator Tasks that attempt to create next state.
 
+All operator Tasks are Method-of-Lines Operators: they evaluate an explicit
+right-hand side from the supplied Runge-Kutta Stage and do not embed a temporal
+predictor or corrector. Integrator plugins declare only generic stage algebra;
+they do not name physics components, Fields, or Tasks. The compiler binds the
+operator Tasks to each stage, and the runtime owns stage storage, affine state
+updates, evaluation times, and weighted flux accounting.
+
 ## State and execution
 
 The C++ `AmrHierarchy` owns packed old and new AMReX `MultiFab`s for every
@@ -73,8 +81,10 @@ accumulate directional time-integrated interface fluxes. Reflux precedes
 average-down, and diagnostics and checkpoints run only at synchronized nodes.
 Within each Advance node, the runtime separately sums every Transport Flux and
 Local Source contribution, then performs the finite-volume stage update that
-creates next state. Contribution scratch is private to each invocation, so
-multiple physics components cannot overwrite one another's terms.
+creates the stage's next Resource. Contribution scratch is private to each
+invocation, so multiple physics components cannot overwrite one another's
+terms. Flux registers receive the final Runge-Kutta-weighted Transport Flux;
+Local Sources never enter a flux register.
 
 ## Build and provenance
 

@@ -74,6 +74,7 @@ struct pyquokka_task_contract_v1 {
   int footprint_lower;
   int footprint_upper;
   const char *scope;
+  const char *integration_form;
   int requires_synchronized_hierarchy;
 };
 
@@ -153,7 +154,7 @@ struct pyquokka_task_context_v1 {
 using pyquokka_dt_constraint_fn_v1 = amrex::Real (*)(
     pyquokka_cell_read_span_v1 reads, pyquokka_task_context_v1 context,
     pyquokka_runtime_parameters_v1 parameters);
-using pyquokka_advance_fn_v1 =
+using pyquokka_evaluate_rhs_fn_v1 =
     int (*)(pyquokka_cell_read_span_v1 reads,
             pyquokka_face_flux_span_v1 flux_contributions,
             pyquokka_cell_source_span_v1 source_contributions,
@@ -162,7 +163,7 @@ using pyquokka_advance_fn_v1 =
 
 struct pyquokka_operator_api_v1 {
   pyquokka_dt_constraint_fn_v1 dt_constraint;
-  pyquokka_advance_fn_v1 advance;
+  pyquokka_evaluate_rhs_fn_v1 evaluate_rhs;
 };
 
 // The diagnostic API hands a synchronized composite hierarchy to the
@@ -274,6 +275,13 @@ struct pyquokka_graph_node_v1 {
   pyquokka_time_point_v1 time;
   int dt_divisor;
   int coarse_temporal_interpolation;
+  int stage_index;
+  int stage_count;
+  amrex::Real stage_time;
+  amrex::Real start_weight;
+  amrex::Real input_weight;
+  amrex::Real rhs_weight;
+  amrex::Real flux_weight;
 };
 
 using pyquokka_append_graph_node_fn_v1 =

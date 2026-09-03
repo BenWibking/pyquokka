@@ -32,11 +32,11 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   return constraint;
 }
 
-int advance(pyquokka::plugin::OperatorInvocation const &invocation,
-            pyquokka::plugin::Field const &scalar,
-            pyquokka::plugin::RealVectorParameter<AMREX_SPACEDIM> const
-                &velocity_parameter,
-            pyquokka::plugin::RealParameter const &cfl_parameter) {
+int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
+                 pyquokka::plugin::Field const &scalar,
+                 pyquokka::plugin::RealVectorParameter<AMREX_SPACEDIM> const
+                     &velocity_parameter,
+                 pyquokka::plugin::RealParameter const &cfl_parameter) {
   auto const velocity = invocation.get(velocity_parameter);
   auto const cfl = invocation.get(cfl_parameter);
   auto const &context = invocation.context();
@@ -107,19 +107,20 @@ pyquokka::plugin::Plugin plugin_definition() {
       .semantic_type(velocity_type)
       .provides({Capability::service(velocity_type),
                  Capability::dt_constraint(scalar), Capability::flux(scalar)})
-      .task(
-          Task("UpwindAdvance")
-              .reads({scalar})
-              .contributes_flux({scalar.flux()})
-              .footprint(-1, 1)
-              .scope(Scope::level)
-              .timestep(
-                  [scalar, velocity, cfl](OperatorInvocation const &call) {
-                    return dt_constraint(call, velocity, cfl);
-                  })
-              .advance([scalar, velocity, cfl](OperatorInvocation const &call) {
-                return advance(call, scalar, velocity, cfl);
-              }))
+      .task(Task("UpwindAdvance")
+                .method_of_lines()
+                .reads({scalar})
+                .contributes_flux({scalar.flux()})
+                .footprint(-1, 1)
+                .scope(Scope::level)
+                .timestep(
+                    [scalar, velocity, cfl](OperatorInvocation const &call) {
+                      return dt_constraint(call, velocity, cfl);
+                    })
+                .evaluate_rhs(
+                    [scalar, velocity, cfl](OperatorInvocation const &call) {
+                      return evaluate_rhs(call, scalar, velocity, cfl);
+                    }))
       .parameter(cfl)
       .parameter(velocity)
       .expose_field("scalar", scalar);

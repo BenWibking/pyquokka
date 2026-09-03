@@ -55,13 +55,10 @@ pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/advection_upwind.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/hydro_euler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/integrator_forward_euler.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/integrator_ssprk2.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/diagnostic_conserved_mass.cpp"
   PROVENANCE_FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/ideal_gas_hllc.hpp")
-if(PYQUOKKA_SPACEDIM EQUAL 2)
-  pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/plugins/advection_vortex_godunov.cpp")
-endif()
 set(PYQUOKKA_EXTRA_PLUGIN_DIRS "" CACHE STRING
   "Semicolon-separated directories containing pyquokka-plugin.cmake")
 foreach(_plugin_dir IN LISTS PYQUOKKA_EXTRA_PLUGIN_DIRS)

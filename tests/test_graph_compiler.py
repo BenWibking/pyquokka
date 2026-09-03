@@ -61,9 +61,9 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
         node for node in compiled.resolved_plan.nodes if node.kind == "Advance"
     ]
     assert [(node.time, node.dt) for node in advances] == [
-        (None, "dt"),
-        (None, "dt/2"),
-        (None, "dt/2"),
+        (0.0, "dt"),
+        (0.0, "dt/2"),
+        (0.0, "dt/2"),
     ]
     steering = next(
         node
@@ -122,6 +122,10 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
         (1, 0.5),
         (1, 0.5),
     ]
+    assert [node.time_offset for node in advances] == [0.0, 0.0, 0.0]
+    assert all(node.stage_index == 0 for node in advances)
+    assert all(node.stage_count == 1 for node in advances)
+    assert all(node.flux_weight == 1.0 for node in advances)
     invocation = advances[0].invocations[0]
     assert invocation.instance_id.endswith("advection:upwind#0")
     assert invocation.task_id == "UpwindAdvance"
@@ -145,6 +149,33 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
     ghosts = [node for node in bound if node.op == "FillGhosts"]
     assert ghosts[0].level == 0
     assert ghosts[0].time_offset is None
+
+
+def test_ssprk2_lowers_stage_algebra_and_flux_weights(tmp_path) -> None:
+    compiled = make_simulation(
+        tmp_path,
+        max_level=0,
+        integrator="org.pyquokka.integrator:ssprk2",
+    ).compile()
+    advances = [
+        node for node in compiled.execution_plan.bound_nodes if node.op == "Advance"
+    ]
+    assert len(advances) == 2
+    assert [node.stage_index for node in advances] == [0, 1]
+    assert [node.stage_count for node in advances] == [2, 2]
+    assert [node.time_offset for node in advances] == [0.0, 1.0]
+    assert [node.start_weight for node in advances] == [0.0, 0.5]
+    assert [node.input_weight for node in advances] == [1.0, 0.5]
+    assert [node.rhs_weight for node in advances] == [1.0, 0.5]
+    assert [node.flux_weight for node in advances] == [0.5, 0.5]
+    resolved = [node for node in compiled.resolved_plan.nodes if node.kind == "Advance"]
+    assert resolved[0].reads == ["state:level=0:step_start"]
+    assert resolved[0].creates == ["state:level=0:stage=1"]
+    assert resolved[1].reads == [
+        "state:level=0:stage=1",
+        "state:level=0:step_start",
+    ]
+    assert resolved[1].creates == ["state:level=0:next"]
 
 
 def test_unknown_component_parameter_is_rejected_by_native_compiler(tmp_path) -> None:

@@ -41,10 +41,21 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
                      pyquokka_runtime_parameters_v1 parameters);
 
 void apply_stage_update(
+    amrex::MultiFab const &step_start, amrex::MultiFab const &stage_input,
+    amrex::MultiFab &stage_output,
+    amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> face_flux,
+    amrex::MultiFab const &cell_source, amrex::Geometry const &geometry,
+    amrex::Real dt, amrex::Real start_weight, amrex::Real input_weight,
+    amrex::Real rhs_weight);
+
+inline void apply_stage_update(
     amrex::MultiFab const &old_state, amrex::MultiFab &next_state,
     amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> face_flux,
     amrex::MultiFab const &cell_source, amrex::Geometry const &geometry,
-    amrex::Real dt);
+    amrex::Real dt) {
+  apply_stage_update(old_state, old_state, next_state, face_flux, cell_source,
+                     geometry, dt, 0.0, 1.0, 1.0);
+}
 
 amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
                               amrex::MultiFab const &state,

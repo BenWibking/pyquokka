@@ -33,7 +33,7 @@ sim = qk.Simulation(
 )
 
 hydro = sim.add("org.pyquokka.hydro:euler_hllc", gamma=gamma, cfl=0.4)
-sim.set_integrator("org.pyquokka.integrator:subcycled_forward_euler")
+sim.set_integrator("org.pyquokka.integrator:ssprk2")
 
 
 @sim.initial_condition(hydro.density)

@@ -233,6 +233,63 @@ void validate_dependencies(std::vector<ResolvedNode> const &nodes,
                              return !task.flux_contributions.empty();
                            });
       });
+  for (std::size_t begin = 0; begin < nodes.size();) {
+    if (nodes[begin].op != NodeOp::Advance) {
+      ++begin;
+      continue;
+    }
+    auto const &first = nodes[begin];
+    if (!first.level || !first.dt_divisor || first.stage_index != 0 ||
+        first.stage_count <= 0) {
+      throw GraphFailure(
+          "integration stage is missing level, timestep, or stage metadata");
+    }
+    auto const stage_count = static_cast<std::size_t>(first.stage_count);
+    if (begin + stage_count > nodes.size())
+      throw GraphFailure("integration method has an incomplete stage sequence");
+    std::vector<double> derived_flux_weights;
+    derived_flux_weights.reserve(stage_count);
+    double weight_sum = 0.0;
+    double time_moment = 0.0;
+    for (std::size_t stage_index = 0; stage_index < stage_count;
+         ++stage_index) {
+      auto const &stage = nodes[begin + stage_index];
+      if (stage.op != NodeOp::Advance || stage.level != first.level ||
+          stage.dt_divisor != first.dt_divisor ||
+          stage.stage_count != first.stage_count ||
+          stage.stage_index != static_cast<int>(stage_index)) {
+        throw GraphFailure("integration stages are not contiguous and ordered");
+      }
+      if (!std::isfinite(stage.stage_time) || stage.stage_time < 0.0 ||
+          stage.stage_time > 1.0 || !std::isfinite(stage.start_weight) ||
+          !std::isfinite(stage.input_weight) ||
+          !std::isfinite(stage.rhs_weight) ||
+          !std::isfinite(stage.flux_weight) || stage.start_weight < 0.0 ||
+          stage.input_weight < 0.0 || stage.rhs_weight < 0.0 ||
+          std::abs(stage.start_weight + stage.input_weight - 1.0) > 1.0e-12) {
+        throw GraphFailure("integration stage has invalid coefficients");
+      }
+      for (auto &weight : derived_flux_weights)
+        weight *= stage.input_weight;
+      derived_flux_weights.push_back(stage.rhs_weight);
+    }
+    for (std::size_t stage_index = 0; stage_index < stage_count;
+         ++stage_index) {
+      auto const &stage = nodes[begin + stage_index];
+      if (std::abs(stage.flux_weight - derived_flux_weights[stage_index]) >
+          1.0e-12) {
+        throw GraphFailure(
+            "integration stage flux weight disagrees with state algebra");
+      }
+      weight_sum += stage.flux_weight;
+      time_moment += stage.flux_weight * stage.stage_time;
+    }
+    if (std::abs(weight_sum - 1.0) > 1.0e-12 ||
+        (stage_count > 1 && std::abs(time_moment - 0.5) > 1.0e-12)) {
+      throw GraphFailure("integration method has inconsistent order weights");
+    }
+    begin += stage_count;
+  }
   std::vector<NodeOp> required{NodeOp::Advance, NodeOp::Diagnostics,
                                NodeOp::SteeringSafePoint,
                                NodeOp::CommitCoarseStep};
@@ -467,11 +524,19 @@ bind_nodes(std::vector<ResolvedNode> const &nodes,
     bound.op = node.op;
     if (node.op == NodeOp::Advance) {
       bound.invocations = bind_invocations("operator", instances, storage);
+      bound.stage_index = node.stage_index;
+      bound.stage_count = node.stage_count;
+      bound.start_weight = node.start_weight;
+      bound.input_weight = node.input_weight;
+      bound.rhs_weight = node.rhs_weight;
+      bound.flux_weight = node.flux_weight;
+      if (node.stage_index >= 0)
+        bound.time_offset = node.stage_time;
     } else if (node.op == NodeOp::Diagnostics) {
       bound.invocations = bind_invocations("diagnostic", instances, storage);
     }
     bound.level = node.level.value_or(0);
-    if (node.time) {
+    if (node.time && node.stage_index < 0) {
       switch (*node.time) {
       case TimePoint::Start:
         bound.time_offset = 0.0;
@@ -831,14 +896,42 @@ std::string sha256_hex(std::string const &value) {
   return stream.str();
 }
 
+std::vector<std::string> ResolvedNode::logical_reads() const {
+  if (op != NodeOp::Advance || stage_index < 0 || !level)
+    return {};
+  std::string const prefix = "state:level=" + std::to_string(*level) + ":";
+  std::vector<std::string> result{
+      prefix + (stage_index == 0 ? "step_start"
+                                 : "stage=" + std::to_string(stage_index))};
+  if (start_weight != 0.0 && stage_index != 0)
+    result.push_back(prefix + "step_start");
+  return result;
+}
+
+std::vector<std::string> ResolvedNode::logical_creates() const {
+  if (op != NodeOp::Advance || stage_index < 0 || !level)
+    return {};
+  std::string const prefix = "state:level=" + std::to_string(*level) + ":";
+  return {prefix + (stage_index + 1 == stage_count
+                        ? "next"
+                        : "stage=" + std::to_string(stage_index + 1))};
+}
+
 Value ResolvedNode::canonical() const {
+  auto strings = [](std::vector<std::string> const &values) {
+    Value::Array result;
+    for (auto const &value : values)
+      result.emplace_back(value);
+    return result;
+  };
+  auto const creates = logical_creates();
   Value::Object result{{"contributes", Value::Array{}},
-                       {"creates", Value::Array{}},
+                       {"creates", strings(creates)},
                        {"index", index},
                        {"kind", node_op_name(op)},
                        {"level", level ? Value(*level) : Value(nullptr)},
-                       {"produces", Value::Array{}},
-                       {"reads", Value::Array{}},
+                       {"produces", strings(creates)},
+                       {"reads", strings(logical_reads())},
                        {"requires", Value::Array{}}};
   if (time)
     result["time"] = time_point_name(*time);
@@ -846,6 +939,15 @@ Value ResolvedNode::canonical() const {
     result["dt"] = *dt_divisor == 1
                        ? Value("dt")
                        : Value("dt/" + std::to_string(*dt_divisor));
+  }
+  if (stage_index >= 0) {
+    result["time"] = stage_time;
+    result["stage"] = stage_index;
+    result["stage_count"] = stage_count;
+    result["start_weight"] = start_weight;
+    result["input_weight"] = input_weight;
+    result["rhs_weight"] = rhs_weight;
+    result["flux_weight"] = flux_weight;
   }
   Value::Object metadata;
   if (coarse_temporal_interpolation)
@@ -930,6 +1032,14 @@ Value BoundNode::canonical() const {
   }
   if (safe_point) {
     result["safe_point"] = safe_point_name(*safe_point);
+  }
+  if (stage_index >= 0) {
+    result["stage"] = stage_index;
+    result["stage_count"] = stage_count;
+    result["start_weight"] = start_weight;
+    result["input_weight"] = input_weight;
+    result["rhs_weight"] = rhs_weight;
+    result["flux_weight"] = flux_weight;
   }
   return result;
 }
@@ -1119,6 +1229,11 @@ CompiledPlan compile(CompileInput const &input) {
       if (instance.contract.kind == "operator" && task.scope != "level") {
         throw ContractFailure("operator task " + task.id +
                               " must have level scope");
+      }
+      if (instance.contract.kind == "operator" &&
+          task.integration_form != "method_of_lines") {
+        throw ContractFailure("operator task " + task.id +
+                              " must declare method-of-lines integration");
       }
       if (instance.contract.kind == "diagnostic" && task.scope != "hierarchy") {
         throw ContractFailure("diagnostic task " + task.id +

@@ -15,8 +15,11 @@ constexpr char field_id[] = "test.conserved.cell_average@1";
 ResolvedNode node(std::int64_t index, NodeOp op, int level = 0) {
   ResolvedNode result(index, op);
   result.level = level;
-  if (op == NodeOp::Advance)
+  if (op == NodeOp::Advance) {
     result.dt_divisor = level == 0 ? 1 : 2;
+    result.stage_index = 0;
+    result.stage_count = 1;
+  }
   if (op == NodeOp::SteeringSafePoint) {
     result.level.reset();
     result.safe_point = SafePoint::AfterCoarseStep;
@@ -48,6 +51,7 @@ CompileInput local_source_input() {
                                                field_id);
   TaskContract task;
   task.id = "LocalHeating";
+  task.integration_form = "method_of_lines";
   task.reads.push_back(field_id);
   task.source_contributions.push_back(std::string("source:") + field_id);
   task.scope = "level";
@@ -124,6 +128,11 @@ int main() {
     assert(resolved.op != NodeOp::ZeroFluxRegister);
     assert(resolved.op != NodeOp::Reflux);
   }
+
+  auto non_mol = local_source_input();
+  non_mol.components[0].contract.tasks[0].integration_form.clear();
+  expect_contract_failure(std::move(non_mol),
+                          "must declare method-of-lines integration");
 
   auto parameterized = local_source_input();
   auto &parameterized_instance = parameterized.components[0];

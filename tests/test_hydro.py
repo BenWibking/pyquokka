@@ -61,7 +61,7 @@ def test_uniform_euler_state_is_preserved(tmp_path: Path) -> None:
         "org.pyquokka.hydro:euler_hllc", gamma=gamma, cfl=0.4
     )
     simulation.set_integrator(
-        "org.pyquokka.integrator:subcycled_forward_euler"
+        "org.pyquokka.integrator:ssprk2"
     )
     density_diagnostic = simulation.add_diagnostic(
         "org.pyquokka.diagnostic:conserved_mass",
@@ -127,7 +127,7 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
         "org.pyquokka.hydro:euler_hllc", gamma=gamma, cfl=0.35
     )
     simulation.set_integrator(
-        "org.pyquokka.integrator:subcycled_forward_euler"
+        "org.pyquokka.integrator:ssprk2"
     )
     mass = simulation.add_diagnostic(
         "org.pyquokka.diagnostic:conserved_mass",
@@ -203,7 +203,7 @@ def test_euler_hllc_rejects_nonperiodic_domain(tmp_path: Path) -> None:
     )
     hydro = simulation.add("org.pyquokka.hydro:euler_hllc")
     simulation.set_integrator(
-        "org.pyquokka.integrator:subcycled_forward_euler"
+        "org.pyquokka.integrator:ssprk2"
     )
 
     @simulation.initial_condition(hydro.density)

@@ -34,7 +34,6 @@ inspect = { cmd = "pyquokka inspect examples/advection_amr.py --stage execution"
 run-example = { cmd = "pyquokka run examples/advection_amr.py", depends-on = ["install"] }
 run-hydro = { cmd = "pyquokka run examples/hydro_acoustic.py", depends-on = ["install"] }
 install-2d = "CMAKE_ARGS=-DPYQUOKKA_SPACEDIM=2 python -m pip install -e . --no-build-isolation"
-test-2d = { cmd = "python -m pytest -q tests/test_vortex_2d.py", depends-on = ["install-2d"] }
-run-vortex-2d = { cmd = "pyquokka run examples/advection_vortex_2d.py", depends-on = ["install-2d"] }
+test-2d = { cmd = "python -m pytest -q tests/test_components.py && python -m pytest -q tests/test_hydro.py", depends-on = ["install-2d"] }
 docs = "mdbook build"
 docs-serve = "mdbook serve --open"

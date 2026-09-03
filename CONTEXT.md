@@ -28,6 +28,15 @@ stage update and never enters a flux register.
 **Task**:
 A declared operation with explicit resource reads, creations, contributions, and spatial footprint.
 
+**Method-of-Lines Operator**:
+A spatial discretization Task that evaluates an explicit right-hand side from
+one stage state without owning timestep integration or embedding a temporal
+predictor.
+
+**Runge-Kutta Stage**:
+A runtime-created version of the conserved Fields together with the time and
+affine coefficients needed to evaluate and combine a Method-of-Lines Operator.
+
 **Execution Plan**:
 The authoritative ordered form containing resolved storage, invocations, and AMR lifecycle operations.
 
@@ -37,6 +46,9 @@ The authoritative ordered form containing resolved storage, invocations, and AMR
 - A **Field** supplies current, next, **Transport Flux**, and **Local Source**
   Resources.
 - A **Task** reads, creates, or contributes **Resources**.
+- Every operator **Task** is a **Method-of-Lines Operator**.
+- An integrator creates **Runge-Kutta Stages** without naming physics Fields or
+  Tasks.
 - A transport **Task** contributes a **Transport Flux**; a source **Task**
   contributes a **Local Source**.
 - A **Local Source** Task has zero spatial footprint and requires explicit

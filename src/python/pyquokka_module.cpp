@@ -254,18 +254,26 @@ PYBIND11_MODULE(_native, module) {
                                                   : py::none();
                              })
       .def_property_readonly("reads",
-                             [](ResolvedNode const &) { return py::tuple(); })
+                             [](ResolvedNode const &value) {
+                               return py::cast(value.logical_reads());
+                             })
       .def_property_readonly("creates",
-                             [](ResolvedNode const &) { return py::tuple(); })
+                             [](ResolvedNode const &value) {
+                               return py::cast(value.logical_creates());
+                             })
       .def_property_readonly("contributes",
                              [](ResolvedNode const &) { return py::tuple(); })
       .def_property_readonly("requires",
                              [](ResolvedNode const &) { return py::tuple(); })
       .def_property_readonly("produces",
-                             [](ResolvedNode const &) { return py::tuple(); })
+                             [](ResolvedNode const &value) {
+                               return py::cast(value.logical_creates());
+                             })
       .def_property_readonly(
           "time",
           [](ResolvedNode const &value) -> py::object {
+            if (value.stage_index >= 0)
+              return py::cast(value.stage_time);
             return value.time ? py::cast(pyquokka::compiler::time_point_name(
                                     *value.time))
                               : py::none();
@@ -404,6 +412,14 @@ PYBIND11_MODULE(_native, module) {
                              [](pyquokka::compiler::BoundNode const &value) {
                                return value.coarse_temporal_interpolation;
                              })
+      .def_readonly("stage_index", &pyquokka::compiler::BoundNode::stage_index)
+      .def_readonly("stage_count", &pyquokka::compiler::BoundNode::stage_count)
+      .def_readonly("start_weight",
+                    &pyquokka::compiler::BoundNode::start_weight)
+      .def_readonly("input_weight",
+                    &pyquokka::compiler::BoundNode::input_weight)
+      .def_readonly("rhs_weight", &pyquokka::compiler::BoundNode::rhs_weight)
+      .def_readonly("flux_weight", &pyquokka::compiler::BoundNode::flux_weight)
       .def_property_readonly(
           "safe_point",
           [](pyquokka::compiler::BoundNode const &value) -> py::object {

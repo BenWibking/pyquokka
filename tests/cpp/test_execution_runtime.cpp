@@ -141,6 +141,32 @@ int local_source(pyquokka_cell_read_span_v1 reads,
 
 pyquokka_operator_api_v1 const source_operator{nullptr, &local_source};
 
+amrex::Real growth_timestep(pyquokka_cell_read_span_v1,
+                            pyquokka_task_context_v1,
+                            pyquokka_runtime_parameters_v1) {
+  return 0.1;
+}
+
+int growth_rhs(pyquokka_cell_read_span_v1 reads,
+               pyquokka_face_flux_span_v1 flux_contributions,
+               pyquokka_cell_source_span_v1 source_contributions,
+               pyquokka_task_context_v1, pyquokka_runtime_parameters_v1) {
+  if (reads.size != 1 || flux_contributions.size != 0 ||
+      source_contributions.size != 1) {
+    return 1;
+  }
+  auto const input = reads.data[0].view.array();
+  auto const source = source_contributions.data[0].view;
+  auto const output = source.array();
+  amrex::ParallelFor(source.region(), [=](int i, int j, int k) noexcept {
+    output(i, j, k) = input(i, j, k);
+  });
+  amrex::Gpu::streamSynchronize();
+  return 0;
+}
+
+pyquokka_operator_api_v1 const growth_operator{&growth_timestep, &growth_rhs};
+
 int diagnostic_initialize_state(pyquokka_runtime_parameters_v1, void *state,
                                 std::size_t size) {
   if (state == nullptr || size != sizeof(amrex::Real)) {
@@ -254,6 +280,78 @@ void test_local_source_stage_update() {
   hierarchy.clear();
 }
 
+void test_ssprk2_stage_execution() {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  pyquokka::runtime::AmrHierarchyCallbacks hierarchy_callbacks;
+  hierarchy_callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                                      amrex::MultiFab &state) {
+    state.setVal(1.0);
+  };
+  pyquokka::runtime::AmrHierarchy hierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(8), 0, 8, 1, 0, uniform_array<int>(1)},
+      std::move(hierarchy_callbacks));
+  hierarchy.initialize_from_scratch(0.0);
+
+  pyquokka::compiler::InvocationBinding invocation{
+      "growth",
+      "growth",
+      reinterpret_cast<std::uintptr_t>(&growth_operator),
+      {{"scalar", "cell_state", 0, 1, 0}},
+      {},
+      {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  pyquokka::compiler::ExecutionPlan plan;
+  plan.bound_nodes = {
+      BoundNode{NodeOp::BeginCoarseStep, -1},
+      BoundNode{NodeOp::FillGhosts, 0},
+      BoundNode{NodeOp::Advance,
+                0,
+                0.0,
+                1.0,
+                false,
+                std::nullopt,
+                {invocation},
+                0,
+                2,
+                0.0,
+                1.0,
+                1.0,
+                0.5},
+      BoundNode{NodeOp::Advance,
+                0,
+                1.0,
+                1.0,
+                false,
+                std::nullopt,
+                {invocation},
+                1,
+                2,
+                0.5,
+                0.5,
+                0.5,
+                0.5},
+      BoundNode{NodeOp::CommitCoarseStep, 0},
+  };
+  pyquokka::runtime::RunCallbacks callbacks;
+  callbacks.steering_commands = [](int, double, std::string_view) {
+    return std::vector<pyquokka::runtime::SteeringCommand>{};
+  };
+  pyquokka::runtime::RunSession session(
+      plan, hierarchy, std::filesystem::temp_directory_path(),
+      pyquokka::compiler::Value::Object{{"identity", 1}},
+      pyquokka::compiler::Value::Object{{"plan", 1}}, "ssprk2-test",
+      std::move(callbacks));
+  session.initialize();
+  auto const outcome = session.run(0.1, 0, 0.0);
+  assert(outcome.coarse_steps == 1);
+  assert(std::abs(hierarchy.old_state(0).min(0) - 1.105) < 1.0e-14);
+  assert(std::abs(hierarchy.old_state(0).max(0) - 1.105) < 1.0e-14);
+  hierarchy.clear();
+}
+
 pyquokka::runtime::AmrHierarchy make_hierarchy() {
   pyquokka::runtime::AmrHierarchyCallbacks callbacks;
   callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
@@ -348,6 +446,12 @@ make_session(pyquokka::runtime::AmrHierarchy &hierarchy,
       BoundNode{NodeOp::OptionalCheckpoint, -1},
       BoundNode{NodeOp::CommitCoarseStep, 0},
   };
+  for (auto &node : plan.bound_nodes) {
+    if (node.op == NodeOp::Advance) {
+      node.stage_index = 0;
+      node.stage_count = 1;
+    }
+  }
 
   pyquokka::compiler::Value::Array velocity{1.0};
   plan.parameters = {
@@ -397,6 +501,12 @@ make_single_level_session(pyquokka::runtime::AmrHierarchy &hierarchy,
                 {diagnostic_invocation()}},
       BoundNode{NodeOp::CommitCoarseStep, 0},
   };
+  for (auto &node : plan.bound_nodes) {
+    if (node.op == NodeOp::Advance) {
+      node.stage_index = 0;
+      node.stage_count = 1;
+    }
+  }
   pyquokka::compiler::Value::Array velocity{1.0};
   plan.parameters = {
       {"operator", "velocity", "real_vector", std::move(velocity),
@@ -475,6 +585,7 @@ int main(int argc, char **argv) {
   amrex::Initialize(argc, argv);
   {
     test_local_source_stage_update();
+    test_ssprk2_stage_execution();
     auto hierarchy = make_hierarchy();
     hierarchy.initialize_from_scratch(0.0);
     assert(hierarchy.level_count() == 2);

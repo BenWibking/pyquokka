@@ -8,6 +8,7 @@ static_assert(PYQUOKKA_SOURCE_INTERFACE_VERSION == 1,
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -610,6 +611,35 @@ private:
   bool subcycling_;
 };
 
+struct ExplicitStage {
+  amrex::Real evaluation_time = 0.0;
+  amrex::Real start_weight = 0.0;
+  amrex::Real input_weight = 1.0;
+  amrex::Real rhs_weight = 1.0;
+};
+
+class ExplicitMethod {
+public:
+  ExplicitMethod &stage(ExplicitStage value) {
+    stages_.push_back(value);
+    return *this;
+  }
+
+  [[nodiscard]] static ExplicitMethod forward_euler() {
+    return ExplicitMethod{}.stage({0.0, 0.0, 1.0, 1.0});
+  }
+
+  [[nodiscard]] static ExplicitMethod ssprk2() {
+    return ExplicitMethod{}
+        .stage({0.0, 0.0, 1.0, 1.0})
+        .stage({1.0, 0.5, 0.5, 0.5});
+  }
+
+private:
+  friend class ScheduleBuilder;
+  std::vector<ExplicitStage> stages_;
+};
+
 class ScheduleBuilder {
 public:
   ScheduleBuilder(ScheduleBuilder const &) = delete;
@@ -633,10 +663,44 @@ public:
     return append(PYQUOKKA_NODE_FILL_PATCH_V1, level, time, 0,
                   coarse_temporal_interpolation);
   }
-  ScheduleBuilder &advance(int level, Timestep timestep,
-                           TimePoint time = TimePoint::none) {
-    return append_level(PYQUOKKA_NODE_ADVANCE_V1, level, time,
-                        timestep.divisor_);
+  ScheduleBuilder &integrate(int level, Timestep timestep,
+                             ExplicitMethod const &method) {
+    require_level(level);
+    if (method.stages_.empty())
+      throw std::invalid_argument("explicit method has no stages");
+    std::vector<amrex::Real> flux_weights;
+    flux_weights.reserve(method.stages_.size());
+    for (auto const &stage : method.stages_) {
+      if (!std::isfinite(stage.evaluation_time) ||
+          !std::isfinite(stage.start_weight) ||
+          !std::isfinite(stage.input_weight) ||
+          !std::isfinite(stage.rhs_weight) || stage.evaluation_time < 0.0 ||
+          stage.evaluation_time > 1.0 || stage.start_weight < 0.0 ||
+          stage.input_weight < 0.0 || stage.rhs_weight < 0.0 ||
+          std::abs(stage.start_weight + stage.input_weight - 1.0) > 1.0e-12) {
+        throw std::invalid_argument("invalid explicit method stage");
+      }
+      for (auto &weight : flux_weights)
+        weight *= stage.input_weight;
+      flux_weights.push_back(stage.rhs_weight);
+    }
+    amrex::Real weight_sum = 0.0;
+    amrex::Real time_moment = 0.0;
+    for (std::size_t index = 0; index < flux_weights.size(); ++index) {
+      weight_sum += flux_weights[index];
+      time_moment +=
+          flux_weights[index] * method.stages_[index].evaluation_time;
+    }
+    if (std::abs(weight_sum - 1.0) > 1.0e-12 ||
+        (method.stages_.size() > 1 && std::abs(time_moment - 0.5) > 1.0e-12)) {
+      throw std::invalid_argument("explicit method has inconsistent weights");
+    }
+    for (std::size_t index = 0; index < method.stages_.size(); ++index) {
+      append_stage(level, timestep.divisor_, static_cast<int>(index),
+                   static_cast<int>(method.stages_.size()),
+                   method.stages_[index], flux_weights[index]);
+    }
+    return *this;
   }
   ScheduleBuilder &commit_fine_substep(int level) {
     require_fine_level(level);
@@ -708,11 +772,30 @@ private:
   ScheduleBuilder &append(pyquokka_graph_node_kind_v1 kind, int level = -1,
                           TimePoint time = TimePoint::none, int dt_divisor = 0,
                           bool coarse_interpolation = false) {
-    GraphNode const node{kind, level, lower(time), dt_divisor,
-                         coarse_interpolation ? 1 : 0};
+    GraphNode const node{
+        kind, level, lower(time), dt_divisor, coarse_interpolation ? 1 : 0,
+        -1,   0,     0.0,         0.0,        1.0,
+        1.0,  1.0};
     if (builder_->append(builder_->context, &node) != 0)
       throw std::runtime_error("graph builder rejected schedule node");
     return *this;
+  }
+  void append_stage(int level, int dt_divisor, int stage_index, int stage_count,
+                    ExplicitStage const &stage, amrex::Real flux_weight) {
+    GraphNode const node{PYQUOKKA_NODE_ADVANCE_V1,
+                         level,
+                         PYQUOKKA_TIME_NONE_V1,
+                         dt_divisor,
+                         0,
+                         stage_index,
+                         stage_count,
+                         stage.evaluation_time,
+                         stage.start_weight,
+                         stage.input_weight,
+                         stage.rhs_weight,
+                         flux_weight};
+    if (builder_->append(builder_->context, &node) != 0)
+      throw std::runtime_error("graph builder rejected integration stage");
   }
   GraphBuilder *builder_;
   int max_level_;
@@ -762,6 +845,10 @@ public:
     scope_ = v;
     return *this;
   }
+  Task &method_of_lines() {
+    integration_form_ = "method_of_lines";
+    return *this;
+  }
   Task &requires_synchronized_hierarchy(bool v = true) {
     requires_synchronized_hierarchy_ = v;
     return *this;
@@ -770,8 +857,8 @@ public:
     timestep_ = std::move(v);
     return *this;
   }
-  Task &advance(std::function<int(OperatorInvocation const &)> v) {
-    advance_ = std::move(v);
+  Task &evaluate_rhs(std::function<int(OperatorInvocation const &)> v) {
+    evaluate_rhs_ = std::move(v);
     return *this;
   }
   Task &
@@ -793,19 +880,20 @@ private:
       to.emplace_back(x);
   }
   std::string id_;
+  std::string integration_form_;
   std::vector<std::string> reads_, creates_, flux_contributions_,
       source_contributions_;
   int footprint_lower_ = 0, footprint_upper_ = 0;
   Scope scope_ = Scope::level;
   bool requires_synchronized_hierarchy_ = false;
   std::function<amrex::Real(OperatorInvocation const &)> timestep_;
-  std::function<int(OperatorInvocation const &)> advance_;
+  std::function<int(OperatorInvocation const &)> evaluate_rhs_;
   std::function<DiagnosticResults(DiagnosticInvocation const &)> diagnostic_;
 };
 
 struct OperatorCallbacks {
   pyquokka_dt_constraint_fn_v1 timestep;
-  pyquokka_advance_fn_v1 advance;
+  pyquokka_evaluate_rhs_fn_v1 evaluate_rhs;
 };
 struct IntegratorCallbacks {
   pyquokka_expand_integrator_fn_v1 expand;
@@ -848,7 +936,7 @@ public:
   template <class Tag> static Component operator_component(std::string id) {
     Component r(PYQUOKKA_COMPONENT_OPERATOR_V1, std::move(id));
     r.operator_callbacks_ = {TypedAdapter<Tag>::timestep,
-                             TypedAdapter<Tag>::advance};
+                             TypedAdapter<Tag>::evaluate_rhs};
     r.bind_ = TypedAdapter<Tag>::bind;
     return r;
   }
@@ -982,12 +1070,12 @@ private:
       throw std::invalid_argument("missing timestep callback");
     return t.timestep_(OperatorInvocation(r, {}, {}, x, p));
   }
-  int invoke_advance(CellReads r, FaceFluxes f, CellSources s, TaskContext x,
-                     Parameters p) const {
+  int invoke_rhs(CellReads r, FaceFluxes f, CellSources s, TaskContext x,
+                 Parameters p) const {
     auto const &t = operator_task(x);
-    if (!t.advance_)
-      throw std::invalid_argument("missing advance callback");
-    return t.advance_(OperatorInvocation(r, f, s, x, p));
+    if (!t.evaluate_rhs_)
+      throw std::invalid_argument("missing right-hand-side callback");
+    return t.evaluate_rhs_(OperatorInvocation(r, f, s, x, p));
   }
   int invoke_initialize_diagnostic_state(Parameters parameters, void *state,
                                          std::size_t state_size) const {
@@ -1108,10 +1196,10 @@ template <class Tag> struct TypedAdapter {
       return -1;
     }
   }
-  static int advance(CellReads r, FaceFluxes f, CellSources s, TaskContext x,
-                     Parameters p) noexcept {
+  static int evaluate_rhs(CellReads r, FaceFluxes f, CellSources s,
+                          TaskContext x, Parameters p) noexcept {
     try {
-      return component ? component->invoke_advance(r, f, s, x, p) : 1;
+      return component ? component->invoke_rhs(r, f, s, x, p) : 1;
     } catch (...) {
       return 1;
     }
@@ -1205,12 +1293,13 @@ inline void Component::prepare() const {
     lower_strings(v.creates_, s.creates);
     lower_strings(v.flux_contributions_, s.flux_contributions);
     lower_strings(v.source_contributions_, s.source_contributions);
-    lowered_tasks_.push_back({v.id_.c_str(), span(s.reads), span(s.creates),
-                              span(s.flux_contributions),
-                              span(s.source_contributions), v.footprint_lower_,
-                              v.footprint_upper_,
-                              v.scope_ == Scope::level ? "level" : "hierarchy",
-                              v.requires_synchronized_hierarchy_ ? 1 : 0});
+    lowered_tasks_.push_back(
+        {v.id_.c_str(), span(s.reads), span(s.creates),
+         span(s.flux_contributions), span(s.source_contributions),
+         v.footprint_lower_, v.footprint_upper_,
+         v.scope_ == Scope::level ? "level" : "hierarchy",
+         v.integration_form_.empty() ? nullptr : v.integration_form_.c_str(),
+         v.requires_synchronized_hierarchy_ ? 1 : 0});
   }
   lowered_parameters_.clear();
   for (auto const &v : parameters_)
@@ -1251,7 +1340,7 @@ inline void Component::prepare() const {
   switch (kind_) {
   case PYQUOKKA_COMPONENT_OPERATOR_V1:
     lowered_operator_api_ = {operator_callbacks_.timestep,
-                             operator_callbacks_.advance};
+                             operator_callbacks_.evaluate_rhs};
     lowered_api_ = &lowered_operator_api_;
     break;
   case PYQUOKKA_COMPONENT_INTEGRATOR_V1:

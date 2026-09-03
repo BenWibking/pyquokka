@@ -60,6 +60,7 @@ struct TaskContract {
   int footprint_lower = 0;
   int footprint_upper = 0;
   std::string scope;
+  std::string integration_form;
   bool requires_synchronized_hierarchy = false;
 };
 
@@ -150,9 +151,18 @@ struct ResolvedNode {
   std::optional<int> level;
   std::optional<TimePoint> time;
   std::optional<int> dt_divisor;
+  int stage_index = -1;
+  int stage_count = 0;
+  double stage_time = 0.0;
+  double start_weight = 0.0;
+  double input_weight = 1.0;
+  double rhs_weight = 1.0;
+  double flux_weight = 1.0;
   bool coarse_temporal_interpolation = false;
   std::optional<SafePoint> safe_point;
 
+  [[nodiscard]] std::vector<std::string> logical_reads() const;
+  [[nodiscard]] std::vector<std::string> logical_creates() const;
   Value canonical() const;
 };
 
@@ -191,6 +201,12 @@ struct BoundNode {
   bool coarse_temporal_interpolation = false;
   std::optional<SafePoint> safe_point;
   std::vector<InvocationBinding> invocations;
+  int stage_index = -1;
+  int stage_count = 0;
+  double start_weight = 0.0;
+  double input_weight = 1.0;
+  double rhs_weight = 1.0;
+  double flux_weight = 1.0;
 
   Value canonical() const;
 };

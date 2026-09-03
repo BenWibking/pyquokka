@@ -64,10 +64,11 @@ APIs:
 component
     .provides({Capability::flux(density)})
     .task(Task("TransportDensity")
+              .method_of_lines()
               .reads({density})
               .contributes_flux({density.flux()})
               .footprint(-2, 2)
-              .advance([density](OperatorInvocation const &call) {
+              .evaluate_rhs([density](OperatorInvocation const &call) {
                 auto const &x1_flux = call.flux(density, 0);
                 // Assign this invocation's numerical face flux.
                 return 0;
@@ -82,10 +83,11 @@ as a Local Source.
 component
     .provides({Capability::physical_source(energy)})
     .task(Task("DepositEnergy")
+              .method_of_lines()
               .reads({energy})
               .contributes_source({energy.local_source()})
               .footprint(0, 0)
-              .advance([energy](OperatorInvocation const &call) {
+              .evaluate_rhs([energy](OperatorInvocation const &call) {
                 auto const &source = call.source(energy);
                 // Assign this invocation's cell-local rate.
                 return 0;
@@ -133,9 +135,13 @@ Multiple directories are passed as a semicolon-separated CMake list. The
 result is one customized `pyquokka` wheel that replaces the stock build; it is
 not a separately installable plugin wheel.
 
-The stock `pip install pyquokka` wheel compiles the base operator, integrator,
-and diagnostic sources from this repository. Two-dimensional builds also
-compile the vortex-Godunov operator.
+The stock `pip install pyquokka` wheel compiles the base Method-of-Lines
+operators, integrators, and diagnostic sources from this repository.
+
+Operator Tasks must call `.method_of_lines()`. Their callback evaluates a
+spatial right-hand side from the supplied stage state; it must not embed a
+predictor-corrector or CTU time update. Integrator plugins compose these Tasks
+without knowing their physics identities.
 
 ## Stock ideal-gas hydro operator
 
@@ -147,9 +153,9 @@ are `gamma` (default `5/3`) and steerable `cfl` (default `0.4`).
 This first hydro component supports periodic one- and two-dimensional CPU
 cases. It intentionally does not yet provide Quokka's PPM reconstruction,
 dual-energy update, first-order flux correction, retry policy, passive
-scalars, physical boundary conditions, MHD, dust, or radiation coupling. It
-uses the stock subcycled Forward Euler integrator, so it is first order in
-space and time.
+scalars, physical boundary conditions, MHD, dust, or radiation coupling. The
+stock hydro examples compose it with SSP-RK2. The donor-cell spatial
+discretization remains first order in space.
 
 Numerical code derived from Quokka is tracked in the plugin build identity and
 retains the upstream MIT license in `LICENSES/Quokka-MIT.txt`.

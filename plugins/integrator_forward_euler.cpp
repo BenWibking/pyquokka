@@ -22,7 +22,8 @@ void expand(pyquokka::plugin::IntegratorContext const &hierarchy,
     } else {
       schedule.fill_patch(level);
     }
-    schedule.advance(level, timestep);
+    schedule.integrate(level, timestep,
+                       pyquokka::plugin::ExplicitMethod::forward_euler());
     if (level < hierarchy.max_level()) {
       for (int substep = 0; substep < hierarchy.refinement_ratio(); ++substep) {
         self(self, level + 1,

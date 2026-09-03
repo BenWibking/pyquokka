@@ -35,17 +35,18 @@ Plugin definition() {
       .provides({Capability::dt_constraint(density), Capability::flux(density)})
       .requirements({Capability::field(selected_field.resource())})
       .task(Task("shared")
+                .method_of_lines()
                 .reads({density})
                 .contributes_flux({density.flux()})
                 .footprint(-1, 1)
                 .timestep([cfl](OperatorInvocation const &call) {
                   return call.get(cfl);
                 })
-                .advance([](OperatorInvocation const &) {
+                .evaluate_rhs([](OperatorInvocation const &) {
                   ++first_advances;
                   return 0;
                 }))
-      .task(Task("second").timestep(
+      .task(Task("second").method_of_lines().timestep(
           [](OperatorInvocation const &) { return 7.0; }))
       .parameter(cfl)
       .parameter(selected_field)
@@ -55,10 +56,11 @@ Plugin definition() {
       plugin.add(Component::operator_component<SecondComponent>("test:second"));
   second.provides({Capability::physical_source(selected_field.resource())})
       .task(Task("source")
+                .method_of_lines()
                 .reads({selected_field.resource()})
                 .contributes_source({selected_field.local_source()})
                 .timestep([](OperatorInvocation const &) { return 42.0; })
-                .advance([](OperatorInvocation const &) {
+                .evaluate_rhs([](OperatorInvocation const &) {
                   ++second_advances;
                   return 0;
                 }));
@@ -76,9 +78,10 @@ Plugin definition() {
                 .maybe_regrid(0)
                 .zero_flux_register(0)
                 .fill_ghosts(0, TimePoint::start)
-                .advance(0, coarse)
+                .integrate(0, coarse, ExplicitMethod::forward_euler())
                 .fill_patch(1, TimePoint::midpoint, true)
-                .advance(1, coarse.refined_by(2))
+                .integrate(1, coarse.refined_by(2),
+                           ExplicitMethod::forward_euler())
                 .commit_fine_substep(1)
                 .reflux(0)
                 .average_down(0)
@@ -157,6 +160,8 @@ int main() {
   assert(std::strcmp(contract.provides.data[1], "dt_constraint:density") == 0);
   assert(std::strcmp(contract.requirements.data[0], "field:$field") == 0);
   assert(std::strcmp(contract.tasks[0].reads.data[0], "density") == 0);
+  assert(std::strcmp(contract.tasks[0].integration_form, "method_of_lines") ==
+         0);
   assert(contract.tasks[0].creates.size == 0);
   assert(std::strcmp(contract.tasks[0].flux_contributions.data[0],
                      "flux:density") == 0);
@@ -186,9 +191,9 @@ int main() {
   context.task_id = "source";
   assert(second_api.dt_constraint({}, context, {}) == 42.0);
   context.task_id = "shared";
-  assert(first_api.advance({}, {}, {}, context, {}) == 0);
+  assert(first_api.evaluate_rhs({}, {}, {}, context, {}) == 0);
   context.task_id = "source";
-  assert(second_api.advance({}, {}, {}, context, {}) == 0);
+  assert(second_api.evaluate_rhs({}, {}, {}, context, {}) == 0);
   assert(first_advances == 1);
   assert(second_advances == 1);
 
@@ -196,7 +201,7 @@ int main() {
   assert(first_api.dt_constraint({}, context, {}) == 7.0);
   context.task_id = "unknown";
   assert(first_api.dt_constraint({}, context, {}) < 0.0);
-  assert(first_api.advance({}, {}, {}, context, {}) != 0);
+  assert(first_api.evaluate_rhs({}, {}, {}, context, {}) != 0);
   context.task_id = nullptr;
   assert(first_api.dt_constraint({}, context, {}) < 0.0);
 
@@ -215,6 +220,9 @@ int main() {
   assert(nodes.nodes[3].time == PYQUOKKA_TIME_T_V1);
   assert(nodes.nodes[4].kind == PYQUOKKA_NODE_ADVANCE_V1);
   assert(nodes.nodes[4].dt_divisor == 1);
+  assert(nodes.nodes[4].stage_index == 0);
+  assert(nodes.nodes[4].stage_count == 1);
+  assert(nodes.nodes[4].flux_weight == 1.0);
   assert(nodes.nodes[5].kind == PYQUOKKA_NODE_FILL_PATCH_V1);
   assert(nodes.nodes[5].level == 1);
   assert(nodes.nodes[5].time == PYQUOKKA_TIME_HALF_V1);
