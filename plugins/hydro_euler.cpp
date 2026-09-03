@@ -197,20 +197,20 @@ struct EulerHllcComponent;
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
-  Field density("hydro.mass_density.cell_average");
+  Field density("org.pyquokka.hydro.mass_density.cell_average@1");
   density.dimensions("mass_per_volume")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
 
-  Field momentum("hydro.momentum_density.cell_average");
+  Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
   momentum.shape({3})
       .dimensions("mass_per_area_per_time")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
       .conservation_role("conserved");
 
-  Field total_energy("hydro.total_energy_density.cell_average");
+  Field total_energy("org.pyquokka.hydro.total_energy_density.cell_average@1");
   total_energy.dimensions("energy_per_volume")
       .centering(Centering::cell, "cell_average")
       .persistence(Persistence::checkpointed)
