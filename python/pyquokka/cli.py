@@ -88,7 +88,11 @@ def main(argv: list[str] | None = None) -> int:
         if stop_time is None:
             raise RuntimeError("no stop_time was provided by the case or CLI")
         result = simulation.run(stop_time=stop_time, restart=restart)
-        if result is not None and (getattr(result, "coarse_steps", None) is not None):
+        if (
+            result is not None
+            and result.is_io_processor
+            and getattr(result, "coarse_steps", None) is not None
+        ):
             print(
                 json.dumps(
                     {

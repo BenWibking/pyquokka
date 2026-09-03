@@ -72,6 +72,7 @@ struct RunCallbacks {
 struct RunOutcome {
   double final_time = 0.0;
   int coarse_steps = 0;
+  bool is_io_processor = false;
   HierarchyStateSummary state;
   std::vector<DiagnosticRecord> diagnostics;
   std::vector<double> dt_history;

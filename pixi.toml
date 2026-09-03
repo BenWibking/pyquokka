@@ -29,7 +29,7 @@ mdbook = ">=0.5,<0.6"
 [tasks]
 install = "python -m pip install -e . --no-build-isolation"
 test = { cmd = "python -m pytest -q", depends-on = ["install"] }
-test-mpi = { cmd = "mpiexec -n 2 python tests/mpi_smoke.py", depends-on = ["install"] }
+test-mpi = { cmd = "mpiexec -n 2 python tests/mpi_smoke.py && python tests/mpi_cli_smoke.py", depends-on = ["install"] }
 inspect = { cmd = "pyquokka inspect examples/advection_amr.py --stage execution", depends-on = ["install"] }
 run-example = { cmd = "pyquokka run examples/advection_amr.py", depends-on = ["install"] }
 run-hydro = { cmd = "pyquokka run examples/hydro_acoustic.py", depends-on = ["install"] }

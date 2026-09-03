@@ -40,6 +40,7 @@ class AMRState:
 class RunResult:
     final_time: float
     coarse_steps: int
+    is_io_processor: bool
     state: AMRState
     diagnostics: list[dict[str, Any]]
     dt_history: list[float]
@@ -111,6 +112,7 @@ class ExecutionRuntime:
         return RunResult(
             final_time=float(outcome["final_time"]),
             coarse_steps=int(outcome["coarse_steps"]),
+            is_io_processor=bool(outcome["is_io_processor"]),
             state=self._state_from_native(outcome["state"]),
             diagnostics=list(outcome["diagnostics"]),
             dt_history=[float(value) for value in outcome["dt_history"]],

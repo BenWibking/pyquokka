@@ -10,16 +10,16 @@ inner_pressure = 0.14
 outer_density = 1.0
 outer_pressure = 1.0
 
-# Quokka's original problem uses reflecting boundaries on [0, 1]^2.  The
+# Quokka's original problem uses reflecting boundaries on [0, 0.3]^2.  The
 # current PyQuokka runtime supports periodic physical boundaries, so this input
-# evolves the equivalent even extension on [-1, 1]^2.  Doubling the cells in
-# each direction preserves the resolution of a 64^2 reflecting-wall problem.
+# evolves the equivalent even extension on [-0.3, 0.3]^2.  Doubling the cells
+# in each direction preserves the resolution of the 512^2 reflecting-wall problem.
 sim = qk.Simulation(
     dimension=2,
     domain=qk.Domain(
         cells=(512, 512),
-        lower=(-1.0, -1.0),
-        upper=(1.0, 1.0),
+        lower=(-0.3, -0.3),
+        upper=(0.3, 0.3),
         periodic=(True, True),
     ),
     amr=qk.AMR(

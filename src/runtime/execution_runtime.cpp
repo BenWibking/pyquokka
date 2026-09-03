@@ -1191,6 +1191,7 @@ RunOutcome RunSession::run(double stop_time, int start_step,
   return RunOutcome{
       time,
       step,
+      amrex::ParallelDescriptor::IOProcessor(),
       state_summary(),
       diagnostics_,
       dt_history_,

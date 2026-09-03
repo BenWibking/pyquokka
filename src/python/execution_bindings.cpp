@@ -263,6 +263,7 @@ private:
     py::dict result;
     result["final_time"] = outcome.final_time;
     result["coarse_steps"] = outcome.coarse_steps;
+    result["is_io_processor"] = outcome.is_io_processor;
     py::dict state;
     py::list levels;
     for (auto const &level : outcome.state.levels) {
