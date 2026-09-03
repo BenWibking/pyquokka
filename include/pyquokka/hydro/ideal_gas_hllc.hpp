@@ -35,6 +35,8 @@ struct EulerFlux {
   amrex::Real total_energy = 0.0;
 };
 
+enum class SlopeLimiter { minmod, sweby, mc };
+
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool
 valid_gamma(amrex::Real gamma) noexcept {
   return std::isfinite(gamma) && gamma > 1.0;
@@ -75,6 +77,77 @@ valid(PrimitiveState const &state) noexcept {
          std::isfinite(state.total_energy);
 }
 
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int
+sign(amrex::Real value) noexcept {
+  return (0.0 < value) - (value < 0.0);
+}
+
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+minmod(amrex::Real first, amrex::Real second,
+       amrex::Real third) noexcept {
+  if (sign(first) == sign(second) && sign(first) == sign(third)) {
+    return static_cast<amrex::Real>(sign(first)) *
+           amrex::min(amrex::min(std::abs(first), std::abs(second)),
+                      std::abs(third));
+  }
+  return 0.0;
+}
+
+// This is Quokka's PLM slope family: sigma=1 is minmod, sigma=1.5 is the
+// default Sweby limiter, and sigma=2 is monotonized central (MC).
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+plm_slope(amrex::Real forward, amrex::Real backward,
+          SlopeLimiter limiter = SlopeLimiter::sweby) noexcept {
+  amrex::Real sigma = 1.5;
+  if (limiter == SlopeLimiter::minmod) {
+    sigma = 1.0;
+  } else if (limiter == SlopeLimiter::mc) {
+    sigma = 2.0;
+  }
+  return minmod(sigma * forward, 0.5 * (forward + backward),
+                sigma * backward);
+}
+
+// Reconstruct a primitive state from a cell center to either face. A side of
+// -1 selects the lower face and +1 the upper face. As in Quokka, density,
+// velocity, and pressure are reconstructed; total energy and sound speed are
+// then derived consistently from the reconstructed gamma-law state.
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE PrimitiveState
+reconstruct_plm(PrimitiveState const &minus, PrimitiveState const &center,
+                PrimitiveState const &plus, int side, amrex::Real gamma,
+                SlopeLimiter limiter = SlopeLimiter::sweby) noexcept {
+  PrimitiveState result{};
+  amrex::Real const factor = 0.5 * static_cast<amrex::Real>(side);
+  result.density =
+      center.density +
+      factor * plm_slope(plus.density - center.density,
+                         center.density - minus.density, limiter);
+  result.pressure =
+      center.pressure +
+      factor * plm_slope(plus.pressure - center.pressure,
+                         center.pressure - minus.pressure, limiter);
+  amrex::Real velocity_squared = 0.0;
+  for (int component = 0; component < 3; ++component) {
+    result.velocity[component] =
+        center.velocity[component] +
+        factor *
+            plm_slope(plus.velocity[component] - center.velocity[component],
+                      center.velocity[component] - minus.velocity[component],
+                      limiter);
+    velocity_squared += result.velocity[component] * result.velocity[component];
+  }
+  if (!valid_gamma(gamma) || !(result.density > 0.0) ||
+      !(result.pressure > 0.0)) {
+    result.pressure = -1.0;
+    return result;
+  }
+  result.sound_speed =
+      std::sqrt(gamma * result.pressure / result.density);
+  result.total_energy = result.pressure / (gamma - 1.0) +
+                        0.5 * result.density * velocity_squared;
+  return result;
+}
+
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
 physical_flux(PrimitiveState const &state, int normal) noexcept {
   EulerFlux result{};
@@ -90,8 +163,7 @@ physical_flux(PrimitiveState const &state, int normal) noexcept {
 
 // HLLC follows the Quokka solver's Roe/Batten wave-speed estimates, nonlinear
 // compression correction, and low-Mach pressure correction. The
-// multidimensional carbuncle sensor is intentionally deferred with higher-order
-// reconstruction.
+// multidimensional carbuncle sensor remains intentionally deferred.
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
 hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
           amrex::Real gamma, int normal) noexcept {

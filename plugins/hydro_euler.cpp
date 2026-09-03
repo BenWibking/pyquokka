@@ -13,6 +13,22 @@ namespace {
 using pyquokka::hydro::ConservedState;
 using pyquokka::hydro::EulerFlux;
 
+constexpr int reconstruction_ghost_cells = 2;
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE pyquokka::hydro::PrimitiveState
+primitive_at(amrex::Array4<amrex::Real const> const &rho,
+             amrex::Array4<amrex::Real const> const &momentum,
+             amrex::Array4<amrex::Real const> const &total_energy, int i, int j,
+             int k, amrex::Real gamma) noexcept {
+  ConservedState state{};
+  state.density = rho(i, j, k);
+  state.total_energy = total_energy(i, j, k);
+  for (int component = 0; component < 3; ++component) {
+    state.momentum[component] = momentum(i, j, k, component);
+  }
+  return pyquokka::hydro::conserved_to_primitive(state, gamma);
+}
+
 bool periodic_domain(pyquokka::plugin::TaskContext const &context) {
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
     if (context.periodic[direction] == 0) {
@@ -63,7 +79,7 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   }
 
   auto valid = density_view.region();
-  valid.grow(-1);
+  valid.grow(-reconstruction_ghost_cells);
   if (!valid.ok()) {
     return -1.0;
   }
@@ -135,7 +151,8 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
         !energy_flux_view.ok() || energy_flux_view.components() != 1 ||
         momentum_flux_view.region() != density_flux_view.region() ||
         energy_flux_view.region() != density_flux_view.region() ||
-        !density_view.region().contains(amrex::grow(valid, 1))) {
+        !density_view.region().contains(
+            amrex::grow(valid, reconstruction_ghost_cells))) {
       return 1;
     }
 
@@ -146,37 +163,31 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
 
     amrex::ParallelFor(
         face_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-          int left_i = i;
-          int left_j = j;
-          int left_k = k;
-
+          int delta_i = 0;
+          int delta_j = 0;
           if (direction == 0) {
-            --left_i;
+            delta_i = 1;
           }
 #if AMREX_SPACEDIM == 2
           if (direction == 1) {
-            --left_j;
+            delta_j = 1;
           }
 #endif
 
-          ConservedState left{};
-          left.density = rho(left_i, left_j, left_k);
-          left.total_energy = total_energy(left_i, left_j, left_k);
-          for (int component = 0; component < 3; ++component) {
-            left.momentum[component] = mom(left_i, left_j, left_k, component);
-          }
+          auto const left_minus = primitive_at(
+              rho, mom, total_energy, i - 2 * delta_i, j - 2 * delta_j, k,
+              gamma);
+          auto const left_center = primitive_at(
+              rho, mom, total_energy, i - delta_i, j - delta_j, k, gamma);
+          auto const right_center =
+              primitive_at(rho, mom, total_energy, i, j, k, gamma);
+          auto const right_plus = primitive_at(
+              rho, mom, total_energy, i + delta_i, j + delta_j, k, gamma);
 
-          ConservedState right{};
-          right.density = rho(i, j, k);
-          right.total_energy = total_energy(i, j, k);
-          for (int component = 0; component < 3; ++component) {
-            right.momentum[component] = mom(i, j, k, component);
-          }
-
-          auto const primitive_left =
-              pyquokka::hydro::conserved_to_primitive(left, gamma);
-          auto const primitive_right =
-              pyquokka::hydro::conserved_to_primitive(right, gamma);
+          auto const primitive_left = pyquokka::hydro::reconstruct_plm(
+              left_minus, left_center, right_center, +1, gamma);
+          auto const primitive_right = pyquokka::hydro::reconstruct_plm(
+              left_center, right_center, right_plus, -1, gamma);
 
           EulerFlux const flux = pyquokka::hydro::hllc_flux(
               primitive_left, primitive_right, gamma, direction);
@@ -235,7 +246,7 @@ pyquokka::plugin::Plugin plugin_definition() {
                 .reads({density, momentum, total_energy})
                 .contributes_flux(
                     {density.flux(), momentum.flux(), total_energy.flux()})
-                .footprint(-1, 1)
+                .footprint(-2, 2)
                 .scope(Scope::level)
                 .timestep([density, momentum, total_energy, gamma,
                            cfl](OperatorInvocation const &call) {

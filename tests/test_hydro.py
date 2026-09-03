@@ -20,7 +20,7 @@ def test_euler_hllc_declares_separate_conserved_fields() -> None:
     assert [field.components for field in contract.fields] == [1, 3, 1]
     task = contract.tasks[0]
     assert task.id == "EulerHllcFlux"
-    assert task.footprint == (-1, 1)
+    assert task.footprint == (-2, 2)
     assert len(task.reads) == 3
     assert len(task.flux_contributions) == 3
     assert not task.source_contributions

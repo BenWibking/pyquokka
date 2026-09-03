@@ -145,17 +145,17 @@ without knowing their physics identities.
 
 ## Stock ideal-gas hydro operator
 
-`org.pyquokka.hydro:euler_hllc` provides a Quokka-derived, donor-cell HLLC
+`org.pyquokka.hydro:euler_hllc` provides a Quokka-derived, PLM-HLLC
 Transport Flux for an ideal gamma-law Euler gas. It owns and exposes separate
 `density`, three-component `momentum`, and `total_energy` Fields. Parameters
 are `gamma` (default `5/3`) and steerable `cfl` (default `0.4`).
 
 This first hydro component supports periodic one- and two-dimensional CPU
-cases. It intentionally does not yet provide Quokka's PPM reconstruction,
+cases. Its primitive-variable PLM reconstruction uses Quokka's default Sweby
+limiter. It intentionally does not yet provide Quokka's PPM reconstruction,
 dual-energy update, first-order flux correction, retry policy, passive
 scalars, physical boundary conditions, MHD, dust, or radiation coupling. The
-stock hydro examples compose it with SSP-RK2. The donor-cell spatial
-discretization remains first order in space.
+stock hydro examples compose it with SSP-RK2.
 
 Numerical code derived from Quokka is tracked in the plugin build identity and
 retains the upstream MIT license in `LICENSES/Quokka-MIT.txt`.
