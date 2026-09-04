@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .checkpoint import checkpoint_identity
-from .errors import CheckpointMismatchError, ContractError
 
 if TYPE_CHECKING:
     from .graph.compiler import CompiledSimulation, ResolvedComponentInstance
@@ -131,8 +130,6 @@ class ExecutionRuntime:
             self._environment = None
 
     def run(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
-        from . import _native
-
         self._start_amrex()
         try:
             self._create_amrex_hierarchy()
@@ -141,14 +138,8 @@ class ExecutionRuntime:
                 self._session.initialize()
                 start_step, start_time = 0, 0.0
             else:
-                try:
-                    start_step, start_time = self._session.restore(str(restart))
-                except _native.NativeCheckpointMismatchError as exc:
-                    raise CheckpointMismatchError(str(exc)) from exc
-            try:
-                outcome = self._session.run(stop_time, start_step, start_time)
-            except _native.NativeContractError as exc:
-                raise ContractError(str(exc)) from exc
+                start_step, start_time = self._session.restore(str(restart))
+            outcome = self._session.run(stop_time, start_step, start_time)
             return self._result_from_native(outcome)
         finally:
             self._shutdown_amrex()

@@ -96,23 +96,15 @@ def test_checkpoint_build_identity_mismatch_is_rejected_before_state_read(
 def test_checkpoint_hierarchy_mismatch_is_rejected_before_state_read(
     tmp_path: Path,
 ) -> None:
-    simulation = make_simulation(tmp_path / "source", steering=True)
-    checkpoint = simulation.run(stop_time=0.06).checkpoints[0]
-    metadata_path = checkpoint / "Level_1" / "metadata.json"
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    metadata["coarse_bounds"][0] += 1
-    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    from .test_fatal_errors import run_failure_case
 
-    restarted = make_simulation(tmp_path / "restarted", steering=True)
-    with pytest.raises(CheckpointMismatchError, match="field data were not read"):
-        restarted.run(stop_time=0.1, restart=checkpoint)
+    run_failure_case(tmp_path, "restart_hierarchy", "field data were not read")
 
 
 def test_existing_checkpoint_is_not_overwritten(tmp_path: Path) -> None:
-    output = tmp_path / "run"
-    make_simulation(output, steering=True).run(stop_time=0.06)
-    with pytest.raises(FileExistsError, match="checkpoint already exists"):
-        make_simulation(output, steering=True).run(stop_time=0.06)
+    from .test_fatal_errors import run_failure_case
+
+    run_failure_case(tmp_path, "checkpoint_collision", "checkpoint already exists")
 
 
 def test_two_sequential_runs_share_one_process(tmp_path: Path) -> None:

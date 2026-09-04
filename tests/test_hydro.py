@@ -184,42 +184,6 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
 
 @pytest.mark.amrex
 def test_euler_hllc_rejects_nonperiodic_domain(tmp_path: Path) -> None:
-    dimension = int(build_identity()["dimension"])
-    simulation = qk.Simulation(
-        dimension=dimension,
-        domain=qk.Domain(
-            cells=(16,) * dimension,
-            lower=(0.0,) * dimension,
-            upper=(1.0,) * dimension,
-            periodic=(False,) + (True,) * (dimension - 1),
-        ),
-        amr=qk.AMR(
-            max_level=0,
-            refinement_ratio=2,
-            subcycling=True,
-            max_grid_size=16,
-        ),
-        output_directory=tmp_path,
-    )
-    hydro = simulation.add("org.pyquokka.hydro:euler_hllc")
-    simulation.set_integrator(
-        "org.pyquokka.integrator:ssprk2"
-    )
+    from .test_fatal_errors import run_failure_case
 
-    @simulation.initial_condition(hydro.density)
-    def initialize_density(ctx):
-        for block in ctx.blocks():
-            block.array[...] = 1.0
-
-    @simulation.initial_condition(hydro.momentum)
-    def initialize_momentum(ctx):
-        for block in ctx.blocks():
-            block.array[...] = 0.0
-
-    @simulation.initial_condition(hydro.total_energy)
-    def initialize_energy(ctx):
-        for block in ctx.blocks():
-            block.array[...] = 1.5
-
-    with pytest.raises(RuntimeError, match="invalid timestep"):
-        simulation.run(stop_time=0.01)
+    run_failure_case(tmp_path, "nonperiodic", "periodic boundaries")

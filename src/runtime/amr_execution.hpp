@@ -2,6 +2,8 @@
 // runtime. ABOUTME: Compiled-component dispatch and AMR data motion live here.
 #pragma once
 
+#include <AMReX.H>
+
 #include "graph.hpp"
 
 #include <AMReX_FluxRegister.H>
@@ -21,7 +23,7 @@ namespace pyquokka::runtime {
 
 template <typename Api> Api const &component_api(std::uintptr_t address) {
   if (address == 0) {
-    throw std::invalid_argument("compiled component has no invocation table");
+    amrex::Abort("compiled component has no invocation table");
   }
   auto const &api = *reinterpret_cast<Api const *>(address);
   return api;

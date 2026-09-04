@@ -6,6 +6,8 @@
 static_assert(PYQUOKKA_SOURCE_INTERFACE_VERSION == 1,
               "this plugin source requires PyQuokka source interface v1");
 
+#include <AMReX.H>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -309,12 +311,12 @@ class ParameterLookup {
 public:
   explicit ParameterLookup(Parameters v) : values_(v) {
     if (v.size && !v.data)
-      throw std::invalid_argument("null parameter span");
+      amrex::Abort("null parameter span");
   }
   [[nodiscard]] std::int64_t get(IntegerParameter const &p) const {
     auto const &v = find(p.name());
     if (v.kind != PYQUOKKA_PARAMETER_INT_V1)
-      throw std::invalid_argument("parameter kind mismatch");
+      amrex::Abort("parameter kind mismatch");
     return v.integer;
   }
   [[nodiscard]] amrex::Real get(RealParameter const &p) const {
@@ -323,7 +325,8 @@ public:
       return v.real;
     if (v.kind == PYQUOKKA_PARAMETER_INT_V1)
       return static_cast<amrex::Real>(v.integer);
-    throw std::invalid_argument("parameter kind mismatch");
+    amrex::Abort("parameter kind mismatch");
+    return 0.0;
   }
   template <std::size_t N>
   [[nodiscard]] std::array<amrex::Real, N>
@@ -331,7 +334,7 @@ public:
     auto const &v = find(p.name());
     if (v.kind != PYQUOKKA_PARAMETER_REAL_VECTOR_V1 ||
         v.real_vector.size != N || !v.real_vector.data)
-      throw std::invalid_argument("parameter vector mismatch");
+      amrex::Abort("parameter vector mismatch");
     std::array<amrex::Real, N> r{};
     std::copy_n(v.real_vector.data, N, r.data());
     return r;
@@ -339,7 +342,7 @@ public:
   [[nodiscard]] std::string_view get(SemanticTypeParameter const &p) const {
     auto const &v = find(p.name());
     if (v.kind != PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1 || !v.semantic_type)
-      throw std::invalid_argument("semantic type parameter mismatch");
+      amrex::Abort("semantic type parameter mismatch");
     return v.semantic_type;
   }
   [[nodiscard]] Parameters view() const { return values_; }
@@ -351,12 +354,12 @@ private:
       auto const &v = values_.data[i];
       if (v.name && n == v.name) {
         if (r)
-          throw std::invalid_argument("duplicate parameter");
+          amrex::Abort("duplicate parameter");
         r = &v;
       }
     }
     if (!r)
-      throw std::invalid_argument("missing parameter");
+      amrex::Abort("missing parameter");
     return *r;
   }
   Parameters values_;
@@ -368,7 +371,7 @@ public:
                      Parameters p)
       : reads_(r), fluxes_(f), sources_(s), context_(x), parameters_(p) {
     if ((r.size && !r.data) || (f.size && !f.data) || (s.size && !s.data))
-      throw std::invalid_argument("null resource span");
+      amrex::Abort("null resource span");
   }
   [[nodiscard]] TaskContext const &context() const { return context_; }
   [[nodiscard]] pyquokka::RealCellReadView const &
@@ -382,7 +385,7 @@ public:
   read(Resource const &v) const {
     auto const &n = unique(reads_, v.semantic_type_id());
     if (!n.view.ok())
-      throw std::invalid_argument("invalid read");
+      amrex::Abort("invalid read");
     return n.view;
   }
   [[nodiscard]] pyquokka::RealFaceFluxView const &flux(SemanticType const &v,
@@ -396,7 +399,7 @@ public:
   [[nodiscard]] pyquokka::RealFaceFluxView const &flux(Resource const &v,
                                                        int d) const {
     if (d < 0 || d >= AMREX_SPACEDIM)
-      throw std::invalid_argument("invalid direction");
+      amrex::Abort("invalid direction");
     pyquokka_named_face_flux_view_v1 const *r = nullptr;
     auto id = v.semantic_type_id();
     for (std::size_t i = 0; i < fluxes_.size; ++i) {
@@ -404,12 +407,12 @@ public:
       if (n.semantic_type_id && id == n.semantic_type_id &&
           n.view.direction() == d) {
         if (r)
-          throw std::invalid_argument("duplicate flux");
+          amrex::Abort("duplicate flux");
         r = &n;
       }
     }
     if (!r || !r->view.ok())
-      throw std::invalid_argument("missing flux");
+      amrex::Abort("missing flux");
     return r->view;
   }
   [[nodiscard]] pyquokka::RealCellWriteView const &
@@ -424,7 +427,7 @@ public:
   source(Resource const &v) const {
     auto const &n = unique(sources_, v.semantic_type_id());
     if (!n.view.ok())
-      throw std::invalid_argument("invalid local source");
+      amrex::Abort("invalid local source");
     return n.view;
   }
   template <class H> [[nodiscard]] auto get(H const &h) const {
@@ -441,12 +444,12 @@ private:
       auto const &n = s.data[i];
       if (n.semantic_type_id && id == n.semantic_type_id) {
         if (r)
-          throw std::invalid_argument("duplicate view");
+          amrex::Abort("duplicate view");
         r = &n;
       }
     }
     if (!r)
-      throw std::invalid_argument("missing view");
+      amrex::Abort("missing view");
     return *r;
   }
   CellReads reads_;
@@ -463,7 +466,7 @@ public:
     if (read.values == nullptr || read.component_offset < 0 ||
         read.components <= 0 ||
         read.component_offset + read.components > read.values->nComp()) {
-      throw std::invalid_argument("invalid diagnostic MultiFab read");
+      amrex::Abort("invalid diagnostic MultiFab read");
     }
   }
   [[nodiscard]] amrex::MultiFab const &multifab() const {
@@ -483,7 +486,7 @@ public:
     if ((level.reads.size != 0 && level.reads.data == nullptr) ||
         level.included == nullptr || level.geometry == nullptr ||
         level.cell_volume <= 0) {
-      throw std::invalid_argument("invalid diagnostic level");
+      amrex::Abort("invalid diagnostic level");
     }
   }
   [[nodiscard]] int level() const { return level_->level; }
@@ -494,12 +497,12 @@ public:
       auto const &read = level_->reads.data[index];
       if (read.semantic_type_id != nullptr && id == read.semantic_type_id) {
         if (found != nullptr)
-          throw std::invalid_argument("duplicate diagnostic read");
+          amrex::Abort("duplicate diagnostic read");
         found = &read;
       }
     }
     if (found == nullptr)
-      throw std::invalid_argument("missing diagnostic read");
+      amrex::Abort("missing diagnostic read");
     return MultiFabRead(*found);
   }
   [[nodiscard]] amrex::iMultiFab const &included() const {
@@ -537,7 +540,7 @@ public:
     if (hierarchy.levels.size == 0 || hierarchy.levels.data == nullptr ||
         hierarchy.refinement_ratio <= 0 ||
         (state_size != 0 && state == nullptr)) {
-      throw std::invalid_argument("invalid diagnostic hierarchy");
+      amrex::Abort("invalid diagnostic hierarchy");
     }
   }
   [[nodiscard]] std::size_t level_count() const {
@@ -545,7 +548,7 @@ public:
   }
   [[nodiscard]] DiagnosticLevel level(std::size_t index) const {
     if (index >= level_count())
-      throw std::out_of_range("diagnostic level index");
+      amrex::Abort("diagnostic level index");
     return DiagnosticLevel(hierarchy_->levels.data[index], parameters_.view());
   }
   [[nodiscard]] int refinement_ratio() const {
@@ -554,7 +557,7 @@ public:
   template <class State> [[nodiscard]] State load_state() const {
     static_assert(std::is_trivially_copyable_v<State>);
     if (state_ == nullptr || state_size_ != sizeof(State))
-      throw std::invalid_argument("diagnostic state type mismatch");
+      amrex::Abort("diagnostic state type mismatch");
     State value;
     std::memcpy(&value, state_, sizeof(State));
     return value;
@@ -562,7 +565,7 @@ public:
   template <class State> void store_state(State const &value) const {
     static_assert(std::is_trivially_copyable_v<State>);
     if (state_ == nullptr || state_size_ != sizeof(State))
-      throw std::invalid_argument("diagnostic state type mismatch");
+      amrex::Abort("diagnostic state type mismatch");
     std::memcpy(state_, &value, sizeof(State));
   }
   template <class H> [[nodiscard]] auto get(H const &handle) const {
@@ -910,7 +913,7 @@ public:
     state_size_ = sizeof(State);
     initialize_state_ = [initial](Parameters, std::span<std::byte> bytes) {
       if (bytes.size() != sizeof(State))
-        throw std::invalid_argument("diagnostic state size mismatch");
+        amrex::Abort("diagnostic state size mismatch");
       std::memcpy(bytes.data(), &initial, sizeof(State));
     };
     return *this;
@@ -1052,36 +1055,36 @@ private:
   }
   Task const &operator_task(TaskContext const &x) const {
     if (!x.task_id)
-      throw std::invalid_argument("missing task id");
+      amrex::Abort("missing task id");
     Task const *r = nullptr;
     for (auto const &t : tasks_)
       if (t.id_ == x.task_id) {
         if (r)
-          throw std::invalid_argument("duplicate task id");
+          amrex::Abort("duplicate task id");
         r = &t;
       }
     if (!r)
-      throw std::invalid_argument("unknown task id");
+      amrex::Abort("unknown task id");
     return *r;
   }
   amrex::Real invoke_timestep(CellReads r, TaskContext x, Parameters p) const {
     auto const &t = operator_task(x);
     if (!t.timestep_)
-      throw std::invalid_argument("missing timestep callback");
+      amrex::Abort("missing timestep callback");
     return t.timestep_(OperatorInvocation(r, {}, {}, x, p));
   }
   int invoke_rhs(CellReads r, FaceFluxes f, CellSources s, TaskContext x,
                  Parameters p) const {
     auto const &t = operator_task(x);
     if (!t.evaluate_rhs_)
-      throw std::invalid_argument("missing right-hand-side callback");
+      amrex::Abort("missing right-hand-side callback");
     return t.evaluate_rhs_(OperatorInvocation(r, f, s, x, p));
   }
   int invoke_initialize_diagnostic_state(Parameters parameters, void *state,
                                          std::size_t state_size) const {
     if (state_size != diagnostic_state_size_ ||
         (state_size != 0 && state == nullptr))
-      throw std::invalid_argument("diagnostic state size mismatch");
+      amrex::Abort("diagnostic state size mismatch");
     if (diagnostic_initialize_state_) {
       diagnostic_initialize_state_(parameters,
                                    {static_cast<std::byte *>(state),
@@ -1097,42 +1100,42 @@ private:
     for (auto const &x : tasks_)
       if (x.diagnostic_) {
         if (t)
-          throw std::invalid_argument("multiple diagnostic callbacks");
+          amrex::Abort("multiple diagnostic callbacks");
         t = &x;
       }
     if (!t)
-      throw std::invalid_argument("missing diagnostic callback");
+      amrex::Abort("missing diagnostic callback");
     if (state_size != diagnostic_state_size_ ||
         result_count != diagnostic_result_names_.size() ||
         (result_count != 0 && results == nullptr))
-      throw std::invalid_argument("diagnostic output size mismatch");
+      amrex::Abort("diagnostic output size mismatch");
     std::vector<std::byte> next_state(state_size);
     if (state_size != 0) {
       if (state == nullptr)
-        throw std::invalid_argument("null diagnostic state");
+        amrex::Abort("null diagnostic state");
       std::memcpy(next_state.data(), state, state_size);
     }
     auto const values = t->diagnostic_(DiagnosticInvocation(
         hierarchy, parameters, next_state.empty() ? nullptr : next_state.data(),
         next_state.size()));
     if (values.entries().size() != result_count)
-      throw std::invalid_argument("diagnostic returned the wrong result count");
+      amrex::Abort("diagnostic returned the wrong result count");
     std::vector<bool> assigned(result_count, false);
     std::vector<amrex::Real> lowered(result_count);
     for (auto const &[name, value] : values.entries()) {
       auto const found = std::find(diagnostic_result_names_.begin(),
                                    diagnostic_result_names_.end(), name);
       if (found == diagnostic_result_names_.end())
-        throw std::invalid_argument("diagnostic returned an unknown result");
+        amrex::Abort("diagnostic returned an unknown result");
       auto const index = static_cast<std::size_t>(
           std::distance(diagnostic_result_names_.begin(), found));
       if (assigned[index])
-        throw std::invalid_argument("diagnostic returned a duplicate result");
+        amrex::Abort("diagnostic returned a duplicate result");
       assigned[index] = true;
       lowered[index] = value;
     }
     if (std::find(assigned.begin(), assigned.end(), false) != assigned.end())
-      throw std::invalid_argument("diagnostic omitted a result");
+      amrex::Abort("diagnostic omitted a result");
     if (state_size != 0)
       std::memcpy(state, next_state.data(), state_size);
     std::copy(lowered.begin(), lowered.end(), results);
@@ -1191,28 +1194,48 @@ template <class Tag> struct TypedAdapter {
   static amrex::Real timestep(CellReads r, TaskContext x,
                               Parameters p) noexcept {
     try {
-      return component ? component->invoke_timestep(r, x, p) : -1;
+      if (!component)
+        amrex::Abort("unbound plugin timestep callback");
+      return component->invoke_timestep(r, x, p);
+    } catch (std::exception const &error) {
+      amrex::Abort(std::string("plugin timestep callback failed: ") +
+                   error.what());
     } catch (...) {
-      return -1;
+      amrex::Abort("plugin timestep callback failed with an unknown exception");
     }
+    return -1;
   }
   static int evaluate_rhs(CellReads r, FaceFluxes f, CellSources s,
                           TaskContext x, Parameters p) noexcept {
     try {
-      return component ? component->invoke_rhs(r, f, s, x, p) : 1;
+      if (!component)
+        amrex::Abort("unbound plugin right-hand-side callback");
+      return component->invoke_rhs(r, f, s, x, p);
+    } catch (std::exception const &error) {
+      amrex::Abort(std::string("plugin right-hand-side callback failed: ") +
+                   error.what());
     } catch (...) {
-      return 1;
+      amrex::Abort(
+          "plugin right-hand-side callback failed with an unknown exception");
     }
+    return 1;
   }
   static int initialize_diagnostic_state(Parameters parameters, void *state,
                                          std::size_t state_size) noexcept {
     try {
-      return component ? component->invoke_initialize_diagnostic_state(
-                             parameters, state, state_size)
-                       : 1;
+      if (!component)
+        amrex::Abort("unbound diagnostic initialization callback");
+      return component->invoke_initialize_diagnostic_state(parameters, state,
+                                                           state_size);
+    } catch (std::exception const &error) {
+      amrex::Abort(
+          std::string("plugin diagnostic initialization callback failed: ") +
+          error.what());
     } catch (...) {
-      return 1;
+      amrex::Abort("plugin diagnostic initialization callback failed with an "
+                   "unknown exception");
     }
+    return 1;
   }
   static int
   evaluate_diagnostic(pyquokka_diagnostic_hierarchy_v1 const *hierarchy,
@@ -1220,14 +1243,19 @@ template <class Tag> struct TypedAdapter {
                       std::size_t state_size, amrex::Real *results,
                       std::size_t result_count) noexcept {
     try {
-      return component && hierarchy
-                 ? component->invoke_diagnostic(*hierarchy, parameters, state,
-                                                state_size, results,
-                                                result_count)
-                 : 1;
+      if (!component || !hierarchy)
+        amrex::Abort("invalid diagnostic callback binding");
+      return component->invoke_diagnostic(*hierarchy, parameters, state,
+                                          state_size, results, result_count);
+    } catch (std::exception const &error) {
+      amrex::Abort(
+          std::string("plugin diagnostic evaluation callback failed: ") +
+          error.what());
     } catch (...) {
-      return 1;
+      amrex::Abort("plugin diagnostic evaluation callback failed with an "
+                   "unknown exception");
     }
+    return 1;
   }
   static int expand(int max_level, int refinement_ratio, int subcycling,
                     GraphBuilder *builder) noexcept {

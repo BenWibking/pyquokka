@@ -3,24 +3,33 @@
 
 #include <AMReX.H>
 
-#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace pyquokka::runtime {
 
 RuntimeEnvironment::RuntimeEnvironment(int max_grid_size) {
-  if (max_grid_size <= 0) {
-    throw std::invalid_argument("AMR maximum grid size must be positive");
-  }
   if (amrex::Initialized()) {
+    saved_throw_exception_ = amrex::system::throw_exception;
+    saved_error_handler_ = amrex::system::error_handler;
+    amrex::system::throw_exception = false;
+    amrex::SetErrorHandler(nullptr);
+    active_ = true;
+    if (max_grid_size <= 0) {
+      amrex::Abort("AMR maximum grid size must be positive");
+    }
     return;
+  }
+  amrex::system::throw_exception = false;
+  amrex::SetErrorHandler(nullptr);
+  if (max_grid_size <= 0) {
+    amrex::Abort("AMR maximum grid size must be positive");
   }
   std::vector<std::string> arguments{
       "pyquokka",
       "amrex.verbose=0",
       "tiny_profiler.enabled=0",
-      "amrex.throw_exception=1",
+      "amrex.throw_exception=0",
       "amrex.signal_handling=0",
       "amr.max_grid_size=" + std::to_string(max_grid_size),
       "amr.blocking_factor=1",
@@ -35,16 +44,28 @@ RuntimeEnvironment::RuntimeEnvironment(int max_grid_size) {
   int argc = static_cast<int>(arguments.size());
   char **argv = pointers.data();
   amrex::Initialize(argc, argv);
+  amrex::system::throw_exception = false;
+  amrex::SetErrorHandler(nullptr);
   owns_runtime_ = true;
+  active_ = true;
 }
 
 RuntimeEnvironment::~RuntimeEnvironment() { close(); }
 
 void RuntimeEnvironment::close() {
-  if (owns_runtime_ && amrex::Initialized()) {
-    amrex::Finalize();
+  if (!active_) {
+    return;
+  }
+  if (amrex::Initialized()) {
+    if (owns_runtime_) {
+      amrex::Finalize();
+    } else {
+      amrex::system::throw_exception = saved_throw_exception_;
+      amrex::SetErrorHandler(saved_error_handler_);
+    }
   }
   owns_runtime_ = false;
+  active_ = false;
 }
 
 bool RuntimeEnvironment::owns_runtime() const noexcept { return owns_runtime_; }

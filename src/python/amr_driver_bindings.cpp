@@ -27,8 +27,7 @@ template <typename T>
 std::array<T, AMREX_SPACEDIM> fixed_array(py::handle value, char const *name) {
   auto values = py::cast<std::vector<T>>(value);
   if (values.size() != AMREX_SPACEDIM) {
-    throw std::runtime_error(std::string(name) +
-                             " does not match the compiled dimension");
+    amrex::Abort(std::string(name) + " does not match the compiled dimension");
   }
   std::array<T, AMREX_SPACEDIM> result{};
   std::copy(values.begin(), values.end(), result.begin());
@@ -63,8 +62,9 @@ std::optional<RefinementBinding> refinement_binding(py::handle compiled) {
                                callback};
     }
   }
-  throw std::runtime_error("refinement field has no cell-state binding: " +
-                           semantic_type_id);
+  amrex::Abort("refinement field has no cell-state binding: " +
+               semantic_type_id);
+  return {};
 }
 
 std::vector<InitializerBinding> initializer_bindings(py::handle compiled) {
@@ -88,8 +88,8 @@ std::vector<InitializerBinding> initializer_bindings(py::handle compiled) {
       }
     }
     if (!found) {
-      throw std::runtime_error("initial condition has no cell-state binding: " +
-                               semantic_type_id);
+      amrex::Abort("initial condition has no cell-state binding: " +
+                   semantic_type_id);
     }
   }
   return result;
@@ -241,9 +241,10 @@ private:
         py::arg("blocks") = blocks);
     try {
       initializer.callback(context);
+    } catch (std::exception const &error) {
+      amrex::Abort(std::string("Python mesh callback failed: ") + error.what());
     } catch (...) {
-      context.attr("invalidate")();
-      throw;
+      amrex::Abort("Python mesh callback failed with an unknown exception");
     }
     context.attr("invalidate")();
   }
@@ -281,7 +282,7 @@ private:
       auto const info = mask.request();
       if (info.ndim != AMREX_SPACEDIM ||
           info.itemsize != static_cast<py::ssize_t>(sizeof(bool))) {
-        throw std::runtime_error("refinement mask has an invalid shape");
+        amrex::Abort("refinement mask has an invalid shape");
       }
       auto const *data = static_cast<bool const *>(info.ptr);
       for (amrex::BoxIterator cell(domain); cell.ok(); ++cell) {
@@ -298,9 +299,10 @@ private:
           tags.setVal(amrex::TagBox::SET, amrex::Box(index, index), 0);
         }
       }
+    } catch (std::exception const &error) {
+      amrex::Abort(std::string("Python mesh callback failed: ") + error.what());
     } catch (...) {
-      context.attr("invalidate")();
-      throw;
+      amrex::Abort("Python mesh callback failed with an unknown exception");
     }
     context.attr("invalidate")();
   }
@@ -366,8 +368,7 @@ private:
         auto const valid = iterator.validbox();
         if (info.ndim != AMREX_SPACEDIM ||
             info.itemsize != static_cast<py::ssize_t>(sizeof(bool))) {
-          throw std::runtime_error(
-              "refinement block mask has an invalid shape");
+          amrex::Abort("refinement block mask has an invalid shape");
         }
         auto tag_values = tags.array(iterator);
         for (amrex::BoxIterator cell(valid); cell.ok(); ++cell) {
@@ -385,9 +386,10 @@ private:
           }
         }
       }
+    } catch (std::exception const &error) {
+      amrex::Abort(std::string("Python mesh callback failed: ") + error.what());
     } catch (...) {
-      context.attr("invalidate")();
-      throw;
+      amrex::Abort("Python mesh callback failed with an unknown exception");
     }
     context.attr("invalidate")();
   }

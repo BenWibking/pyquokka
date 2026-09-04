@@ -60,13 +60,14 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
 
   if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0) ||
       !periodic_domain(context)) {
-    return -1.0;
+    amrex::Abort(
+        "hydro requires valid gamma, CFL in (0, 1], and periodic boundaries");
   }
 
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
     if (!(context.dx[direction] > 0.0)) {
-      return -1.0;
+      amrex::Abort("hydro cell spacing must be positive");
     }
     minimum_spacing = amrex::min(minimum_spacing, context.dx[direction]);
   }
@@ -75,13 +76,13 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   auto const &momentum_view = invocation.read(momentum);
   auto const &energy_view = invocation.read(energy);
   if (!valid_views(density_view, momentum_view, energy_view)) {
-    return -1.0;
+    amrex::Abort("invalid hydro state views");
   }
 
   auto valid = density_view.region();
   valid.grow(-reconstruction_ghost_cells);
   if (!valid.ok()) {
-    return -1.0;
+    amrex::Abort("invalid hydro stencil region");
   }
 
   auto const rho = density_view.array();
@@ -109,7 +110,7 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
 
   amrex::Real const maximum_signal = amrex::get<0>(reduce_data.value());
   if (!(maximum_signal > 0.0) || !std::isfinite(maximum_signal)) {
-    return -1.0;
+    amrex::Abort("hydro state produced an invalid signal speed");
   }
 
   return cfl * minimum_spacing / maximum_signal;
@@ -126,14 +127,14 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
   auto const &context = invocation.context();
   if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0) ||
       context.dt < 0.0 || !periodic_domain(context)) {
-    return 1;
+    amrex::Abort("invalid hydro parameters, timestep, or periodic boundaries");
   }
 
   auto const &density_view = invocation.read(density);
   auto const &momentum_view = invocation.read(momentum);
   auto const &energy_view = invocation.read(energy);
   if (!valid_views(density_view, momentum_view, energy_view)) {
-    return 1;
+    amrex::Abort("invalid hydro state views");
   }
 
   auto const rho = density_view.array();
@@ -153,7 +154,7 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
         energy_flux_view.region() != density_flux_view.region() ||
         !density_view.region().contains(
             amrex::grow(valid, reconstruction_ghost_cells))) {
-      return 1;
+      amrex::Abort("invalid hydro face-flux views");
     }
 
     auto const mass_flux = density_flux_view.array();

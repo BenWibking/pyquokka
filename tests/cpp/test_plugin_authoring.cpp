@@ -1,5 +1,6 @@
 #include <pyquokka/source/v1/plugin.hpp>
 
+#include "runtime_environment.hpp"
 #include <cassert>
 #include <cstring>
 #include <limits>
@@ -15,6 +16,7 @@ struct SecondComponent;
 struct IntegratorComponent;
 struct DiagnosticComponent;
 
+bool throw_rhs = false;
 int first_advances = 0;
 int second_advances = 0;
 
@@ -43,6 +45,8 @@ Plugin definition() {
                   return call.get(cfl);
                 })
                 .evaluate_rhs([](OperatorInvocation const &) {
+                  if (throw_rhs)
+                    throw std::runtime_error("injected plugin exception");
                   ++first_advances;
                   return 0;
                 }))
@@ -123,7 +127,10 @@ int append_node(void *context, GraphNode const *node) {
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  std::string const failure = argc > 1 ? argv[1] : "";
+  pyquokka::runtime::RuntimeEnvironment environment(32);
+  throw_rhs = failure == "callback_exception";
   std::vector<pyquokka_component_v1> components;
   auto plugin = definition();
   plugin.visit_components([&](pyquokka_component_v1 const &component) {
@@ -199,16 +206,19 @@ int main() {
 
   context.task_id = "second";
   assert(first_api.dt_constraint({}, context, {}) == 7.0);
-  context.task_id = "unknown";
-  assert(first_api.dt_constraint({}, context, {}) < 0.0);
-  assert(first_api.evaluate_rhs({}, {}, {}, context, {}) != 0);
-  context.task_id = nullptr;
-  assert(first_api.dt_constraint({}, context, {}) < 0.0);
-
-  parameter.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V1;
-  context.task_id = "shared";
-  assert(first_api.dt_constraint({}, context, parameters) < 0.0);
-
+  if (failure == "unknown_task") {
+    context.task_id = "unknown";
+    first_api.evaluate_rhs({}, {}, {}, context, {});
+  }
+  if (failure == "missing_task") {
+    context.task_id = nullptr;
+    first_api.dt_constraint({}, context, {});
+  }
+  if (failure == "parameter_kind") {
+    parameter.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V1;
+    context.task_id = "shared";
+    first_api.dt_constraint({}, context, parameters);
+  }
   auto const &integrator_api = *static_cast<pyquokka_integrator_api_v1 const *>(
       components[2].component_api);
   NodeCapture nodes;
@@ -249,8 +259,9 @@ int main() {
   assert(diagnostic_api.initialize_state({}, &diagnostic_state,
                                          sizeof(diagnostic_state)) == 0);
   assert(diagnostic_state == 0.0);
-  assert(diagnostic_api.evaluate(nullptr, {}, &diagnostic_state,
-                                 sizeof(diagnostic_state), nullptr, 0) != 0);
+  if (failure == "diagnostic_state") {
+    diagnostic_api.initialize_state({}, &diagnostic_state, 0);
+  }
 
   bool rejected_timestep = false;
   try {
@@ -268,4 +279,7 @@ int main() {
     rejected_timestep = true;
   }
   assert(rejected_timestep);
+  if (!failure.empty()) {
+    std::cout << "FATAL_CASE_RETURNED" << std::endl;
+  }
 }

@@ -3,6 +3,7 @@
 // data.
 #include "checkpoint.hpp"
 
+#include <AMReX.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_VisMF.H>
 
@@ -48,13 +49,12 @@ std::string read_text(Path const &path) {
 void write_text(Path const &path, std::string_view value) {
   std::ofstream stream(path, std::ios::binary | std::ios::trunc);
   if (!stream) {
-    throw std::runtime_error("could not create checkpoint metadata " +
-                             path.string());
+    amrex::Abort("could not create checkpoint metadata " + path.string());
   }
   stream << value << '\n';
+  stream.close();
   if (!stream) {
-    throw std::runtime_error("could not write checkpoint metadata " +
-                             path.string());
+    amrex::Abort("could not write checkpoint metadata " + path.string());
   }
 }
 
@@ -351,63 +351,60 @@ CheckpointManager::CheckpointManager(std::filesystem::path output_directory,
       software_manifest_(std::move(software_manifest)),
       simulation_plan_(std::move(simulation_plan)) {
   if (output_directory_.empty()) {
-    throw std::invalid_argument("checkpoint output must be configured");
+    amrex::Abort("checkpoint output must be configured");
   }
 }
 
 std::filesystem::path
 CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
                          amrex::MultiFab const &coarse_state,
-                         CheckpointPayload const &payload) {
+                         CheckpointPayload const &payload) try {
   std::ostringstream name;
   name << "chk" << std::setw(5) << std::setfill('0') << coarse_step;
   Path const destination = output_directory_ / name.str();
 
-  int collision = std::filesystem::exists(destination) ? 1 : 0;
-  amrex::ParallelDescriptor::ReduceIntMax(collision);
-  if (collision != 0) {
-    throw CheckpointExists("checkpoint already exists: " +
-                           destination.string());
-  }
-
-  int metadata_failed = 0;
-  std::string metadata_error;
   if (amrex::ParallelDescriptor::IOProcessor()) {
-    try {
-      std::filesystem::create_directories(output_directory_);
-      std::filesystem::create_directory(destination);
-      for (int level = 0; level < hierarchy.level_count(); ++level) {
-        auto const directory = destination / ("Level_" + std::to_string(level));
-        std::filesystem::create_directory(directory);
-        write_json(directory / "metadata.json",
-                   expected_level_metadata(hierarchy, level).canonical());
-        std::ofstream boxes(directory / "BoxArray");
-        if (!boxes) {
-          throw std::runtime_error("could not write checkpoint grid layout");
-        }
-        hierarchy.box_array(level).writeOn(boxes);
-      }
-      CheckpointHeader const header{coarse_step, hierarchy.finest_level(), 0,
-                                    time};
-      write_json(destination / "Header.json", header.canonical());
-      write_json(destination / "SoftwareManifest.json", software_manifest_);
-      write_json(destination / "SimulationPlan.json", simulation_plan_);
-      write_json(destination / "Diagnostics.json", payload.diagnostics);
-      write_json(destination / "DiagnosticState.json",
-                 diagnostic_state_value(payload.diagnostic_state));
-      write_text(destination / "SteeringLog.jsonl",
-                 encode_steering_log(payload.steering_log));
-    } catch (std::exception const &error) {
-      metadata_failed = 1;
-      metadata_error = error.what();
+    std::error_code error;
+    std::filesystem::create_directories(output_directory_, error);
+    if (error) {
+      amrex::Abort("could not create checkpoint output directory: " +
+                   error.message());
     }
+    bool const created = std::filesystem::create_directory(destination, error);
+    if (error) {
+      amrex::Abort("could not create checkpoint directory: " + error.message());
+    }
+    if (!created) {
+      amrex::Abort("checkpoint already exists: " + destination.string());
+    }
+    for (int level = 0; level < hierarchy.level_count(); ++level) {
+      auto const directory = destination / ("Level_" + std::to_string(level));
+      std::filesystem::create_directory(directory, error);
+      if (error) {
+        amrex::Abort("could not create checkpoint level directory: " +
+                     error.message());
+      }
+      write_json(directory / "metadata.json",
+                 expected_level_metadata(hierarchy, level).canonical());
+      std::ofstream boxes(directory / "BoxArray");
+      hierarchy.box_array(level).writeOn(boxes);
+      boxes.close();
+      if (!boxes) {
+        amrex::Abort("could not write checkpoint grid layout");
+      }
+    }
+    CheckpointHeader const header{coarse_step, hierarchy.finest_level(), 0,
+                                  time};
+    write_json(destination / "Header.json", header.canonical());
+    write_json(destination / "SoftwareManifest.json", software_manifest_);
+    write_json(destination / "SimulationPlan.json", simulation_plan_);
+    write_json(destination / "Diagnostics.json", payload.diagnostics);
+    write_json(destination / "DiagnosticState.json",
+               diagnostic_state_value(payload.diagnostic_state));
+    write_text(destination / "SteeringLog.jsonl",
+               encode_steering_log(payload.steering_log));
   }
-  amrex::ParallelDescriptor::ReduceIntMax(metadata_failed);
-  if (metadata_failed != 0) {
-    throw std::runtime_error(metadata_error.empty()
-                                 ? "checkpoint metadata creation failed"
-                                 : metadata_error);
-  }
+  // Success synchronization: field writers need the directories created above.
   amrex::ParallelDescriptor::Barrier();
 
   amrex::VisMF::Write(coarse_state,
@@ -421,6 +418,12 @@ CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
   amrex::ParallelDescriptor::Barrier();
   written_paths_.push_back(destination);
   return destination;
+} catch (std::exception const &error) {
+  amrex::Abort(std::string("checkpoint write failed: ") + error.what());
+  return {};
+} catch (...) {
+  amrex::Abort("checkpoint write failed with an unknown exception");
+  return {};
 }
 
 std::vector<std::filesystem::path> const &

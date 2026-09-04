@@ -3,6 +3,8 @@
 // pybind11.
 #include "execution_runtime.hpp"
 
+#include <AMReX.H>
+
 #include "amr_execution.hpp"
 
 #include <AMReX_ParallelDescriptor.H>
@@ -63,7 +65,7 @@ void broadcast_value(compiler::Value &value) {
       value = compiler::Value::Object{};
       break;
     default:
-      throw std::runtime_error("invalid broadcast runtime value kind");
+      amrex::Abort("invalid broadcast runtime value kind");
     }
   }
   switch (kind) {
@@ -126,7 +128,7 @@ void broadcast_value(compiler::Value &value) {
     break;
   }
   default:
-    throw std::runtime_error("invalid broadcast runtime value kind");
+    amrex::Abort("invalid broadcast runtime value kind");
   }
 }
 
@@ -151,14 +153,15 @@ double real_value(compiler::Value const &value, std::string_view name) {
   if (auto const *integer = std::get_if<std::int64_t>(&value.storage)) {
     return static_cast<double>(*integer);
   }
-  throw std::invalid_argument(std::string(name) + " must be numeric");
+  amrex::Abort(std::string(name) + " must be numeric");
+  return 0.0;
 }
 
 int integer_value(compiler::Value const &value, std::string_view name) {
   auto const *integer = std::get_if<std::int64_t>(&value.storage);
   if (integer == nullptr || *integer < std::numeric_limits<int>::min() ||
       *integer > std::numeric_limits<int>::max()) {
-    throw std::invalid_argument(std::string(name) + " must be an integer");
+    amrex::Abort(std::string(name) + " must be an integer");
   }
   return static_cast<int>(*integer);
 }
@@ -279,7 +282,7 @@ std::string command_name(SteeringCommandKind kind) {
   case SteeringCommandKind::RequestStop:
     return "RequestStop";
   }
-  throw std::runtime_error("unknown steering command kind");
+  amrex::Abort("unknown steering command kind");
 }
 
 compiler::Value diagnostic_value(DiagnosticRecord const &record) {
@@ -338,7 +341,7 @@ compiler::Value const &member(compiler::Value const &value,
                               std::string const &name) {
   auto const *object = std::get_if<compiler::Value::Object>(&value.storage);
   if (object == nullptr || !object->contains(name)) {
-    throw std::runtime_error("checkpoint value has no " + name);
+    amrex::Abort("checkpoint value has no " + name);
   }
   return object->at(name);
 }
@@ -346,21 +349,22 @@ compiler::Value const &member(compiler::Value const &value,
 std::string string_value(compiler::Value const &value, std::string_view name) {
   auto const *text = std::get_if<std::string>(&value.storage);
   if (text == nullptr) {
-    throw std::runtime_error(std::string(name) + " must be a string");
+    amrex::Abort(std::string(name) + " must be a string");
   }
   return *text;
 }
 
 std::vector<std::byte> bytes_from_hex(std::string const &hex) {
   if (hex.size() % 2 != 0) {
-    throw std::runtime_error("checkpoint diagnostic state has invalid hex");
+    amrex::Abort("checkpoint diagnostic state has invalid hex");
   }
   auto digit = [](char value) -> unsigned int {
     if (value >= '0' && value <= '9')
       return static_cast<unsigned int>(value - '0');
     if (value >= 'a' && value <= 'f')
       return static_cast<unsigned int>(value - 'a' + 10);
-    throw std::runtime_error("checkpoint diagnostic state has invalid hex");
+    amrex::Abort("checkpoint diagnostic state has invalid hex");
+    return 0;
   };
   std::vector<std::byte> result(hex.size() / 2);
   for (std::size_t index = 0; index < result.size(); ++index) {
@@ -380,7 +384,7 @@ DiagnosticRecord diagnostic_record(compiler::Value const &value) {
   auto const *values =
       std::get_if<compiler::Value::Object>(&member(value, "values").storage);
   if (values == nullptr) {
-    throw std::runtime_error("diagnostic values must be an object");
+    amrex::Abort("diagnostic values must be an object");
   }
   for (auto const &[name, item] : *values) {
     result.values.emplace(name, real_value(item, "diagnostic result"));
@@ -414,7 +418,7 @@ SteeringEvent steering_event(compiler::Value const &value) {
   } else if (command == "RequestStop") {
     result.kind = SteeringCommandKind::RequestStop;
   } else {
-    throw std::runtime_error("checkpoint contains unknown steering command");
+    amrex::Abort("checkpoint contains unknown steering command");
   }
   return result;
 }
@@ -462,19 +466,19 @@ RunSession::RunSession(compiler::ExecutionPlan const &plan,
           static_cast<std::size_t>(hierarchy.maximum_level() + 1), 0),
       plot_interval_(plot_interval) {
   if (plot_interval_ == 0 || plot_interval_ < -1) {
-    throw std::invalid_argument("plot interval must be positive or disabled");
+    amrex::Abort("plot interval must be positive or disabled");
   }
   for (auto const &parameter : plan_.parameters) {
     auto key = ParameterKey{parameter.instance_id, parameter.name};
     if (!parameters_.emplace(std::move(key), parameter).second) {
-      throw std::invalid_argument("duplicate runtime parameter binding");
+      amrex::Abort("duplicate runtime parameter binding");
     }
   }
   validate();
   verify_plan_consensus();
 }
 
-void RunSession::initialize() {
+void RunSession::initialize() try {
   diagnostics_.clear();
   dt_history_.clear();
   steering_log_.clear();
@@ -489,10 +493,14 @@ void RunSession::initialize() {
       record_diagnostics(node.invocations, 0, 0.0);
     }
   }
+} catch (std::exception const &error) {
+  amrex::Abort(std::string("PyQuokka initialization failed: ") + error.what());
+} catch (...) {
+  amrex::Abort("PyQuokka initialization failed with an unknown exception");
 }
 
 std::pair<int, double>
-RunSession::restore(std::filesystem::path const &checkpoint) {
+RunSession::restore(std::filesystem::path const &checkpoint) try {
   RestartRecord const record = checkpoint_manager_.inspect(checkpoint);
 
   std::vector<DiagnosticRecord> diagnostics;
@@ -509,48 +517,41 @@ RunSession::restore(std::filesystem::path const &checkpoint) {
     auto const state_sizes = diagnostic_state_sizes();
     for (auto const &diagnostic : diagnostics) {
       if (!state_sizes.contains(diagnostic.instance_id)) {
-        throw std::runtime_error(
-            "checkpoint contains an unknown diagnostic record");
+        amrex::Abort("checkpoint contains an unknown diagnostic record");
       }
     }
     for (auto const &event : steering) {
       if (event.kind == SteeringCommandKind::SetParameter &&
           !parameters_.contains({event.component_id, event.parameter})) {
-        throw std::runtime_error(
-            "checkpoint steering target is not configured");
+        amrex::Abort("checkpoint steering target is not configured");
       }
       if (event.kind == SteeringCommandKind::SetDiagnosticInterval &&
           !parameters_.contains({event.component_id, "every"})) {
-        throw std::runtime_error(
-            "checkpoint diagnostic target is not configured");
+        amrex::Abort("checkpoint diagnostic target is not configured");
       }
     }
 
     for (auto const &[instance_id, encoded] : record.diagnostic_state) {
       auto const found = state_sizes.find(instance_id);
       if (found == state_sizes.end()) {
-        throw std::runtime_error(
-            "checkpoint contains unknown diagnostic state");
+        amrex::Abort("checkpoint contains unknown diagnostic state");
       }
       auto bytes = bytes_from_hex(encoded);
       if (bytes.size() != found->second) {
-        throw std::runtime_error("checkpoint diagnostic state size mismatch");
+        amrex::Abort("checkpoint diagnostic state size mismatch");
       }
       restored_states.emplace(instance_id, std::move(bytes));
     }
     for (auto const &[instance_id, size] : state_sizes) {
       if (!restored_states.contains(instance_id)) {
         if (size != 0) {
-          throw std::runtime_error("checkpoint omits diagnostic state");
+          amrex::Abort("checkpoint omits diagnostic state");
         }
         restored_states.emplace(instance_id, std::vector<std::byte>{});
       }
     }
-  } catch (CheckpointMismatch const &) {
-    throw;
   } catch (std::exception const &error) {
-    throw CheckpointMismatch(std::string(error.what()) +
-                             "; field data were not read");
+    amrex::Abort(std::string(error.what()) + "; field data were not read");
   }
 
   CheckpointManager::restore_fields(checkpoint, hierarchy_, record);
@@ -563,6 +564,12 @@ RunSession::restore(std::filesystem::path const &checkpoint) {
     multiplier *= hierarchy_.refinement_ratio();
   }
   return {record.header.coarse_step, record.header.time};
+} catch (std::exception const &error) {
+  amrex::Abort(std::string("PyQuokka restart failed: ") + error.what());
+  return {};
+} catch (...) {
+  amrex::Abort("PyQuokka restart failed with an unknown exception");
+  return {};
 }
 
 void RunSession::load_restart_history(std::vector<DiagnosticRecord> diagnostics,
@@ -573,15 +580,13 @@ void RunSession::load_restart_history(std::vector<DiagnosticRecord> diagnostics,
     if (event.kind == SteeringCommandKind::SetParameter) {
       auto found = parameters_.find({event.component_id, event.parameter});
       if (found == parameters_.end()) {
-        throw std::runtime_error(
-            "checkpoint steering target is not configured");
+        amrex::Abort("checkpoint steering target is not configured");
       }
       found->second.value = event.new_value;
     } else if (event.kind == SteeringCommandKind::SetDiagnosticInterval) {
       auto found = parameters_.find({event.component_id, "every"});
       if (found == parameters_.end()) {
-        throw std::runtime_error(
-            "checkpoint diagnostic target is not configured");
+        amrex::Abort("checkpoint diagnostic target is not configured");
       }
       found->second.value = event.new_value;
     }
@@ -606,14 +611,14 @@ compiler::Value const &RunSession::parameter(std::string const &component,
                                              std::string const &name) const {
   auto const found = parameters_.find({component, name});
   if (found == parameters_.end()) {
-    throw std::out_of_range("runtime parameter is not configured");
+    amrex::Abort("runtime parameter is not configured");
   }
   return found->second.value;
 }
 
 void RunSession::validate() const {
   if (plan_.bound_nodes.empty()) {
-    throw std::invalid_argument("execution plan carries no bound nodes");
+    amrex::Abort("execution plan carries no bound nodes");
   }
   int required_levels = 0;
   for (auto const &node : plan_.bound_nodes) {
@@ -623,21 +628,21 @@ void RunSession::validate() const {
         auto const &api =
             component_api<pyquokka_operator_api_v1>(invocation.api_address);
         if (api.dt_constraint == nullptr || api.evaluate_rhs == nullptr) {
-          throw std::invalid_argument("operator registered an incomplete API");
+          amrex::Abort("operator registered an incomplete API");
         }
       } else if (node.op == compiler::NodeOp::Diagnostics) {
         validate_diagnostic_api(invocation.api_address);
         if (diagnostic_interval(invocation.instance_id) <= 0) {
-          throw std::invalid_argument("diagnostic interval must be positive");
+          amrex::Abort("diagnostic interval must be positive");
         }
       }
     }
   }
   if (hierarchy_.level_count() != required_levels) {
-    throw std::invalid_argument("session must carry one state per plan level");
+    amrex::Abort("session must carry one state per plan level");
   }
   if (!callbacks_.steering_commands) {
-    throw std::invalid_argument("steering callback adapter is required");
+    amrex::Abort("steering callback adapter is required");
   }
 }
 
@@ -648,24 +653,21 @@ void RunSession::verify_plan_consensus() const {
   int mismatch = root_hash == plan_hash_ ? 0 : 1;
   amrex::ParallelDescriptor::ReduceIntMax(mismatch);
   if (mismatch != 0) {
-    throw std::runtime_error("MPI ranks constructed different plan hashes");
+    amrex::Abort("MPI ranks constructed different plan hashes");
   }
 }
 
 void RunSession::handle_safe_point(int step, double time,
                                    std::string const &safe_point) {
   std::vector<SteeringCommand> commands;
-  std::string callback_error;
   if (amrex::ParallelDescriptor::IOProcessor()) {
     try {
       commands = callbacks_.steering_commands(step, time, safe_point);
     } catch (std::exception const &error) {
-      callback_error = error.what();
+      amrex::Abort(std::string("steering callback failed: ") + error.what());
+    } catch (...) {
+      amrex::Abort("steering callback failed with an unknown exception");
     }
-  }
-  broadcast_string(callback_error);
-  if (!callback_error.empty()) {
-    throw std::runtime_error("steering callback failed: " + callback_error);
   }
   broadcast_commands(commands);
   for (auto const &command : commands) {
@@ -683,18 +685,15 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
   case SteeringCommandKind::SetParameter: {
     auto found = parameters_.find({command.component_id, command.parameter});
     if (found == parameters_.end()) {
-      throw compiler::ContractFailure(
-          "steering target is not in this simulation");
+      amrex::Abort("steering target is not in this simulation");
     }
     if (!found->second.mutable_at || *found->second.mutable_at != safe_point) {
-      throw compiler::ContractFailure(command.component_id + "." +
-                                      command.parameter + " is immutable at " +
-                                      safe_point);
+      amrex::Abort(command.component_id + "." + command.parameter +
+                   " is immutable at " + safe_point);
     }
     if (!value_matches_kind(command.value, found->second.kind)) {
-      throw compiler::ContractFailure(
-          command.component_id + "." + command.parameter +
-          " does not match declared kind " + found->second.kind);
+      amrex::Abort(command.component_id + "." + command.parameter +
+                   " does not match declared kind " + found->second.kind);
     }
     event.old_value = found->second.value;
     event.new_value = command.value;
@@ -715,16 +714,15 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
                       });
     }
     if (!is_diagnostic) {
-      throw compiler::ContractFailure(command.component_id +
-                                      " is not a configured diagnostic");
+      amrex::Abort(command.component_id + " is not a configured diagnostic");
     }
     int const every = integer_value(command.value, "diagnostic interval");
     if (every <= 0) {
-      throw compiler::ContractFailure("diagnostic interval must be positive");
+      amrex::Abort("diagnostic interval must be positive");
     }
     auto found = parameters_.find({command.component_id, "every"});
     if (found == parameters_.end()) {
-      throw compiler::ContractFailure("diagnostic interval is not configured");
+      amrex::Abort("diagnostic interval is not configured");
     }
     event.parameter = "every";
     event.old_value = found->second.value;
@@ -808,7 +806,7 @@ void RunSession::record_diagnostics(
         runtime_parameters(parameters_, invocation.instance_id);
     auto state = diagnostic_states_.find(invocation.instance_id);
     if (state == diagnostic_states_.end()) {
-      throw std::runtime_error("diagnostic state is not initialized");
+      amrex::Abort("diagnostic state is not initialized");
     }
     auto values = evaluate_diagnostic(invocation, states, geometries,
                                       hierarchy_.refinement_ratio(),
@@ -817,14 +815,23 @@ void RunSession::record_diagnostics(
                             std::move(values)};
     diagnostics_.push_back(record);
     if (amrex::ParallelDescriptor::IOProcessor()) {
-      std::filesystem::create_directories(output_directory_);
+      std::error_code error;
+      std::filesystem::create_directories(output_directory_, error);
+      if (error) {
+        amrex::Abort("could not create diagnostic output directory: " +
+                     error.message());
+      }
       auto const mode =
           diagnostics_.size() == 1 ? std::ios::trunc : std::ios::app;
       std::ofstream stream(output_directory_ / "diagnostics.jsonl", mode);
       if (!stream) {
-        throw std::runtime_error("could not write diagnostic output");
+        amrex::Abort("could not write diagnostic output");
       }
       stream << compiler::canonical_json(diagnostic_value(record)) << '\n';
+      stream.close();
+      if (!stream) {
+        amrex::Abort("could not write diagnostic output");
+      }
     }
   }
 }
@@ -948,7 +955,7 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
         break;
       }
       if (!node.dt_scale) {
-        throw std::runtime_error("advance node has no bound timestep");
+        amrex::Abort("advance node has no bound timestep");
       }
       double const level_dt = dt * *node.dt_scale;
       bool const first_stage = node.stage_index == 0;
@@ -1046,7 +1053,7 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       if (final_stage && node.level > 0) {
         auto *parent_register = hierarchy_.flux_register(node.level);
         if (parent_register == nullptr) {
-          throw std::runtime_error("fine advance has no flux register");
+          amrex::Abort("fine advance has no flux register");
         }
         for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
           parent_register->add_fine(
@@ -1106,7 +1113,7 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       break;
     case NodeOp::SteeringSafePoint:
       if (!node.safe_point) {
-        throw std::runtime_error("steering node has no safe point");
+        amrex::Abort("steering node has no safe point");
       }
       handle_safe_point(next_step, next_time,
                         compiler::safe_point_name(*node.safe_point));
@@ -1130,10 +1137,10 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
 }
 
 RunOutcome RunSession::run(double stop_time, int start_step,
-                           double start_time) {
+                           double start_time) try {
   validate();
   if (stop_time <= 0.0) {
-    throw std::invalid_argument("stop_time must be positive");
+    amrex::Abort("stop_time must be positive");
   }
   std::map<std::string, compiler::InvocationBinding const *> operators;
   for (auto const &node : plan_.bound_nodes) {
@@ -1144,8 +1151,7 @@ RunOutcome RunSession::run(double stop_time, int start_step,
     }
   }
   if (operators.empty()) {
-    throw std::invalid_argument(
-        "execution plan carries no operator invocation");
+    amrex::Abort("execution plan carries no operator invocation");
   }
 
   int step = start_step;
@@ -1179,7 +1185,7 @@ RunOutcome RunSession::run(double stop_time, int start_step,
       }
     }
     if (!std::isfinite(dt) || dt <= 0.0) {
-      throw std::runtime_error("operator produced an invalid timestep");
+      amrex::Abort("operator produced an invalid timestep");
     }
     dt = std::min(dt, stop_time - time);
     dt_history_.push_back(dt);
@@ -1199,6 +1205,12 @@ RunOutcome RunSession::run(double stop_time, int start_step,
       checkpoint_manager_.written_paths(),
       plotfiles_,
   };
+} catch (std::exception const &error) {
+  amrex::Abort(std::string("PyQuokka execution failed: ") + error.what());
+  return {};
+} catch (...) {
+  amrex::Abort("PyQuokka execution failed with an unknown exception");
+  return {};
 }
 
 } // namespace pyquokka::runtime

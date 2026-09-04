@@ -17,12 +17,12 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   auto const cfl = invocation.get(cfl_parameter);
   auto const &context = invocation.context();
   if (cfl <= 0.0 || cfl > 1.0) {
-    return -1.0;
+    amrex::Abort("advection CFL must be in (0, 1]");
   }
   amrex::Real constraint = std::numeric_limits<amrex::Real>::infinity();
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
     if (context.dx[direction] <= 0.0) {
-      return -1.0;
+      amrex::Abort("advection cell spacing must be positive");
     }
     if (velocity[direction] != 0.0) {
       constraint = amrex::min(constraint, cfl * context.dx[direction] /
@@ -46,7 +46,7 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
   if (!old_state.ok() || !first_flux.ok() ||
       !old_state.region().contains(amrex::grow(valid_box, 1)) ||
       context.dt < 0.0 || cfl <= 0.0 || cfl > 1.0) {
-    return 1;
+    amrex::Abort("invalid advection state, flux, or timestep binding");
   }
 
   auto const old = old_state.array();
@@ -55,7 +55,7 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
     auto const &view = invocation.flux(scalar, direction);
     if (view.region() != amrex::surroundingNodes(valid_box, direction) ||
         context.dx[direction] <= 0.0) {
-      return 1;
+      amrex::Abort("invalid advection face geometry");
     }
     flux[direction] = view.array();
     auto const flux_box = view.region();

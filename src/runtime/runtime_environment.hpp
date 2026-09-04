@@ -1,6 +1,8 @@
 // ABOUTME: Declares RAII ownership for process-wide AMReX runtime state.
 #pragma once
 
+#include <AMReX.H>
+
 namespace pyquokka::runtime {
 
 class RuntimeEnvironment {
@@ -15,6 +17,9 @@ public:
 
 private:
   bool owns_runtime_ = false;
+  bool active_ = false;
+  bool saved_throw_exception_ = false;
+  amrex::ErrorHandler saved_error_handler_ = nullptr;
 };
 
 } // namespace pyquokka::runtime

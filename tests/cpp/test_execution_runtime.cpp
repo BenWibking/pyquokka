@@ -3,6 +3,7 @@
 #include "amr_hierarchy.hpp"
 #include "checkpoint.hpp"
 #include "execution_runtime.hpp"
+#include "runtime_environment.hpp"
 
 #include <pyquokka/source/v1/types.hpp>
 
@@ -29,6 +30,17 @@
 #include <utility>
 
 namespace {
+
+std::string failure_case;
+
+bool failing_rank() {
+  return amrex::ParallelDescriptor::MyProc() ==
+         (amrex::ParallelDescriptor::NProcs() > 1 ? 1 : 0);
+}
+
+void throwing_error_handler(char const *message) {
+  throw std::runtime_error(message);
+}
 
 void test_json_parser() {
   auto const parsed =
@@ -59,6 +71,9 @@ template <typename T> std::array<T, AMREX_SPACEDIM> uniform_array(T value) {
 amrex::Real timestep(pyquokka_cell_read_span_v1 reads,
                      pyquokka_task_context_v1 context,
                      pyquokka_runtime_parameters_v1 parameters) {
+  if (failure_case == "timestep_nan" && failing_rank()) {
+    return std::numeric_limits<amrex::Real>::quiet_NaN();
+  }
   if (reads.size != 1 || !reads.data[0].view.ok() ||
       context.task_id == nullptr ||
       std::string_view(context.task_id) != "advance" || context.level < 0 ||
@@ -84,6 +99,12 @@ int advance(pyquokka_cell_read_span_v1 reads,
             pyquokka_cell_source_span_v1 source_contributions,
             pyquokka_task_context_v1 context,
             pyquokka_runtime_parameters_v1 parameters) {
+  if (failing_rank()) {
+    if (failure_case == "operator_status")
+      return 17;
+    if (failure_case == "operator_exception")
+      throw std::runtime_error("injected native operator exception");
+  }
   if (reads.size != 1 || flux_contributions.size != AMREX_SPACEDIM ||
       source_contributions.size != 0) {
     return 1;
@@ -571,6 +592,7 @@ amrex::Real run_periodic_sine(std::filesystem::path const &output_directory,
 } // namespace
 
 int main(int argc, char **argv) {
+  failure_case = argc > 1 ? argv[1] : "";
   test_json_parser();
   char argument0[] = "pyquokka_execution_runtime_test";
   char argument1[] = "amrex.verbose=0";
@@ -583,6 +605,31 @@ int main(int argc, char **argv) {
   argc = 6;
   argv = arguments;
   amrex::Initialize(argc, argv);
+  amrex::system::signal_handling = false;
+  amrex::system::throw_exception = true;
+  amrex::SetErrorHandler(throwing_error_handler);
+  pyquokka::runtime::RuntimeEnvironment environment(32);
+  assert(!amrex::system::throw_exception);
+  assert(amrex::system::error_handler == nullptr);
+  if (failure_case == "borrowed_abort" && failing_rank()) {
+    amrex::Abort("injected borrowed-environment abort");
+  }
+  if (failure_case == "borrowed_restore") {
+    {
+      pyquokka::runtime::RuntimeEnvironment nested(32);
+      assert(!amrex::system::throw_exception);
+      assert(amrex::system::error_handler == nullptr);
+    }
+    assert(!amrex::system::throw_exception);
+    assert(amrex::system::error_handler == nullptr);
+    environment.close();
+    environment.close();
+    assert(amrex::system::throw_exception);
+    assert(amrex::system::error_handler == throwing_error_handler);
+    amrex::SetErrorHandler(nullptr);
+    amrex::Finalize();
+    return 0;
+  }
   {
     test_local_source_stage_update();
     test_ssprk2_stage_execution();
@@ -605,9 +652,13 @@ int main(int argc, char **argv) {
 
     auto const nonce =
         std::chrono::steady_clock::now().time_since_epoch().count();
-    auto const checkpoint_root =
-        std::filesystem::temp_directory_path() /
-        ("pyquokka-native-checkpoint-" + std::to_string(nonce));
+    auto const checkpoint_root = failure_case.empty()
+        ? std::filesystem::temp_directory_path() /
+              ("pyquokka-native-checkpoint-" + std::to_string(nonce))
+        : std::filesystem::current_path() / "native-checkpoint";
+    if (failure_case == "invalid_session") {
+      (void)make_session(hierarchy, checkpoint_root, 0);
+    }
     auto session = make_session(hierarchy, checkpoint_root);
     session.initialize();
     auto const outcome = session.run(0.012, 0, 0.0);
@@ -656,25 +707,15 @@ int main(int argc, char **argv) {
       state << "{\"unknown\":\"00\"}\n";
     }
     hierarchy.old_state(0).setVal(7.0);
-    bool runtime_metadata_rejected = false;
-    try {
+    if (failure_case == "restart_metadata") {
       (void)session.restore(outcome.checkpoints[0]);
-    } catch (pyquokka::runtime::CheckpointMismatch const &) {
-      runtime_metadata_rejected = true;
     }
-    assert(runtime_metadata_rejected);
-    assert(hierarchy.old_state(0).min(0) == 7.0);
-
-    bool collision_rejected = false;
-    try {
+    if (failure_case == "checkpoint_collision") {
       pyquokka::runtime::CheckpointManager checkpoint_manager(
           checkpoint_root, {{"identity", 1}}, {{"plan", 1}});
       checkpoint_manager.write(1, 0.012, hierarchy, hierarchy.old_state(0),
                                {{}, {}, {}});
-    } catch (pyquokka::runtime::CheckpointExists const &) {
-      collision_rejected = true;
     }
-    assert(collision_rejected);
 
     {
       std::ofstream manifest(outcome.checkpoints[0] / "SoftwareManifest.json",
@@ -692,13 +733,6 @@ int main(int argc, char **argv) {
     assert(identity_rejected);
     assert(hierarchy.old_state(0).min(0) == 7.0);
 
-    bool rejected = false;
-    try {
-      auto invalid = make_session(hierarchy, checkpoint_root, 0);
-    } catch (std::invalid_argument const &) {
-      rejected = true;
-    }
-    assert(rejected);
     hierarchy.clear();
     std::filesystem::remove_all(checkpoint_root);
 
@@ -715,5 +749,10 @@ int main(int argc, char **argv) {
     std::filesystem::remove_all(checkpoint_root);
 #endif
   }
+  environment.close();
+  amrex::SetErrorHandler(nullptr);
   amrex::Finalize();
+  if (!failure_case.empty()) {
+    std::cout << "FATAL_CASE_RETURNED" << std::endl;
+  }
 }

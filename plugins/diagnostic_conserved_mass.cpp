@@ -20,7 +20,7 @@ evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
     auto const level = invocation.level(index);
     auto const values = level.read(field);
     if (values.components() != 1)
-      throw std::invalid_argument("conserved mass requires a scalar field");
+      amrex::Abort("conserved mass requires a scalar field");
     auto const data = values.multifab().const_arrays();
     auto const included = level.included().const_arrays();
     int const component = values.component_offset();

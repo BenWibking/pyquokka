@@ -51,7 +51,8 @@ compiler::Value value_from_python(py::handle value) {
     }
     return result;
   }
-  throw py::type_error("runtime values must be JSON-compatible");
+  amrex::Abort("runtime values must be JSON-compatible");
+  return {};
 }
 
 compiler::Value::Object object_from_python(py::handle value,
@@ -59,7 +60,7 @@ compiler::Value::Object object_from_python(py::handle value,
   auto converted = value_from_python(value);
   auto *object = std::get_if<compiler::Value::Object>(&converted.storage);
   if (object == nullptr) {
-    throw py::type_error(std::string(name) + " must be a mapping");
+    amrex::Abort(std::string(name) + " must be a mapping");
   }
   return std::move(*object);
 }
@@ -239,7 +240,8 @@ private:
     if (py::isinstance(command, request_stop_type_)) {
       return {runtime::SteeringCommandKind::RequestStop};
     }
-    throw py::type_error("unsupported steering command");
+    amrex::Abort("unsupported steering command");
+    return {};
   }
 
   void sync_parameters() {
@@ -250,11 +252,8 @@ private:
       for (auto const &[name_handle, ignored] : values) {
         (void)ignored;
         std::string const name = py::cast<std::string>(name_handle);
-        try {
-          values[py::str(name)] =
-              value_to_python(session_->parameter(instance_id, name));
-        } catch (std::out_of_range const &) {
-        }
+        values[py::str(name)] =
+            value_to_python(session_->parameter(instance_id, name));
       }
     }
   }

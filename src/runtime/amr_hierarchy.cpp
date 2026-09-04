@@ -2,6 +2,8 @@
 // ABOUTME: This module contains no Python objects or binding-layer knowledge.
 #include "amr_hierarchy.hpp"
 
+#include <AMReX.H>
+
 #include <AMReX_BoxIterator.H>
 #include <AMReX_BC_TYPES.H>
 #include <AMReX_FillPatchUtil.H>
@@ -106,37 +108,40 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
       flux_registers_(static_cast<std::size_t>(config_.max_level + 1)) {
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
     if (!(config_.upper[axis] > config_.lower[axis])) {
-      throw std::invalid_argument(
-          "AMR domain upper bound must exceed lower bound");
+      amrex::Abort("AMR domain upper bound must exceed lower bound");
     }
     if (config_.base_cells[axis] <= 0) {
-      throw std::invalid_argument("AMR base cell count must be positive");
+      amrex::Abort("AMR base cell count must be positive");
     }
   }
   if (config_.max_level < 0) {
-    throw std::invalid_argument("AMR maximum level cannot be negative");
+    amrex::Abort("AMR maximum level cannot be negative");
   }
   if (config_.refinement_ratio < 1) {
-    throw std::invalid_argument("AMR refinement ratio must be positive");
+    amrex::Abort("AMR refinement ratio must be positive");
   }
   if (config_.state_components <= 0) {
-    throw std::invalid_argument("AMR state component count must be positive");
+    amrex::Abort("AMR state component count must be positive");
   }
   if (config_.ghost_cells < 0) {
-    throw std::invalid_argument("AMR ghost width cannot be negative");
+    amrex::Abort("AMR ghost width cannot be negative");
   }
   if (!callbacks_.initialize) {
-    throw std::invalid_argument("AMR initialization callback is required");
+    amrex::Abort("AMR initialization callback is required");
   }
 }
 
-void AmrHierarchy::initialize_from_scratch(amrex::Real time) {
+void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
   InitFromScratch(time);
   for (int level = 1; level <= finestLevel(); ++level) {
     flux_registers_[static_cast<std::size_t>(level)] =
         std::make_unique<FluxRegister>(old_state(level),
                                        config_.refinement_ratio);
   }
+} catch (std::exception const &error) {
+  amrex::Abort(std::string("hierarchy initialization failed: ") + error.what());
+} catch (...) {
+  amrex::Abort("hierarchy initialization failed with an unknown exception");
 }
 
 void AmrHierarchy::clear() {
@@ -188,7 +193,7 @@ std::optional<std::pair<int, int>> AmrHierarchy::fine_coarse_bounds() const {
   int const fine_hi = fine_box.bigEnd(0) + 1;
   if (fine_lo % config_.refinement_ratio != 0 ||
       fine_hi % config_.refinement_ratio != 0) {
-    throw std::runtime_error("the fine region is not aligned to coarse cells");
+    amrex::Abort("the fine region is not aligned to coarse cells");
   }
   return std::pair{fine_lo / config_.refinement_ratio,
                    fine_hi / config_.refinement_ratio};
@@ -234,10 +239,10 @@ void AmrHierarchy::restore_layouts(
     std::vector<amrex::BoxArray> const &layouts, amrex::Real time) {
   if (layouts.empty() ||
       layouts.size() > static_cast<std::size_t>(maximum_level() + 1)) {
-    throw std::invalid_argument("checkpoint level layouts are invalid");
+    amrex::Abort("checkpoint level layouts are invalid");
   }
   if (layouts.front() != boxArray(0)) {
-    throw std::invalid_argument("checkpoint base grid layout does not match");
+    amrex::Abort("checkpoint base grid layout does not match");
   }
   for (int level = finestLevel(); level > 0; --level) {
     ClearLevel(level);
@@ -273,7 +278,7 @@ amrex::MultiFab &AmrHierarchy::new_state(int level) {
 amrex::MultiFab &AmrHierarchy::face_flux(int level, int direction) {
   check_level(level);
   if (direction < 0 || direction >= AMREX_SPACEDIM) {
-    throw std::out_of_range("face-flux direction is outside the dimension");
+    amrex::Abort("face-flux direction is outside the dimension");
   }
   return *face_flux_[static_cast<std::size_t>(level)]
               [static_cast<std::size_t>(direction)];
@@ -299,7 +304,7 @@ FluxRegister *AmrHierarchy::flux_register(int fine_level) noexcept {
 
 void AmrHierarchy::regrid_level(int coarse_level, amrex::Real time) {
   if (coarse_level < 0 || coarse_level >= maxLevel()) {
-    throw std::out_of_range("regrid coarse level is outside the hierarchy");
+    amrex::Abort("regrid coarse level is outside the hierarchy");
   }
   regrid(coarse_level, time);
 }
@@ -380,7 +385,15 @@ void AmrHierarchy::ErrorEst(int level, amrex::TagBoxArray &tags, amrex::Real,
                             int) {
   tags.setVal(amrex::TagBox::CLEAR);
   if (callbacks_.tag_cells) {
-    callbacks_.tag_cells(level, Geom(level), old_state(level), tags);
+    try {
+      callbacks_.tag_cells(level, Geom(level), old_state(level), tags);
+    } catch (std::exception const &error) {
+      amrex::Abort("PyQuokka tagging callback failed on level " +
+                   std::to_string(level) + ": " + error.what());
+    } catch (...) {
+      amrex::Abort(
+          "PyQuokka tagging callback failed with an unknown exception");
+    }
   }
 }
 
@@ -390,10 +403,18 @@ void AmrHierarchy::allocate_level(int level, amrex::Real time,
   auto state = std::make_unique<amrex::MultiFab>(
       boxes, mapping, config_.state_components, config_.ghost_cells);
   state->setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
-  callbacks_.initialize(level, time, Geom(level), *state);
+  try {
+    callbacks_.initialize(level, time, Geom(level), *state);
+  } catch (std::exception const &error) {
+    amrex::Abort("PyQuokka initialization callback failed on level " +
+                 std::to_string(level) + ": " + error.what());
+  } catch (...) {
+    amrex::Abort(
+        "PyQuokka initialization callback failed with an unknown exception");
+  }
   if (state->contains_nan(0, config_.state_components, 0)) {
-    throw std::runtime_error("level " + std::to_string(level) +
-                             " initial condition left NaNs");
+    amrex::Abort("level " + std::to_string(level) +
+                 " initial condition left NaNs");
   }
   state->FillBoundary(Geom(level).periodicity());
 
@@ -417,11 +438,11 @@ void AmrHierarchy::check_level(int level) const {
   if (level < 0 || static_cast<std::size_t>(level) >= state_old_.size() ||
       state_old_[static_cast<std::size_t>(level)] == nullptr ||
       state_new_[static_cast<std::size_t>(level)] == nullptr) {
-    throw std::out_of_range("AMR level is not allocated");
+    amrex::Abort("AMR level is not allocated");
   }
   for (auto const &flux : face_flux_[static_cast<std::size_t>(level)]) {
     if (flux == nullptr) {
-      throw std::out_of_range("AMR level face fluxes are not allocated");
+      amrex::Abort("AMR level face fluxes are not allocated");
     }
   }
 }

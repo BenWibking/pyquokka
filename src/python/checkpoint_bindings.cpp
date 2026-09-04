@@ -105,8 +105,6 @@ py::dict restart_record(pyquokka::runtime::RestartRecord const &record) {
 } // namespace
 
 void bind_native_checkpoint(py::module_ &module) {
-  py::register_exception<pyquokka::runtime::CheckpointExists>(
-      module, "NativeCheckpointExistsError", PyExc_FileExistsError);
   py::register_exception<pyquokka::runtime::CheckpointMismatch>(
       module, "NativeCheckpointMismatchError", PyExc_RuntimeError);
   module.def(

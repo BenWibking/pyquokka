@@ -86,6 +86,29 @@ invocation, so multiple physics components cannot overwrite one another's
 terms. Flux registers receive the final Runge-Kutta-weighted Transport Flux;
 Local Sources never enter a flux register.
 
+## Fatal runtime errors
+
+Native execution uses `amrex::Abort()` for fatal errors in initialization,
+physics callbacks, timestep selection, steering, diagnostics, and checkpoint
+or restart execution. The detecting rank aborts immediately; it does not wait
+for an error broadcast, reduction, or barrier. Successful operations still
+perform the synchronization required for data motion and output.
+
+`RuntimeEnvironment` disables AMReX exception mode and custom error handlers
+for its lifetime. When borrowing an already-initialized AMReX environment, it
+restores the previous settings on normal close. Borrowed environments must
+outlive their PyQuokka runtime scopes, which close in reverse creation order.
+Native clients must establish this environment before constructing a hierarchy
+or invoking runtime callbacks.
+
+External C++ and Python callback exceptions are caught at the execution seam
+and reported through `amrex::Abort()` with their diagnostic text. A fatal run
+terminates the process, including the embedding Python interpreter, and MPI
+execution; it cannot be caught as a Python exception or resumed. Failure tests
+therefore run in subprocesses with timeouts, including failures on non-IO ranks.
+Compile-only validation and standalone checkpoint inspection retain their
+exception-based reporting because they do not execute distributed evolution.
+
 ## Build and provenance
 
 `pip install pyquokka` installs one native extension containing the runtime and

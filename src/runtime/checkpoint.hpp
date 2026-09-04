@@ -24,10 +24,6 @@ namespace pyquokka::runtime {
 #define PYQUOKKA_CHECKPOINT_EXPORT __attribute__((visibility("default")))
 #endif
 
-struct PYQUOKKA_CHECKPOINT_EXPORT CheckpointExists : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
 struct PYQUOKKA_CHECKPOINT_EXPORT CheckpointMismatch : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
