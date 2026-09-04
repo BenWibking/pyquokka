@@ -1,6 +1,8 @@
 # Summary
 
+- [Introduction](introduction.md)
 - [Architecture](architecture.md)
+- [Comparison with Quokka, Uintah, and Parthenon](architecture-comparison.md)
 - [Proposed heterogeneous physics execution](physics-execution-design.md)
 - [Proposed stronger physics contracts](stronger-physics-contracts-design.md)
 - [Plugin authoring](plugin-authoring.md)
