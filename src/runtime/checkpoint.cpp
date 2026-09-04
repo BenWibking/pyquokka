@@ -356,9 +356,10 @@ CheckpointManager::CheckpointManager(std::filesystem::path output_directory,
 }
 
 std::filesystem::path
-CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
-                         amrex::MultiFab const &coarse_state,
+CheckpointManager::write(SynchronizedHierarchyView const &view,
                          CheckpointPayload const &payload) try {
+  int const coarse_step = view.coarse_step();
+  double const time = view.time();
   std::ostringstream name;
   name << "chk" << std::setw(5) << std::setfill('0') << coarse_step;
   Path const destination = output_directory_ / name.str();
@@ -377,23 +378,26 @@ CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
     if (!created) {
       amrex::Abort("checkpoint already exists: " + destination.string());
     }
-    for (int level = 0; level < hierarchy.level_count(); ++level) {
+    for (int level = 0; level < view.level_count(); ++level) {
       auto const directory = destination / ("Level_" + std::to_string(level));
       std::filesystem::create_directory(directory, error);
       if (error) {
         amrex::Abort("could not create checkpoint level directory: " +
                      error.message());
       }
-      write_json(directory / "metadata.json",
-                 expected_level_metadata(hierarchy, level).canonical());
+      write_json(
+          directory / "metadata.json",
+          LevelMetadata{view.state(level).nGrow(),
+                        level == 1 ? view.fine_coarse_bounds() : std::nullopt}
+              .canonical());
       std::ofstream boxes(directory / "BoxArray");
-      hierarchy.box_array(level).writeOn(boxes);
+      view.state(level).boxArray().writeOn(boxes);
       boxes.close();
       if (!boxes) {
         amrex::Abort("could not write checkpoint grid layout");
       }
     }
-    CheckpointHeader const header{coarse_step, hierarchy.finest_level(), 0,
+    CheckpointHeader const header{coarse_step, (view.level_count() - 1), 0,
                                   time};
     write_json(destination / "Header.json", header.canonical());
     write_json(destination / "SoftwareManifest.json", software_manifest_);
@@ -407,11 +411,9 @@ CheckpointManager::write(int coarse_step, double time, AmrHierarchy &hierarchy,
   // Success synchronization: field writers need the directories created above.
   amrex::ParallelDescriptor::Barrier();
 
-  amrex::VisMF::Write(coarse_state,
-                      (destination / "Level_0" / "CellState_old").string());
-  for (int level = 1; level < hierarchy.level_count(); ++level) {
+  for (int level = 0; level < view.level_count(); ++level) {
     amrex::VisMF::Write(
-        hierarchy.old_state(level),
+        view.state(level),
         (destination / ("Level_" + std::to_string(level)) / "CellState_old")
             .string());
   }

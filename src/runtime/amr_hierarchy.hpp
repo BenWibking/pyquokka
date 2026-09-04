@@ -44,6 +44,9 @@ struct LocalLevelSummary {
   std::uint64_t cells = 0;
 };
 
+[[nodiscard]] LocalLevelSummary local_summary(amrex::MultiFab const &state,
+                                              int level);
+
 class AmrHierarchy final : public amrex::AmrCore {
 public:
   AmrHierarchy(AmrHierarchyConfig config, AmrHierarchyCallbacks callbacks);
@@ -61,7 +64,6 @@ public:
   [[nodiscard]] amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>
   cell_size(int level) const;
   [[nodiscard]] std::optional<std::pair<int, int>> fine_coarse_bounds() const;
-  [[nodiscard]] LocalLevelSummary local_summary(int level) const;
   [[nodiscard]] amrex::BoxArray const &box_array(int level) const;
   void restore_layouts(std::vector<amrex::BoxArray> const &layouts,
                        amrex::Real time);

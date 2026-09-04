@@ -5,6 +5,7 @@
 
 #include "amr_hierarchy.hpp"
 #include "graph.hpp"
+#include "synchronized_hierarchy.hpp"
 
 #include <AMReX_MultiFab.H>
 
@@ -82,9 +83,7 @@ public:
                     compiler::Value::Object software_manifest,
                     compiler::Value::Object simulation_plan);
 
-  std::filesystem::path write(int coarse_step, double time,
-                              AmrHierarchy &hierarchy,
-                              amrex::MultiFab const &coarse_state,
+  std::filesystem::path write(SynchronizedHierarchyView const &view,
                               CheckpointPayload const &payload);
 
   [[nodiscard]] std::vector<std::filesystem::path> const &

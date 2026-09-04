@@ -199,8 +199,7 @@ std::optional<std::pair<int, int>> AmrHierarchy::fine_coarse_bounds() const {
                    fine_hi / config_.refinement_ratio};
 }
 
-LocalLevelSummary AmrHierarchy::local_summary(int level) const {
-  auto const &state = old_state(level);
+LocalLevelSummary local_summary(amrex::MultiFab const &state, int level) {
   LocalLevelSummary result;
   amrex::Gpu::streamSynchronize();
   for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {

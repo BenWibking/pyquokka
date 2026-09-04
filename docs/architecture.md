@@ -94,6 +94,22 @@ invocation, so multiple physics components cannot overwrite one another's
 terms. Flux registers receive the final Runge-Kutta-weighted Transport Flux;
 Local Sources never enter a flux register.
 
+Diagnostics, plotfiles, checkpoint field writes, and state summaries consume an
+internal `SynchronizedHierarchyView`. `RunSession` constructs this borrowed,
+read-only view at synchronized read points. Before coarse commit it selects
+coarse new state and already-committed fine old state; after initialization,
+restart, or coarse commit it selects old state on every level. Time and step
+metadata describe those selected states, including the completed coarse step
+in plotfile metadata. Consumers do not choose time slots or supply overrides.
+
+The view is scoped to read operations and is destroyed before further
+advancement, regridding, or slot swaps. It guarantees valid-cell state, does
+not fill ghosts, and never performs reflux or average-down. Runtime traversal
+rejects reads before completed advancement and AMR synchronization. Each
+diagnostic batch owns one set of coverage masks shared across its invocations;
+Field aliases remain invocation-local, and no masks survive across batches or
+regrids. The source-plugin interface and checkpoint format are unchanged.
+
 Live steering and restart replay use the same parameter transition rules:
 targets must exist, safe points must be scheduled, parameter writes must match
 their declared kinds and mutability, and diagnostic intervals must be positive

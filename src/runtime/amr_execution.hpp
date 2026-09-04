@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -78,11 +79,24 @@ void average_down(amrex::MultiFab const &fine_state,
                   amrex::Geometry const &fine_geometry,
                   amrex::Geometry const &coarse_geometry, int refinement_ratio);
 
+class SynchronizedHierarchyView;
+
+// Coverage masks are owned by a single diagnostic batch, so regridding cannot
+// leave a persistent mask cache stale. Field aliases remain invocation-local.
+class DiagnosticBatch {
+public:
+  explicit DiagnosticBatch(SynchronizedHierarchyView const &hierarchy);
+  SynchronizedHierarchyView const &hierarchy() const { return hierarchy_; }
+  amrex::iMultiFab const &mask(int level) const { return *masks_.at(level); }
+
+private:
+  SynchronizedHierarchyView const &hierarchy_;
+  std::vector<std::unique_ptr<amrex::iMultiFab>> masks_;
+};
+
 std::map<std::string, amrex::Real>
 evaluate_diagnostic(compiler::InvocationBinding const &invocation,
-                    std::vector<amrex::MultiFab const *> const &states,
-                    std::vector<amrex::Geometry const *> const &geometries,
-                    int refinement_ratio,
+                    DiagnosticBatch const &batch,
                     pyquokka_runtime_parameters_v1 parameters,
                     std::span<std::byte> diagnostic_state);
 

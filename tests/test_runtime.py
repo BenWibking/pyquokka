@@ -149,3 +149,47 @@ def test_run_result_has_no_problem_specific_reference_error(tmp_path: Path) -> N
     assert not hasattr(result, "reference_l1_error")
     assert all("mass" not in record for record in result.diagnostics)
     assert all("relative_mass_error" not in record for record in result.diagnostics)
+
+
+@pytest.mark.parametrize("integrator", ["org.pyquokka.integrator:subcycled_forward_euler",
+                                        "org.pyquokka.integrator:ssprk2"])
+def test_diagnostic_batches_follow_regridded_layouts(tmp_path, integrator):
+    from dataclasses import replace
+    from pyquokka.simulation import ComponentHandle
+
+    simulation = make_simulation(tmp_path, max_level=0, integrator=integrator)
+    simulation.amr = replace(simulation.amr, max_level=1, regrid_interval=1)
+    simulation.plot_interval = 1
+    advection = ComponentHandle(simulation._component_specs[0])
+    simulation.add_diagnostic("org.pyquokka.diagnostic:conserved_mass",
+                              field=advection.scalar, every=1)
+    region = [0.125, 0.375]
+
+    @simulation.refinement_policy
+    def moving_region(ctx):
+        x = ctx.cell_centers(0)
+        ctx.tag_where((x >= region[0]) & (x < region[1]))
+
+    @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def move_region(status):
+        if status.coarse_step == 2:
+            region[:] = [0.625, 0.875]
+        return [qk.RequestCheckpoint()] if status.coarse_step in (1, 6) else []
+
+    result = simulation.run(stop_time=0.08)
+    assert len(result.checkpoints) == 2
+    before, after = [load_checkpoint(path, simulation=simulation, compiled=simulation.compile())
+                     for path in result.checkpoints]
+    assert before["fine_bounds"] != after["fine_bounds"]
+    assert len(result.plotfiles) == result.coarse_steps
+    for step, plotfile in enumerate(result.plotfiles, start=1):
+        header = (plotfile / "Header").read_text().splitlines()
+        assert header[0] == "HyperCLaw-V1.1"
+        # After the variable names, geometry and domains comes the per-level
+        # step count. The coarse count must describe the data before commit.
+        variables = int(header[1])
+        assert list(map(int, header[variables + 9].split())) == [step, 2 * step]
+    for first, second in zip(result.diagnostics[::2], result.diagnostics[1::2]):
+        assert first["coarse_step"] == second["coarse_step"]
+        assert first["values"] == second["values"]
+        assert first["values"]["relative_mass_error"] < 1.e-13

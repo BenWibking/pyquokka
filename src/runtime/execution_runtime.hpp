@@ -3,6 +3,8 @@
 // state.
 #pragma once
 
+#include "synchronized_hierarchy.hpp"
+
 #include "amr_hierarchy.hpp"
 #include "checkpoint.hpp"
 #include "graph.hpp"
@@ -120,16 +122,16 @@ private:
   void apply_command(SteeringCommand const &command, int step, double time,
                      std::string const &safe_point);
   void record_diagnostics(
-      std::vector<compiler::InvocationBinding> const &invocations, int step,
-      double time, amrex::MultiFab const *coarse_override = nullptr);
+      std::vector<compiler::InvocationBinding> const &invocations,
+      SynchronizedHierarchyView const &view);
   [[nodiscard]] int diagnostic_interval(std::string const &instance_id) const;
   [[nodiscard]] std::map<std::string, std::size_t>
   diagnostic_state_sizes() const;
   void initialize_diagnostic_states();
   CheckpointPayload checkpoint_payload() const;
-  HierarchyStateSummary state_summary() const;
-  void write_plotfile(int step, double time,
-                      amrex::MultiFab const &coarse_state);
+  HierarchyStateSummary
+  state_summary(SynchronizedHierarchyView const &view) const;
+  void write_plotfile(SynchronizedHierarchyView const &view);
 
   compiler::ExecutionPlan const &plan_;
   AmrHierarchy &hierarchy_;

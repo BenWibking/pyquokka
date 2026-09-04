@@ -250,3 +250,6 @@ endforeach()
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build_identity.json"
   "${PYQUOKKA_BUILD_IDENTITY_JSON}\n")
+
+pyquokka_abort_test(abort-unsynchronized-read pyquokka_execution_runtime_test
+  unsynchronized_read "hierarchy read precedes AMR synchronization")

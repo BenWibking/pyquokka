@@ -1,6 +1,7 @@
 // ABOUTME: Implements Python-agnostic AMReX data motion and component dispatch.
 // ABOUTME: These operations are compiled into the same build as source plugins.
 #include "amr_execution.hpp"
+#include "synchronized_hierarchy.hpp"
 
 #include <AMReX.H>
 
@@ -47,54 +48,27 @@ name_diagnostic_results(pyquokka_string_span_v1 names,
   return named;
 }
 
-void validate_diagnostic_hierarchy(
-    std::vector<amrex::MultiFab const *> const &states,
-    std::vector<amrex::Geometry const *> const &geometries,
-    int refinement_ratio) {
-  if (states.empty() || states.size() != geometries.size() ||
-      std::any_of(states.begin(), states.end(),
-                  [](auto const *state) { return state == nullptr; }) ||
-      std::any_of(geometries.begin(), geometries.end(),
-                  [](auto const *geometry) { return geometry == nullptr; }) ||
-      refinement_ratio <= 0) {
-    amrex::Abort("diagnostic hierarchy is invalid");
-  }
-}
-
 std::map<std::string, amrex::Real>
 evaluate_diagnostic_v1(pyquokka_diagnostic_api_v1 const &api,
                        pyquokka::compiler::InvocationBinding const &invocation,
-                       std::vector<amrex::MultiFab const *> const &states,
-                       std::vector<amrex::Geometry const *> const &geometries,
-                       int refinement_ratio,
+                       pyquokka::runtime::DiagnosticBatch const &batch,
                        pyquokka_runtime_parameters_v1 parameters,
                        std::span<std::byte> diagnostic_state) {
-  validate_diagnostic_hierarchy(states, geometries, refinement_ratio);
+  auto const &view = batch.hierarchy();
+  auto const count = view.level_count();
   if (api.evaluate == nullptr || api.result_names.size == 0 ||
       api.result_names.data == nullptr ||
       diagnostic_state.size() != api.state_size)
     amrex::Abort("diagnostic registered an incomplete API");
 
-  std::vector<std::unique_ptr<amrex::iMultiFab>> masks;
   std::vector<std::vector<std::unique_ptr<amrex::MultiFab>>> level_aliases;
   std::vector<std::vector<pyquokka_named_multifab_read_v1>> level_reads;
   std::vector<pyquokka_diagnostic_level_v1> levels;
-  masks.reserve(states.size());
-  level_aliases.reserve(states.size());
-  level_reads.reserve(states.size());
-  levels.reserve(states.size());
-  for (std::size_t level = 0; level < states.size(); ++level) {
-    auto const &state = *states[level];
-    if (level + 1 < states.size()) {
-      masks.push_back(std::make_unique<amrex::iMultiFab>(
-          amrex::makeFineMask(state, states[level + 1]->boxArray(),
-                              amrex::IntVect(refinement_ratio),
-                              geometries[level]->periodicity(), 1, 0)));
-    } else {
-      masks.push_back(std::make_unique<amrex::iMultiFab>(
-          state.boxArray(), state.DistributionMap(), 1, 0));
-      masks.back()->setVal(1);
-    }
+  level_aliases.reserve(count);
+  level_reads.reserve(count);
+  levels.reserve(count);
+  for (int level = 0; level < count; ++level) {
+    auto const &state = view.state(level);
     auto &aliases = level_aliases.emplace_back();
     aliases.reserve(invocation.reads.size());
     auto &reads = level_reads.emplace_back();
@@ -110,18 +84,18 @@ evaluate_diagnostic_v1(pyquokka_diagnostic_api_v1 const &api,
                        0, binding.components});
     }
     amrex::Real volume = 1.0;
-    auto const spacing = geometries[level]->CellSizeArray();
+    auto const spacing = view.geometry(level).CellSizeArray();
     for (int axis = 0; axis < AMREX_SPACEDIM; ++axis)
       volume *= spacing[axis];
     levels.push_back({static_cast<int>(level),
                       {reads.size(), reads.data()},
-                      masks.back().get(),
-                      geometries[level],
+                      &batch.mask(level),
+                      &view.geometry(level),
                       volume});
   }
 
   pyquokka_diagnostic_hierarchy_v1 const hierarchy{
-      {levels.size(), levels.data()}, refinement_ratio};
+      {levels.size(), levels.data()}, view.refinement_ratio()};
   std::vector<amrex::Real> results(api.result_names.size, 0.0);
   std::vector<std::byte> next_state(diagnostic_state.begin(),
                                     diagnostic_state.end());
@@ -424,18 +398,32 @@ void initialize_diagnostic_state(std::uintptr_t address,
   }
 }
 
+DiagnosticBatch::DiagnosticBatch(SynchronizedHierarchyView const &hierarchy)
+    : hierarchy_(hierarchy) {
+  for (int level = 0; level < hierarchy.level_count(); ++level) {
+    auto const &state = hierarchy.state(level);
+    if (level + 1 < hierarchy.level_count()) {
+      masks_.push_back(std::make_unique<amrex::iMultiFab>(
+          amrex::makeFineMask(state, hierarchy.state(level + 1).boxArray(),
+                              amrex::IntVect(hierarchy.refinement_ratio()),
+                              hierarchy.geometry(level).periodicity(), 1, 0)));
+    } else {
+      masks_.push_back(std::make_unique<amrex::iMultiFab>(
+          state.boxArray(), state.DistributionMap(), 1, 0));
+      masks_.back()->setVal(1);
+    }
+  }
+}
+
 std::map<std::string, amrex::Real>
 evaluate_diagnostic(compiler::InvocationBinding const &invocation,
-                    std::vector<amrex::MultiFab const *> const &states,
-                    std::vector<amrex::Geometry const *> const &geometries,
-                    int refinement_ratio,
+                    DiagnosticBatch const &batch,
                     pyquokka_runtime_parameters_v1 parameters,
                     std::span<std::byte> diagnostic_state) {
   validate_diagnostic_api(invocation.api_address);
   return evaluate_diagnostic_v1(
       component_api<pyquokka_diagnostic_api_v1>(invocation.api_address),
-      invocation, states, geometries, refinement_ratio, parameters,
-      diagnostic_state);
+      invocation, batch, parameters, diagnostic_state);
 }
 
 FluxRegister::FluxRegister(amrex::MultiFab const &fine_state,

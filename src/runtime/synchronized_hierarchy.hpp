@@ -1,0 +1,81 @@
+// Borrowed valid-cell state at a synchronized point in the execution plan.
+#pragma once
+
+#include "amr_hierarchy.hpp"
+
+#include <cmath>
+
+namespace pyquokka::runtime {
+
+class RunSession;
+
+// RunSession scopes each view to read operations before any hierarchy mutation.
+// This view does not fill ghosts or perform AMR synchronization.
+class SynchronizedHierarchyView {
+public:
+  SynchronizedHierarchyView(SynchronizedHierarchyView const &) = delete;
+  SynchronizedHierarchyView &
+  operator=(SynchronizedHierarchyView const &) = delete;
+
+  int level_count() const { return static_cast<int>(states_.size()); }
+  double time() const { return time_; }
+  int coarse_step() const { return coarse_step_; }
+  int refinement_ratio() const { return refinement_ratio_; }
+  amrex::MultiFab const &state(int level) const {
+    check_level(level);
+    return *states_[level];
+  }
+  amrex::Geometry const &geometry(int level) const {
+    check_level(level);
+    return *geometries_[level];
+  }
+  int level_step(int level) const {
+    check_level(level);
+    return level_steps_[level];
+  }
+  std::optional<std::pair<int, int>> fine_coarse_bounds() const {
+    return fine_coarse_bounds_;
+  }
+
+private:
+  friend class RunSession;
+  SynchronizedHierarchyView(AmrHierarchy &hierarchy, int step, double time,
+                            std::vector<int> const &level_steps,
+                            bool before_coarse_commit)
+      : time_(time), coarse_step_(step),
+        refinement_ratio_(hierarchy.refinement_ratio()),
+        fine_coarse_bounds_(hierarchy.fine_coarse_bounds()) {
+    if (hierarchy.level_count() == 0 || step < 0 || !std::isfinite(time) ||
+        time < 0 ||
+        level_steps.size() <
+            static_cast<std::size_t>(hierarchy.level_count())) {
+      amrex::Abort("invalid synchronized hierarchy view");
+    }
+    for (int level = 0; level < hierarchy.level_count(); ++level) {
+      states_.push_back(level == 0 && before_coarse_commit
+                            ? &hierarchy.new_state(level)
+                            : &hierarchy.old_state(level));
+      geometries_.push_back(&hierarchy.geometry(level));
+      level_steps_.push_back(level_steps[level] +
+                             (level == 0 && before_coarse_commit ? 1 : 0));
+    }
+    if (level_steps_[0] != step) {
+      amrex::Abort("synchronized hierarchy coarse step is inconsistent");
+    }
+  }
+  void check_level(int level) const {
+    if (level < 0 || level >= level_count()) {
+      amrex::Abort("synchronized hierarchy level is out of range");
+    }
+  }
+
+  double time_;
+  int coarse_step_;
+  int refinement_ratio_;
+  std::optional<std::pair<int, int>> fine_coarse_bounds_;
+  std::vector<amrex::MultiFab const *> states_;
+  std::vector<amrex::Geometry const *> geometries_;
+  std::vector<int> level_steps_;
+};
+
+} // namespace pyquokka::runtime

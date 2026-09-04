@@ -15,6 +15,7 @@
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_Reduce.H>
 #include <AMReX_TagBox.H>
+#include <AMReX_VisMF.H>
 
 #include <array>
 #include <cassert>
@@ -32,6 +33,8 @@
 namespace {
 
 std::string failure_case;
+bool check_mask_reuse = false;
+std::vector<amrex::iMultiFab const *> previous_masks;
 
 bool failing_rank() {
   return amrex::ParallelDescriptor::MyProc() ==
@@ -187,6 +190,8 @@ int growth_rhs(pyquokka_cell_read_span_v1 reads,
 }
 
 pyquokka_operator_api_v1 const growth_operator{&growth_timestep, &growth_rhs};
+pyquokka_operator_api_v1 const scheduled_source_operator{&growth_timestep,
+                                                         &local_source};
 
 int diagnostic_initialize_state(pyquokka_runtime_parameters_v1, void *state,
                                 std::size_t size) {
@@ -206,6 +211,17 @@ int diagnostic_evaluate_v1(pyquokka_diagnostic_hierarchy_v1 const *hierarchy,
       state_size != sizeof(amrex::Real) || results == nullptr ||
       result_count != 2)
     return 1;
+  if (check_mask_reuse) {
+    if (previous_masks.empty()) {
+      for (std::size_t level = 0; level < hierarchy->levels.size; ++level)
+        previous_masks.push_back(hierarchy->levels.data[level].included);
+    } else {
+      assert(previous_masks.size() == hierarchy->levels.size);
+      for (std::size_t level = 0; level < hierarchy->levels.size; ++level)
+        assert(previous_masks[level] == hierarchy->levels.data[level].included);
+      previous_masks.clear();
+    }
+  }
   amrex::Real mass = 0.0;
   for (std::size_t level = 0; level < hierarchy->levels.size; ++level) {
     auto const &entry = hierarchy->levels.data[level];
@@ -420,7 +436,8 @@ pyquokka::runtime::RunSession
 make_session(pyquokka::runtime::AmrHierarchy &hierarchy,
              std::filesystem::path const &checkpoint_root,
              std::uintptr_t operator_api =
-                 reinterpret_cast<std::uintptr_t>(&test_operator)) {
+                 reinterpret_cast<std::uintptr_t>(&test_operator),
+             bool source_and_output = false) {
   using pyquokka::compiler::BoundNode;
   using pyquokka::compiler::NodeOp;
   static pyquokka::compiler::ExecutionPlan plan;
@@ -481,6 +498,30 @@ make_session(pyquokka::runtime::AmrHierarchy &hierarchy,
       {"operator", "cfl", "real", 0.8, std::string("AFTER_COARSE_STEP")},
       {"diagnostic", "every", "int", 1, std::string("AFTER_COARSE_STEP")},
   };
+  if (source_and_output) {
+    for (auto &node : plan.bound_nodes) {
+      if (node.op == NodeOp::Advance) {
+        node.invocations.push_back(
+            {"source",
+             "local_source",
+             reinterpret_cast<std::uintptr_t>(&scheduled_source_operator),
+             {},
+             {},
+             {},
+             {{"scalar", "cell_source", 0, 1, 0}}});
+      } else if (node.op == NodeOp::Diagnostics) {
+        auto second = diagnostic_invocation();
+        second.instance_id = "diagnostic2";
+        node.invocations.push_back(second);
+      }
+    }
+    plan.parameters.push_back({"diagnostic2", "every", "int", 1, std::nullopt});
+  }
+  if (failure_case == "unsynchronized_read") {
+    std::erase_if(plan.bound_nodes, [](auto const &node) {
+      return node.op == NodeOp::AverageDown;
+    });
+  }
   pyquokka::runtime::RunCallbacks callbacks;
   callbacks.steering_commands = [](int step, double, std::string_view) {
     if (step == 1) {
@@ -492,9 +533,9 @@ make_session(pyquokka::runtime::AmrHierarchy &hierarchy,
     }
     return std::vector<pyquokka::runtime::SteeringCommand>{};
   };
-  return pyquokka::runtime::RunSession(plan, hierarchy, checkpoint_root,
-                                       {{"identity", 1}}, {{"plan", 1}},
-                                       "plan-hash", std::move(callbacks));
+  return pyquokka::runtime::RunSession(
+      plan, hierarchy, checkpoint_root, {{"identity", 1}}, {{"plan", 1}},
+      "plan-hash", std::move(callbacks), source_and_output ? 1 : -1);
 }
 
 pyquokka::runtime::RunSession
@@ -656,6 +697,56 @@ int main(int argc, char **argv) {
         ? std::filesystem::temp_directory_path() /
               ("pyquokka-native-checkpoint-" + std::to_string(nonce))
         : std::filesystem::current_path() / "native-checkpoint";
+    if (failure_case.empty()) {
+      auto read_hierarchy = make_hierarchy();
+      read_hierarchy.initialize_from_scratch(0.0);
+      // Working slots must not leak into initialization diagnostics.
+      for (int level = 0; level < read_hierarchy.level_count(); ++level)
+        read_hierarchy.new_state(level).setVal(99.0);
+      auto read_session =
+          make_session(read_hierarchy, checkpoint_root / "views",
+                       reinterpret_cast<std::uintptr_t>(&test_operator), true);
+      check_mask_reuse = true;
+      read_session.initialize();
+      auto const read_result = read_session.run(0.012, 0, 0.0);
+      assert(read_result.diagnostics.size() == 4);
+      for (int diagnostic = 0; diagnostic < 2; ++diagnostic) {
+        assert(std::abs(read_result.diagnostics[diagnostic].values.at("mass") -
+                        1.0) < 1.e-14);
+        assert(
+            std::abs(read_result.diagnostics[diagnostic + 2].values.at("mass") -
+                     1.024) < 1.e-14);
+      }
+      assert(read_result.plotfiles.size() == 1);
+      for (int level = 0; level < read_hierarchy.level_count(); ++level) {
+        auto const expected = pyquokka::runtime::local_summary(
+            read_hierarchy.old_state(level), level);
+        for (auto const &path :
+             {read_result.plotfiles[0] / ("Level_" + std::to_string(level)) /
+                  "Cell",
+              read_result.checkpoints[0] / ("Level_" + std::to_string(level)) /
+                  "CellState_old"}) {
+          amrex::MultiFab saved;
+          amrex::VisMF::Read(saved, path.string());
+          auto const actual = pyquokka::runtime::local_summary(saved, level);
+          assert(actual.checksum_sum == expected.checksum_sum);
+          assert(actual.checksum_xor == expected.checksum_xor);
+        }
+        read_hierarchy.new_state(level).setVal(77.0);
+      }
+      // A fresh diagnostic batch after commit must read the same valid cells.
+      read_session.initialize();
+      auto const unchanged = read_session.run(0.012, 0, 0.012);
+      assert(unchanged.state.levels.size() == read_result.state.levels.size());
+      for (std::size_t level = 0; level < unchanged.state.levels.size();
+           ++level)
+        assert(unchanged.state.levels[level].fingerprint ==
+               read_result.state.levels[level].fingerprint);
+      assert(std::abs(unchanged.diagnostics[0].values.at("mass") - 1.024) <
+             1.e-14);
+      check_mask_reuse = false;
+      read_hierarchy.clear();
+    }
     if (failure_case == "invalid_session") {
       (void)make_session(hierarchy, checkpoint_root, 0);
     }
@@ -721,10 +812,8 @@ int main(int argc, char **argv) {
       (void)session.restore(outcome.checkpoints[0]);
     }
     if (failure_case == "checkpoint_collision") {
-      pyquokka::runtime::CheckpointManager checkpoint_manager(
-          checkpoint_root, {{"identity", 1}}, {{"plan", 1}});
-      checkpoint_manager.write(1, 0.012, hierarchy, hierarchy.old_state(0),
-                               {{}, {}, {}});
+      session.initialize();
+      (void)session.run(0.012, 0, 0.0);
     }
 
     {

@@ -423,8 +423,9 @@ SteeringEvent steering_event(compiler::Value const &value) {
   return result;
 }
 
-LevelStateSummary global_summary(AmrHierarchy const &hierarchy, int level) {
-  auto const local = hierarchy.local_summary(level);
+LevelStateSummary global_summary(SynchronizedHierarchyView const &view,
+                                 int level) {
+  auto const local = local_summary(view.state(level), level);
   std::uint64_t sum = local.checksum_sum;
   std::uint64_t xor_value = local.checksum_xor;
   std::uint64_t cells = local.cells;
@@ -484,9 +485,10 @@ void RunSession::initialize() try {
   std::fill(level_steps_.begin(), level_steps_.end(), 0);
   std::fill(last_regrid_steps_.begin(), last_regrid_steps_.end(), 0);
   initialize_diagnostic_states();
+  SynchronizedHierarchyView const view(hierarchy_, 0, 0.0, level_steps_, false);
   for (auto const &node : plan_.bound_nodes) {
     if (node.op == compiler::NodeOp::Diagnostics) {
-      record_diagnostics(node.invocations, 0, 0.0);
+      record_diagnostics(node.invocations, view);
     }
   }
 } catch (std::exception const &error) {
@@ -834,18 +836,11 @@ std::map<std::string, std::size_t> RunSession::diagnostic_state_sizes() const {
 }
 
 void RunSession::record_diagnostics(
-    std::vector<compiler::InvocationBinding> const &invocations, int step,
-    double time, amrex::MultiFab const *coarse_override) {
-  auto const &coarse =
-      coarse_override == nullptr ? hierarchy_.old_state(0) : *coarse_override;
-  std::vector<amrex::MultiFab const *> states;
-  std::vector<amrex::Geometry const *> geometries;
-  states.reserve(static_cast<std::size_t>(hierarchy_.level_count()));
-  geometries.reserve(static_cast<std::size_t>(hierarchy_.level_count()));
-  for (int level = 0; level < hierarchy_.level_count(); ++level) {
-    states.push_back(level == 0 ? &coarse : &hierarchy_.old_state(level));
-    geometries.push_back(&hierarchy_.geometry(level));
-  }
+    std::vector<compiler::InvocationBinding> const &invocations,
+    SynchronizedHierarchyView const &view) {
+  int const step = view.coarse_step();
+  double const time = view.time();
+  std::optional<DiagnosticBatch> batch;
   for (auto const &invocation : invocations) {
     if (step != 0 && step % diagnostic_interval(invocation.instance_id) != 0) {
       continue;
@@ -856,9 +851,11 @@ void RunSession::record_diagnostics(
     if (state == diagnostic_states_.end()) {
       amrex::Abort("diagnostic state is not initialized");
     }
-    auto values = evaluate_diagnostic(invocation, states, geometries,
-                                      hierarchy_.refinement_ratio(),
-                                      parameters.view(), state->second);
+    if (!batch) {
+      batch.emplace(view);
+    }
+    auto values = evaluate_diagnostic(invocation, *batch, parameters.view(),
+                                      state->second);
     DiagnosticRecord record{step, time, invocation.instance_id,
                             std::move(values)};
     diagnostics_.push_back(record);
@@ -903,28 +900,30 @@ CheckpointPayload RunSession::checkpoint_payload() const {
           std::move(steering_values)};
 }
 
-HierarchyStateSummary RunSession::state_summary() const {
+HierarchyStateSummary
+RunSession::state_summary(SynchronizedHierarchyView const &view) const {
   HierarchyStateSummary result;
-  result.levels.reserve(static_cast<std::size_t>(hierarchy_.level_count()));
-  for (int level = 0; level < hierarchy_.level_count(); ++level) {
-    result.levels.push_back(global_summary(hierarchy_, level));
+  result.levels.reserve(static_cast<std::size_t>(view.level_count()));
+  for (int level = 0; level < view.level_count(); ++level) {
+    result.levels.push_back(global_summary(view, level));
   }
-  result.fine_coarse_bounds = hierarchy_.fine_coarse_bounds();
+  result.fine_coarse_bounds = view.fine_coarse_bounds();
   return result;
 }
 
-void RunSession::write_plotfile(int step, double time,
-                                amrex::MultiFab const &coarse_state) {
+void RunSession::write_plotfile(SynchronizedHierarchyView const &view) {
+  int const step = view.coarse_step();
+  double const time = view.time();
   std::ostringstream name;
   name << "plt" << std::setw(5) << std::setfill('0') << step;
   auto const path = output_directory_ / name.str();
   amrex::Vector<amrex::MultiFab const *> states;
   amrex::Vector<amrex::Geometry> geometries;
-  for (int level = 0; level < hierarchy_.level_count(); ++level) {
-    states.push_back(level == 0 ? &coarse_state : &hierarchy_.old_state(level));
-    geometries.push_back(hierarchy_.geometry(level));
+  for (int level = 0; level < view.level_count(); ++level) {
+    states.push_back(&view.state(level));
+    geometries.push_back(view.geometry(level));
   }
-  int components = coarse_state.nComp();
+  int components = view.state(0).nComp();
   amrex::Vector<std::string> names(static_cast<std::size_t>(components));
   for (int component = 0; component < components; ++component) {
     names[static_cast<std::size_t>(component)] =
@@ -941,24 +940,42 @@ void RunSession::write_plotfile(int step, double time,
           (binding.components == 1 ? "" : "_" + std::to_string(component));
     }
   }
-  amrex::Vector<int> steps(level_steps_.begin(),
-                           level_steps_.begin() + hierarchy_.level_count());
+  amrex::Vector<int> steps;
+  for (int level = 0; level < view.level_count(); ++level) {
+    steps.push_back(view.level_step(level));
+  }
   amrex::Vector<amrex::IntVect> ratios(
-      static_cast<std::size_t>(std::max(0, hierarchy_.level_count() - 1)),
-      amrex::IntVect(hierarchy_.refinement_ratio()));
-  amrex::WriteMultiLevelPlotfile(path.string(), hierarchy_.level_count(),
-                                 states, names, geometries, time, steps,
-                                 ratios);
+      static_cast<std::size_t>(std::max(0, view.level_count() - 1)),
+      amrex::IntVect(view.refinement_ratio()));
+  amrex::WriteMultiLevelPlotfile(path.string(), view.level_count(), states,
+                                 names, geometries, time, steps, ratios);
   plotfiles_.push_back(path);
 }
 
 void RunSession::traverse_coarse_step(double dt, int next_step,
                                       double next_time) {
   using compiler::NodeOp;
-  amrex::MultiFab &coarse_new = hierarchy_.new_state(0);
   std::vector<double> level_time(
       static_cast<std::size_t>(hierarchy_.maximum_level() + 1), next_time - dt);
   std::vector<double> pending_dt(level_time.size(), 0.0);
+  std::vector<bool> needs_average_down(level_time.size(), false);
+  auto synchronized_view = [&]() {
+    if (pending_dt[0] <= 0.0) {
+      amrex::Abort("hierarchy read precedes completed coarse advance");
+    }
+    for (int level = 0; level < hierarchy_.level_count(); ++level) {
+      if (needs_average_down[level] ||
+          (level > 0 &&
+           (pending_dt[level] != 0.0 ||
+            std::abs(level_time[level] - next_time) >
+                32 * std::numeric_limits<double>::epsilon() *
+                    std::max({1.0, std::abs(next_time), std::abs(dt)})))) {
+        amrex::Abort("hierarchy read precedes AMR synchronization");
+      }
+    }
+    return SynchronizedHierarchyView(hierarchy_, next_step, next_time,
+                                     level_steps_, true);
+  };
 
   for (auto const &node : plan_.bound_nodes) {
     switch (node.op) {
@@ -1008,6 +1025,12 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       double const level_dt = dt * *node.dt_scale;
       bool const first_stage = node.stage_index == 0;
       bool const final_stage = node.stage_index + 1 == node.stage_count;
+      if (node.level > 0) {
+        needs_average_down[node.level - 1] = true;
+      }
+      pending_dt[node.level] = -1.0;
+      needs_average_down[node.level] =
+          node.level + 1 < hierarchy_.level_count();
       auto const &step_start = hierarchy_.old_state(node.level);
       auto &working_state = hierarchy_.new_state(node.level);
       auto &stage_input =
@@ -1133,9 +1156,13 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       if (node.level <= 0 || node.level >= hierarchy_.level_count()) {
         break;
       }
+      if (pending_dt[node.level] <= 0.0 || needs_average_down[node.level]) {
+        amrex::Abort("fine commit precedes completed advance");
+      }
       hierarchy_.swap_time_slots(node.level);
       level_time.at(static_cast<std::size_t>(node.level)) +=
           pending_dt.at(static_cast<std::size_t>(node.level));
+      pending_dt[node.level] = 0.0;
       ++level_steps_.at(static_cast<std::size_t>(node.level));
       break;
     case NodeOp::Reflux:
@@ -1152,13 +1179,16 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
           hierarchy_.old_state(node.level + 1),
           hierarchy_.new_state(node.level), hierarchy_.geometry(node.level + 1),
           hierarchy_.geometry(node.level), hierarchy_.refinement_ratio());
+      needs_average_down[node.level] = false;
       break;
-    case NodeOp::Diagnostics:
-      record_diagnostics(node.invocations, next_step, next_time, &coarse_new);
+    case NodeOp::Diagnostics: {
+      auto const view = synchronized_view();
+      record_diagnostics(node.invocations, view);
       if (plot_interval_ > 0 && next_step % plot_interval_ == 0) {
-        write_plotfile(next_step, next_time, coarse_new);
+        write_plotfile(view);
       }
       break;
+    }
     case NodeOp::SteeringSafePoint:
       if (!node.safe_point) {
         amrex::Abort("steering node has no safe point");
@@ -1168,8 +1198,8 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
       break;
     case NodeOp::OptionalCheckpoint:
       if (checkpoint_requested_) {
-        checkpoint_manager_.write(next_step, next_time, hierarchy_, coarse_new,
-                                  checkpoint_payload());
+        auto const view = synchronized_view();
+        checkpoint_manager_.write(view, checkpoint_payload());
         checkpoint_requested_ = false;
       }
       break;
@@ -1242,11 +1272,13 @@ RunOutcome RunSession::run(double stop_time, int start_step,
     ++step;
   }
 
+  SynchronizedHierarchyView const view(hierarchy_, step, time, level_steps_,
+                                       false);
   return RunOutcome{
       time,
       step,
       amrex::ParallelDescriptor::IOProcessor(),
-      state_summary(),
+      state_summary(view),
       diagnostics_,
       dt_history_,
       steering_log_,
