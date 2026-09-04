@@ -689,8 +689,17 @@ int main(int argc, char **argv) {
 
     hierarchy.old_state(0).setVal(9.0);
     hierarchy.old_state(1).setVal(9.0);
+    session.set_stop_requested(true);
+    session.set_checkpoint_requested(true);
     auto const restored = session.restore(outcome.checkpoints[0]);
     assert(restored.first == 1);
+    assert(!session.stop_requested());
+    assert(!session.checkpoint_requested());
+    assert(std::get<double>(session.parameter("operator", "cfl").storage) ==
+           0.4);
+    // Replay always starts from the compiled parameters, including when this
+    // same session has already applied all of the checkpoint's transitions.
+    assert(session.restore(outcome.checkpoints[0]) == restored);
     assert(hierarchy.old_state(0).min(0) == 1.0);
     assert(hierarchy.old_state(1).max(0) == 1.0);
     assert(hierarchy.old_state(0).min(1) == 1.0);
@@ -698,6 +707,7 @@ int main(int argc, char **argv) {
 
     auto const continued = session.run(0.018, restored.first, restored.second);
     assert(continued.coarse_steps == 2);
+    assert(continued.steering_log.size() == outcome.steering_log.size());
     assert(continued.diagnostics.size() == 3);
     assert(continued.diagnostics.back().values.at("evaluations") == 3.0);
 

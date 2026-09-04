@@ -86,6 +86,20 @@ invocation, so multiple physics components cannot overwrite one another's
 terms. Flux registers receive the final Runge-Kutta-weighted Transport Flux;
 Local Sources never enter a flux register.
 
+Live steering and restart replay use the same parameter transition rules:
+targets must exist, safe points must be scheduled, parameter writes must match
+their declared kinds and mutability, and diagnostic intervals must be positive
+integers. The dedicated diagnostic-interval command supplies scheduling
+authority; ordinary `SetParameter` writes still require declared mutability.
+
+Restart replays the complete steering history into temporary parameter state
+seeded from the compiled plan, checks each recorded old value and the event's
+step/time ordering against the checkpoint, and validates diagnostic metadata
+before restoring hierarchy layouts or reading field data. Restored parameters
+and histories are published only after field restoration succeeds. Historical
+stop and checkpoint requests remain in the log but are not issued again, and
+pending requests from a previously used session are cleared on restore.
+
 ## Fatal runtime errors
 
 Native execution uses `amrex::Abort()` for fatal errors in initialization,

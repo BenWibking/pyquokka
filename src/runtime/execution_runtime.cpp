@@ -468,17 +468,13 @@ RunSession::RunSession(compiler::ExecutionPlan const &plan,
   if (plot_interval_ == 0 || plot_interval_ < -1) {
     amrex::Abort("plot interval must be positive or disabled");
   }
-  for (auto const &parameter : plan_.parameters) {
-    auto key = ParameterKey{parameter.instance_id, parameter.name};
-    if (!parameters_.emplace(std::move(key), parameter).second) {
-      amrex::Abort("duplicate runtime parameter binding");
-    }
-  }
+  parameters_ = initial_parameters();
   validate();
   verify_plan_consensus();
 }
 
 void RunSession::initialize() try {
+  parameters_ = initial_parameters();
   diagnostics_.clear();
   dt_history_.clear();
   steering_log_.clear();
@@ -520,17 +516,6 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
         amrex::Abort("checkpoint contains an unknown diagnostic record");
       }
     }
-    for (auto const &event : steering) {
-      if (event.kind == SteeringCommandKind::SetParameter &&
-          !parameters_.contains({event.component_id, event.parameter})) {
-        amrex::Abort("checkpoint steering target is not configured");
-      }
-      if (event.kind == SteeringCommandKind::SetDiagnosticInterval &&
-          !parameters_.contains({event.component_id, "every"})) {
-        amrex::Abort("checkpoint diagnostic target is not configured");
-      }
-    }
-
     for (auto const &[instance_id, encoded] : record.diagnostic_state) {
       auto const found = state_sizes.find(instance_id);
       if (found == state_sizes.end()) {
@@ -554,8 +539,16 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
     amrex::Abort(std::string(error.what()) + "; field data were not read");
   }
 
+  // Validate all transitions against the original plan before hierarchy
+  // mutation or VisMF reads. Only publish the staged parameter state after
+  // field restore.
+  auto restored_parameters = replay_steering(steering, record.header);
   CheckpointManager::restore_fields(checkpoint, hierarchy_, record);
-  load_restart_history(std::move(diagnostics), std::move(steering));
+  parameters_ = std::move(restored_parameters);
+  diagnostics_ = std::move(diagnostics);
+  steering_log_ = std::move(steering);
+  checkpoint_requested_ = false;
+  stop_requested_ = false;
   diagnostic_states_ = std::move(restored_states);
   int multiplier = 1;
   for (std::size_t level = 0; level < level_steps_.size(); ++level) {
@@ -572,25 +565,50 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
   return {};
 }
 
-void RunSession::load_restart_history(std::vector<DiagnosticRecord> diagnostics,
-                                      std::vector<SteeringEvent> steering_log) {
-  diagnostics_ = std::move(diagnostics);
-  steering_log_ = std::move(steering_log);
-  for (auto const &event : steering_log_) {
-    if (event.kind == SteeringCommandKind::SetParameter) {
-      auto found = parameters_.find({event.component_id, event.parameter});
-      if (found == parameters_.end()) {
-        amrex::Abort("checkpoint steering target is not configured");
-      }
-      found->second.value = event.new_value;
-    } else if (event.kind == SteeringCommandKind::SetDiagnosticInterval) {
-      auto found = parameters_.find({event.component_id, "every"});
-      if (found == parameters_.end()) {
-        amrex::Abort("checkpoint diagnostic target is not configured");
-      }
-      found->second.value = event.new_value;
+RunSession::ParameterState RunSession::initial_parameters() const {
+  ParameterState parameters;
+  for (auto const &parameter : plan_.parameters) {
+    if (!parameters
+             .emplace(ParameterKey{parameter.instance_id, parameter.name},
+                      parameter)
+             .second) {
+      amrex::Abort("duplicate runtime parameter binding");
     }
   }
+  return parameters;
+}
+
+RunSession::ParameterState
+RunSession::replay_steering(std::vector<SteeringEvent> const &events,
+                            CheckpointHeader const &checkpoint) const {
+  auto parameters = initial_parameters();
+  int previous_step = 0;
+  double previous_time = 0.0;
+  for (auto const &event : events) {
+    if (event.coarse_step > checkpoint.coarse_step ||
+        event.time > checkpoint.time) {
+      amrex::Abort("checkpoint steering event is after the checkpoint");
+    }
+    if (event.coarse_step < previous_step || event.time < previous_time ||
+        (event.coarse_step == previous_step && event.time != previous_time) ||
+        (event.coarse_step == checkpoint.coarse_step &&
+         event.time != checkpoint.time)) {
+      amrex::Abort(
+          "checkpoint steering history has inconsistent step/time ordering");
+    }
+    SteeringCommand const command{event.kind, event.component_id,
+                                  event.parameter, event.new_value};
+    auto const replayed = transition_parameters(
+        parameters, command, event.coarse_step, event.time, event.safe_point);
+    if (replayed.old_value != event.old_value) {
+      amrex::Abort(
+          "checkpoint steering old value does not match replayed state for " +
+          event.component_id + "." + event.parameter);
+    }
+    previous_step = event.coarse_step;
+    previous_time = event.time;
+  }
+  return parameters;
 }
 
 bool RunSession::checkpoint_requested() const noexcept {
@@ -671,20 +689,45 @@ void RunSession::handle_safe_point(int step, double time,
   }
   broadcast_commands(commands);
   for (auto const &command : commands) {
-    apply_command(command, step, time, safe_point, true);
+    apply_command(command, step, time, safe_point);
   }
 }
 
-void RunSession::apply_command(SteeringCommand const &command, int step,
-                               double time, std::string const &safe_point,
-                               bool record) {
+SteeringEvent RunSession::transition_parameters(
+    ParameterState &parameters, SteeringCommand const &command, int step,
+    double time, std::string const &safe_point) const {
+  if (step <= 0 || !std::isfinite(time) || time < 0.0) {
+    amrex::Abort(
+        "steering requires a positive coarse step and finite nonnegative time");
+  }
+  bool const scheduled_safe_point = std::any_of(
+      plan_.bound_nodes.begin(), plan_.bound_nodes.end(),
+      [&](auto const &node) {
+        return node.op == compiler::NodeOp::SteeringSafePoint &&
+               node.safe_point &&
+               safe_point == compiler::safe_point_name(*node.safe_point);
+      });
+  if (!scheduled_safe_point) {
+    amrex::Abort("steering safe point is not scheduled: " + safe_point);
+  }
+  auto is_diagnostic = [&](std::string const &instance) {
+    return std::any_of(
+        plan_.bound_nodes.begin(), plan_.bound_nodes.end(),
+        [&](auto const &node) {
+          return node.op == compiler::NodeOp::Diagnostics &&
+                 std::any_of(node.invocations.begin(), node.invocations.end(),
+                             [&](auto const &invocation) {
+                               return invocation.instance_id == instance;
+                             });
+        });
+  };
   SteeringEvent event{
       command.kind,     step, time, safe_point, command.component_id,
       command.parameter};
   switch (command.kind) {
   case SteeringCommandKind::SetParameter: {
-    auto found = parameters_.find({command.component_id, command.parameter});
-    if (found == parameters_.end()) {
+    auto found = parameters.find({command.component_id, command.parameter});
+    if (found == parameters.end()) {
       amrex::Abort("steering target is not in this simulation");
     }
     if (!found->second.mutable_at || *found->second.mutable_at != safe_point) {
@@ -695,34 +738,30 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
       amrex::Abort(command.component_id + "." + command.parameter +
                    " does not match declared kind " + found->second.kind);
     }
+    if (command.parameter == "every" && is_diagnostic(command.component_id) &&
+        integer_value(command.value, "diagnostic interval") <= 0) {
+      amrex::Abort("diagnostic interval must be positive");
+    }
     event.old_value = found->second.value;
     event.new_value = command.value;
     found->second.value = command.value;
     break;
   }
   case SteeringCommandKind::SetDiagnosticInterval: {
-    bool is_diagnostic = false;
-    for (auto const &node : plan_.bound_nodes) {
-      if (node.op != compiler::NodeOp::Diagnostics) {
-        continue;
-      }
-      is_diagnostic =
-          is_diagnostic ||
-          std::any_of(node.invocations.begin(), node.invocations.end(),
-                      [&](auto const &invocation) {
-                        return invocation.instance_id == command.component_id;
-                      });
-    }
-    if (!is_diagnostic) {
+    if (!is_diagnostic(command.component_id)) {
       amrex::Abort(command.component_id + " is not a configured diagnostic");
     }
     int const every = integer_value(command.value, "diagnostic interval");
     if (every <= 0) {
       amrex::Abort("diagnostic interval must be positive");
     }
-    auto found = parameters_.find({command.component_id, "every"});
-    if (found == parameters_.end()) {
+    auto found = parameters.find({command.component_id, "every"});
+    if (found == parameters.end()) {
       amrex::Abort("diagnostic interval is not configured");
+    }
+    if (!value_matches_kind(command.value, found->second.kind)) {
+      amrex::Abort("diagnostic interval does not match declared kind " +
+                   found->second.kind);
     }
     event.parameter = "every";
     event.old_value = found->second.value;
@@ -731,15 +770,24 @@ void RunSession::apply_command(SteeringCommand const &command, int step,
     break;
   }
   case SteeringCommandKind::RequestCheckpoint:
-    checkpoint_requested_ = true;
-    break;
   case SteeringCommandKind::RequestStop:
-    stop_requested_ = true;
     break;
+  default:
+    amrex::Abort("unknown steering command kind");
   }
-  if (record) {
-    steering_log_.push_back(std::move(event));
+  return event;
+}
+
+void RunSession::apply_command(SteeringCommand const &command, int step,
+                               double time, std::string const &safe_point) {
+  auto event =
+      transition_parameters(parameters_, command, step, time, safe_point);
+  if (command.kind == SteeringCommandKind::RequestCheckpoint) {
+    checkpoint_requested_ = true;
+  } else if (command.kind == SteeringCommandKind::RequestStop) {
+    stop_requested_ = true;
   }
+  steering_log_.push_back(std::move(event));
 }
 
 int RunSession::diagnostic_interval(std::string const &instance_id) const {

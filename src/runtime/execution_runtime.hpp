@@ -102,13 +102,23 @@ public:
 
 private:
   using ParameterKey = std::pair<std::string, std::string>;
+  using ParameterState =
+      std::map<ParameterKey, compiler::RuntimeParameterBinding>;
 
+  [[nodiscard]] ParameterState initial_parameters() const;
+  [[nodiscard]] ParameterState
+  replay_steering(std::vector<SteeringEvent> const &events,
+                  CheckpointHeader const &checkpoint) const;
+  SteeringEvent transition_parameters(ParameterState &parameters,
+                                      SteeringCommand const &command, int step,
+                                      double time,
+                                      std::string const &safe_point) const;
   void validate() const;
   void verify_plan_consensus() const;
   void traverse_coarse_step(double dt, int next_step, double next_time);
   void handle_safe_point(int step, double time, std::string const &safe_point);
   void apply_command(SteeringCommand const &command, int step, double time,
-                     std::string const &safe_point, bool record);
+                     std::string const &safe_point);
   void record_diagnostics(
       std::vector<compiler::InvocationBinding> const &invocations, int step,
       double time, amrex::MultiFab const *coarse_override = nullptr);
@@ -116,8 +126,6 @@ private:
   [[nodiscard]] std::map<std::string, std::size_t>
   diagnostic_state_sizes() const;
   void initialize_diagnostic_states();
-  void load_restart_history(std::vector<DiagnosticRecord> diagnostics,
-                            std::vector<SteeringEvent> steering_log);
   CheckpointPayload checkpoint_payload() const;
   HierarchyStateSummary state_summary() const;
   void write_plotfile(int step, double time,
@@ -125,7 +133,7 @@ private:
 
   compiler::ExecutionPlan const &plan_;
   AmrHierarchy &hierarchy_;
-  std::map<ParameterKey, compiler::RuntimeParameterBinding> parameters_;
+  ParameterState parameters_;
   std::filesystem::path output_directory_;
   CheckpointManager checkpoint_manager_;
   std::string plan_hash_;
