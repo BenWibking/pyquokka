@@ -8,10 +8,10 @@ extension.
 The reference environment is managed by Pixi:
 
 ```bash
-PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi install
-PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run test
-PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run run-example
-PIXI_CACHE_DIR=/private/tmp/pyquokka-pixi-cache pixi run run-hydro
+pixi install
+pixi run test
+pixi run run-example
+pixi run run-hydro
 ```
 
 One `pip install pyquokka` includes the upwind and ideal-gas Euler/HLLC
@@ -19,10 +19,6 @@ Method-of-Lines operators, Forward Euler and SSP-RK2 integrators, and the
 conserved-mass diagnostic. External plugins are source
 extensions: including one requires rebuilding the PyQuokka wheel rather than
 installing a separate binary package. See `docs/plugin-authoring.md`.
-
-The current local lock targets macOS arm64 because conda-forge's AMReX 26.08
-Linux build requires an x86-64-v3 host.  Linux CI is the intended target for
-the ELF-note compatibility test.
 
 ## Documentation
 
