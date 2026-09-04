@@ -648,6 +648,43 @@ public:
   ScheduleBuilder(ScheduleBuilder const &) = delete;
   ScheduleBuilder &operator=(ScheduleBuilder const &) = delete;
 
+  // Expand one synchronized, ratio-two AMR coarse step. The method supplies
+  // only level-local stage algebra; this builder owns the AMR lifecycle.
+  ScheduleBuilder &subcycled_amr(ExplicitMethod const &method) {
+    if (context_.max_level() < 0 || context_.max_level() > 2 ||
+        context_.refinement_ratio() != 2 || !context_.subcycling()) {
+      throw std::invalid_argument("unsupported AMR hierarchy");
+    }
+    begin_coarse_step();
+    auto append_level = [&](auto const &self, int level,
+                            Timestep timestep) -> void {
+      if (level < context_.max_level()) {
+        maybe_regrid(level).zero_flux_register(level);
+      }
+      if (level == 0) {
+        fill_ghosts(level);
+      } else {
+        fill_patch(level);
+      }
+      integrate(level, timestep, method);
+      if (level < context_.max_level()) {
+        for (int substep = 0; substep < context_.refinement_ratio(); ++substep) {
+          self(self, level + 1,
+               timestep.refined_by(context_.refinement_ratio()));
+        }
+        reflux(level).average_down(level);
+      }
+      if (level > 0) {
+        commit_fine_substep(level);
+      }
+    };
+    append_level(append_level, 0, Timestep::coarse());
+    return diagnostics()
+        .steering_safe_point()
+        .optional_checkpoint()
+        .commit_coarse_step();
+  }
+
   ScheduleBuilder &begin_coarse_step() {
     return append(PYQUOKKA_NODE_BEGIN_COARSE_STEP_V1);
   }
@@ -731,7 +768,7 @@ public:
 private:
   friend class Component;
   ScheduleBuilder(GraphBuilder *builder, IntegratorContext const &context)
-      : builder_(builder), max_level_(context.max_level()) {
+      : builder_(builder), context_(context) {
     if (builder_ == nullptr || builder_->append == nullptr) {
       throw std::invalid_argument("invalid graph builder");
     }
@@ -759,12 +796,12 @@ private:
   ScheduleBuilder &append_interface(pyquokka_graph_node_kind_v1 kind,
                                     int level) {
     require_level(level);
-    if (level >= max_level_)
+    if (level >= context_.max_level())
       throw std::invalid_argument("schedule interface has no finer level");
     return append(kind, level);
   }
   void require_level(int level) const {
-    if (level < 0 || level > max_level_)
+    if (level < 0 || level > context_.max_level())
       throw std::invalid_argument("schedule level is outside the hierarchy");
   }
   void require_fine_level(int level) const {
@@ -801,7 +838,7 @@ private:
       throw std::runtime_error("graph builder rejected integration stage");
   }
   GraphBuilder *builder_;
-  int max_level_;
+  IntegratorContext context_;
 };
 
 class Task {

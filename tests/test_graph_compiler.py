@@ -255,3 +255,44 @@ def test_native_catalog_rejects_unknown_component_identity(
         match="not present in the native compiled catalog",
     ):
         compile_graph(request)
+
+
+@pytest.mark.parametrize("method,stages", [("subcycled_forward_euler", 1), ("ssprk2", 2)])
+@pytest.mark.parametrize("max_level,trace", [
+    (0, "A0"),
+    (1, "A0 A1 C1 A1 C1 R0 D0"),
+    (2, "A0 A1 A2 C2 A2 C2 R1 D1 C1 A1 A2 C2 A2 C2 R1 D1 C1 R0 D0"),
+])
+def test_integrators_preserve_subcycling_and_synchronization(tmp_path, method, stages,
+                                                            max_level, trace):
+    plan = make_simulation(
+        tmp_path, max_level=max_level, integrator=f"org.pyquokka.integrator:{method}"
+    ).compile().execution_plan
+    nodes = plan.bound_nodes
+    symbols = {"Advance": "A", "CommitFineSubstep": "C", "Reflux": "R", "AverageDown": "D"}
+    actual = [f"{symbols[node.op]}{node.level}" for node in nodes
+              if node.op in symbols and (node.op != "Advance" or node.stage_index == 0)]
+    assert actual == trace.split()
+    assert nodes[0].op == "BeginCoarseStep"
+    assert [node.op for node in nodes[-4:]] == [
+        "Diagnostics", "SteeringSafePoint", "OptionalCheckpoint", "CommitCoarseStep"
+    ]
+    for level in range(max_level + 1):
+        advances = [node for node in nodes if node.op == "Advance" and node.level == level]
+        assert len(advances) == stages * 2**level
+        assert [node.stage_index for node in advances] == list(range(stages)) * 2**level
+        assert all(node.dt_scale == 1 / 2**level for node in advances)
+        assert all(node.stage_count == stages for node in advances)
+        assert all(node.flux_weight == 1 / stages for node in advances)
+
+
+@pytest.mark.parametrize("method", ["subcycled_forward_euler", "ssprk2"])
+@pytest.mark.parametrize("key,value", [("max_level", 3), ("refinement_ratio", 4),
+                                       ("subcycling", False)])
+def test_shared_amr_schedule_rejects_unsupported_hierarchies(tmp_path, monkeypatch,
+                                                           method, key, value):
+    request, compile_graph = capture_compile_request(tmp_path, monkeypatch)
+    request["components"][1]["component_id"] = f"org.pyquokka.integrator:{method}"
+    request["mesh"][key] = value
+    with pytest.raises(RuntimeError, match="native integrator rejected the requested hierarchy"):
+        compile_graph(request)

@@ -167,3 +167,14 @@ files, compiler, dimension, precision, backend, and AMReX version. Checkpoints
 also record the installed native-extension hash, compiled component IDs,
 execution-plan hash, and simulation-script hash. A mismatch is rejected before
 field data are read.
+
+## Integrator scheduling
+
+Use `schedule.subcycled_amr(ExplicitMethod::forward_euler())` or
+`schedule.subcycled_amr(ExplicitMethod::ssprk2())` in an integrator expansion
+callback to select stage algebra while sharing the supported AMR schedule.
+Custom `ExplicitMethod` stages use the same entry point. The builder takes its
+hierarchy configuration from the callback's `IntegratorContext` and supports
+zero to two fine levels with ratio-two subcycling. It emits the complete coarse
+step, including synchronization, diagnostics, steering, and checkpoint ordering;
+do not append another coarse-step wrapper around this call.

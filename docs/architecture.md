@@ -61,6 +61,14 @@ they do not name physics components, Fields, or Tasks. The compiler binds the
 operator Tasks to each stage, and the runtime owns stage storage, affine state
 updates, evaluation times, and weighted flux accounting.
 
+Both stock integrators use `ScheduleBuilder::subcycled_amr(method)` to expand
+one synchronized coarse step. The shared builder validates the supported
+hierarchy and owns regridding, flux-register reset, ghost filling, recursive
+ratio-two child substeps, reflux before average-down, fine-state commits, and
+the final diagnostics, steering, checkpoint, and coarse-state commit order.
+Forward Euler and SSP-RK2 supply only their `ExplicitMethod` stage algebra.
+The lower-level schedule operations remain available to source plugins.
+
 ## State and execution
 
 The C++ `AmrHierarchy` owns packed old and new AMReX `MultiFab`s for every

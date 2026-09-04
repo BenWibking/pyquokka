@@ -14,8 +14,13 @@ from pyquokka.errors import CheckpointMismatchError
 from .helpers import make_simulation
 
 
-def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> None:
-    uninterrupted = make_simulation(tmp_path / "uninterrupted", steering=True)
+@pytest.mark.parametrize("integrator", ["org.pyquokka.integrator:subcycled_forward_euler",
+                                        "org.pyquokka.integrator:ssprk2"])
+@pytest.mark.parametrize("max_level", [1, 2])
+def test_subcycling_reflux_steering_and_restart(tmp_path: Path, integrator: str,
+                                              max_level: int) -> None:
+    options = {"steering": True, "integrator": integrator, "max_level": max_level}
+    uninterrupted = make_simulation(tmp_path / "uninterrupted", **options)
     result = uninterrupted.run(stop_time=0.1)
     assert result.final_time == pytest.approx(0.1)
     initial_mass = result.diagnostics[0]["values"]["mass"]
@@ -32,18 +37,19 @@ def test_two_level_subcycling_reflux_steering_and_restart(tmp_path: Path) -> Non
     assert (tmp_path / "uninterrupted" / "diagnostics.jsonl").is_file()
     assert not (tmp_path / "uninterrupted" / "conserved_mass.jsonl").exists()
 
-    restarted = make_simulation(tmp_path / "restarted", steering=True)
+    restarted = make_simulation(tmp_path / "restarted", **options)
     restart_result = restarted.run(stop_time=0.1, restart=result.checkpoints[0])
     assert restart_result.state == result.state
     assert restart_result.diagnostics == result.diagnostics
     assert not list(result.checkpoints[0].rglob("*.npy"))
-    assert (result.checkpoints[0] / "Level_0" / "CellState_old_H").is_file()
-    assert (result.checkpoints[0] / "Level_1" / "CellState_old_H").is_file()
+    for level in range(max_level + 1):
+        assert (result.checkpoints[0] / f"Level_{level}" / "CellState_old_H").is_file()
     inspected = load_checkpoint(
         result.checkpoints[0], simulation=uninterrupted, compiled=uninterrupted.compile()
     )
     assert inspected["header"]["schema"] == 5
-    assert inspected["fine_bounds"] == (16, 48)
+    if max_level == 1:
+        assert inspected["fine_bounds"] == (16, 48)
     assert inspected["diagnostics"][0] == result.diagnostics[0]
 
 
