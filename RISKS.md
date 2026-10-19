@@ -1,0 +1,276 @@
+# Risks of agent-driven development
+
+This document lists the main ways that coding agents are likely to make
+PyQuokka worse while appearing to make progress. For each risk it gives the
+evidence in the current tree and what would reduce it. Where they disagree, the
+architecture documents and the code take precedence over this document.
+
+## 1. No trustworthy examples of a physics operator
+
+This is the main risk.
+
+Agents write new code by imitating the code nearest to hand. In PyQuokka
+that means `plugins/`. All five in-tree plugins were written with agents.
+None of them shows how a domain expert would write a physics operator against
+the `pyquokka/source/v1` interface. The interface is new, so agents have no
+other examples of it to draw on. They also bring priors from Athena++,
+Castro, Quokka, and textbook codes, and those priors assume different
+ownership rules. As a result, each new plugin copies the patterns of the
+plugins before it, good and bad alike. Once agent-written plugins outnumber
+any human-written ones, the repository becomes its own training set, and
+the bad patterns get harder to remove.
+
+Patterns in the current plugins that should not spread:
+
+- **Contract checking inside physics callbacks.** `plugins/hydro_euler.cpp`
+  re-checks view validity, component counts, matching regions, periodicity,
+  `gamma`, and CFL. It does this in both `dt_constraint` and `evaluate_rhs`.
+  `plugins/advection_upwind.cpp` does the same. The compiler and runtime
+  already own these guarantees. When they are repeated in every kernel,
+  physics code fills up with boilerplate, and the code suggests the runtime
+  cannot be trusted. ("Assertions inside individual kernels" is a rejected
+  alternative in `docs/stronger-physics-contracts-design.md`.)
+- **Dimension handling by special case.** The advection kernel picks a
+  direction with `if (direction == 0) ... else source_j`, which is wrong in
+  three dimensions without any error. The hydro kernel builds its face offset
+  under `#if AMREX_SPACEDIM == 2`. Both kernels will compile in a 3D build and
+  give wrong answers there.
+- **Redundant work in the inner loop.** The hydro face kernel converts four
+  conserved states to primitives for every face in every direction. That
+  means each cell is converted about 4 × `AMREX_SPACEDIM` times per stage.
+  Quokka instead computes primitives once in a separate pass. An agent copying
+  this structure into a more expensive EOS or a radiation closure will cost a
+  lot of performance.
+- **NaN as an error channel.** `hllc_flux` returns a NaN flux for an
+  inadmissible state. That NaN goes into the stage update, and nothing in the
+  plugin reports it. Detecting and handling inadmissible states belongs to the
+  runtime (the planned first-order flux correction and retry), not to a
+  convention hidden in a kernel.
+- **Declarations repeated in several places.** Each component lists the same
+  Fields in `.field(...)`, `.provides({...})`, `.reads(...)`, and
+  `.contributes_flux(...)`, and copies Field handles and parameters into
+  every lambda capture. Agents will repeat this, and the copies will drift
+  apart.
+
+Mitigations:
+
+- Have a domain expert write at least two reference operators by hand: an
+  Explicit RHS transport operator (hydro) and a stiff Local Update (for
+  example cooling). Keep them short, idiomatic, and commented where the
+  reasoning is not obvious. Label them as the canonical examples in
+  `docs/plugin-authoring.md` and `AGENTS.md`.
+- Until those exist, add a note at the top of every agent-written plugin
+  saying it is not a style reference. Tell agents in `AGENTS.md` to follow
+  the reference operators and not the nearest plugin.
+- Write the idioms down: what the runtime guarantees, so a plugin need not
+  check it; how to write dimension-agnostic stencils; when to use a separate
+  primitive-variable pass; and how to report inadmissible states.
+- Move guarantees out of plugins and into the runtime, so that the shortest
+  correct plugin is also the one an agent will copy. For example, a
+  validated `Invocation` that cannot be constructed with mismatched views
+  would make `valid_views` unnecessary.
+- When a kernel is ported from Quokka, treat Quokka's human-written code as
+  the reference. Record the source commit and what was left out, as
+  `include/pyquokka/hydro/ideal_gas_hllc.hpp` already does.
+
+## 2. The tests check invariants, not physics
+
+`tests/test_hydro.py` checks that a declaration exists, that a uniform state
+is preserved, that mass is conserved across an AMR interface, and that a
+non-periodic domain is rejected. Many wrong schemes pass all of these. A
+scheme with zero flux, a first-order scheme mislabeled as PLM, or a scheme
+with the wrong wave speed conserves mass and keeps a uniform state uniform.
+Agents optimize for passing the test suite. If the suite does not measure
+accuracy, agents will not deliver it.
+
+Mitigations: add convergence-order tests on smooth problems (the acoustic
+wave, advection of a sine, manufactured solutions). Add Riemann-problem tests
+against an exact solver (Sod, strong rarefaction, Mach 3 shock tube) with
+error-norm thresholds. Add regression comparisons against Quokka output for
+the same setup. Each new operator should come with at least one test that
+fails when the operator is less accurate than claimed.
+
+### Requirement: property-based tests for physics operators
+
+Example-based tests only cover the states someone thought to write down.
+Agents choose easy states, and the bugs that matter show up at the edges:
+near-vacuum density, very low pressure, large density contrasts, Mach numbers
+from about 0 to 100, and states that differ by 20 orders of magnitude. Every
+physics operator, and every device function it is built from, must therefore
+come with property-based tests. These tests generate many random admissible
+inputs, including adversarial ones, and check that a stated invariant holds
+for every one of them. When an input fails, it is shrunk to a minimal
+counterexample.
+
+Each operator should state which properties it promises in its header
+comment, and its tests should check those properties. Properties to require
+where they apply:
+
+- **Positivity of reconstruction.** For every reconstruction method that is
+  claimed to preserve positivity, positive cell data gives positive face
+  values. Example: positive density and pressure in a PLM stencil, with any
+  limiter, must give positive face density and pressure. Here the variables
+  reconstructed matter: reconstructing primitive pressure preserves its
+  positivity, but reconstructing total energy does not guarantee positive
+  pressure. The test should cover the variables the method actually
+  reconstructs. A method that cannot promise positivity (unlimited or WENO
+  reconstruction, for example) must say so and rely on the runtime's
+  inadmissible-state handling.
+- **Local boundedness.** With a TVD-limited method, each face value lies
+  between the values of the two cells next to that face.
+- **Consistency.** A Riemann solver given the same state on both sides
+  returns the physical flux, `F(U, U) = f(U)`. A Riemann solver or a
+  reconstruction given a uniform stencil returns that uniform state
+  unchanged.
+- **Symmetry.** Reflect the stencil: reverse the cell order and negate the
+  normal velocity. The mass, energy, and transverse-momentum fluxes should
+  change sign, and the normal-momentum flux should stay the same. Rotating the
+  state between directions should give the same rotated result in each
+  direction. These catch mistakes in per-direction indexing such as the ones
+  described in risk 1.
+- **Galilean invariance** of the parts of a scheme that should have it.
+- **Admissibility.** The output of a primitive-to-conserved round trip, the
+  HLLC star states, and the result of a stage update with CFL at or below the
+  stated limit are all admissible states.
+- **Conservation.** For a Local Update that exchanges energy or momentum,
+  the totals it is required to conserve stay the same to roundoff.
+
+The hydro device functions in `include/pyquokka/hydro/ideal_gas_hllc.hpp` are
+host-callable and depend on no mesh, so they can be tested this way without
+building an AMReX hierarchy. The same pattern should apply to future
+operators: put each operator's pointwise physics in free functions, and run
+property tests on those functions. Then add a smaller set of property tests
+that run through the runtime, so that the plugin's wiring (indexing, ghost
+cells, direction offsets) is covered as well.
+
+Generators must produce physically scaled inputs, for example sampling
+density and pressure log-uniformly over many decades, rather than uniformly.
+Uniform sampling almost never reaches the cases that fail.
+
+## 3. Errors that only appear in configurations agents don't run
+
+The default `pixi run test` builds and tests 1D only. 2D needs a separate
+rebuild (`pixi run install-2d`), MPI needs `pixi run test-mpi`, and the
+repository has no CI. An agent that runs the default command and reports
+success has not tested 2D, multiple MPI ranks, multiple boxes per level, or
+dynamic regridding. Many physics bugs show up only in those cases:
+understated ghost-cell footprints, wrong flux-register sign conventions,
+incorrect time interpolation of FillPatch under subcycling, and reductions
+that are not MPI-consistent.
+
+Mitigations: add CI that runs a 1D/2D × serial/MPI matrix. Add one
+`pixi run check-all` task, and tell `AGENTS.md` that work is not done until
+it passes. Make the test setups use small `max_grid_size` by default, so that
+every level has several boxes.
+
+## 4. Declared contracts are not checked against what kernels do
+
+A Task declares `.footprint(-2, 2)`, `.reads(...)`, and
+`.contributes_flux(...)`. Nothing checks that the kernel reads only inside
+that footprint or writes only the declared outputs. An agent can understate
+a footprint, and on a single box with periodic wrap the result can still be
+correct. The design documents propose stronger contracts, but those are
+also declarations that the runtime trusts.
+
+Mitigations: add a debug runtime mode that fills ghost cells outside the
+declared footprint with NaN or another sentinel, and fills undeclared outputs
+the same way. Run at least one test of every operator in that mode.
+
+## 5. GPU portability is assumed but never checked
+
+The kernels use `AMREX_GPU_DEVICE` lambdas and `amrex::ParallelFor`, but every
+build is CPU-only. Code that compiles and runs on the host but would fail on
+a device passes every test. Examples are capturing host objects or `this` by
+reference, using `std::vector` or virtual calls in a kernel, and calling
+non-`constexpr` standard-library functions. Agents generate such code readily
+and have no feedback that it is wrong.
+
+Mitigations: either add a CI job that at least compiles with CUDA or HIP, or
+say plainly in `AGENTS.md` that GPU portability is a future goal, so that
+agents do not spend effort on code that only looks portable.
+
+## 6. Proposals that read like specifications
+
+`docs/physics-execution-design.md` (about 1,200 lines) and
+`docs/stronger-physics-contracts-design.md` (about 600 lines) are long,
+confident, and partly inconsistent. The review in `gaps.txt` finds several
+problems: no rule for which version of another partition's state a Task
+reads, an intent that needs an EOS the runtime does not have, no timestep
+contract for Local Updates, a contradiction about integer storage, and
+vocabulary drift between the two documents. Agents tend to treat any detailed
+document as an authoritative specification. They will build to the
+contradictions, or resolve them silently in different ways in different
+sessions. The README's note that proposals are not current behavior is easy
+to miss.
+
+Mitigations: put a status banner (Proposal / Accepted / Superseded) at the
+top of every design document. Record each resolved gap as an ADR, and have
+documents reference the ADR rather than restating the decision. Keep
+`docs/agents/domain.md` pointing at the architecture, glossary, and ADRs, and
+not at proposals.
+
+## 7. Framework growth ahead of physics
+
+Agents like to generalize. The interface and runtime already have more
+machinery than five simple plugins need: `plugin.hpp` is about 1,500 lines,
+`graph.cpp` about 1,500, and `execution_runtime.cpp` about 1,300. The
+proposals add evolution families, effect signatures, lifecycle typestates,
+and conservation ledgers. Abstractions designed before their real users exist
+tend to match the physics an agent imagines, not the physics Quokka actually
+needs (radiation subcycling, dual energy, FOFC and retry, chemistry). Each
+extra layer also makes the canonical example harder to read, which makes
+risk 1 worse.
+
+Mitigation: apply the "concrete consumer" rule (already stated for integer
+`ValueType` in the design documents) to every new abstraction. A contract
+feature lands in the same change as the operator that needs it, and is
+tested by that operator.
+
+## 8. Ports from Quokka that lose pieces without saying so
+
+When an agent ports a Quokka kernel, it tends to keep the part that is easy
+to express in the new interface and drop the rest. The current hydro port
+leaves out the multidimensional carbuncle sensor, dual energy, PPM, and FOFC.
+It documents these omissions, but later ports may not. Behavior that differs
+from Quokka is hard to notice without side-by-side runs.
+
+Mitigations: require every port to state its Quokka commit and list what it
+omitted. Add a test that compares against Quokka on a shared problem.
+
+## 9. Domain vocabulary drifting
+
+`CONTEXT.md` defines the project's terms (Field, Resource, Task, Local
+Source, Transport Flux, Execution Plan, and others). Agents tend to bring in
+synonyms ("component", "kernel", "operator", and "task" used
+interchangeably), or to give an existing term a second meaning. `gaps.txt`
+already reports drift between the two proposals. In a project whose main idea
+is precise semantic typing, imprecise words lead to imprecise code.
+
+Mitigations: keep the glossary current. In review, reject new terms that are
+not in `CONTEXT.md`.
+
+## 10. Breaking restart compatibility
+
+Checkpoints embed the canonical Execution Plan and the extension hash, and an
+incompatible restart is rejected. An agent refactoring the compiler can
+change canonicalization, field ordering, or parameter serialization. Every
+test still passes, because the tests create fresh checkpoints, but every
+existing checkpoint is now unusable. While this is a prototype the cost is
+low, but the habit forms early.
+
+Mitigations: keep a checked-in golden Execution Plan dump for each example,
+and make a diff to it a deliberate change that is called out in review.
+
+## 11. More code than one reviewer can review
+
+All commits come from one maintainer working with agents. Agents can produce
+plausible C++ faster than one domain expert can review it closely, and the
+mistakes that matter here are numerical, not syntactic. Examples are the time
+centering of a flux under subcycling, a limiter applied to the wrong
+variables, or a source term put in the flux path (see ADR 0001). The reasons
+behind design choices also stay in agent sessions and never reach the
+repository.
+
+Mitigations: keep changes small enough to review line by line. Record
+decisions as ADRs. Do not merge numerics the reviewer has not checked by
+hand, or validated with a test from risk 2.

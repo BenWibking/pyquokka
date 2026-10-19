@@ -110,6 +110,51 @@ Numerical traversal must use AMReX execution primitives. Pointwise work uses
 `amrex::ParallelFor`; reductions use AMReX reduction types and the required MPI
 collectives. Borrowed views and hierarchy aliases remain callback-scoped.
 
+## Testing physics operators
+
+Every physics operator requires property-based tests. Example-based tests
+alone are insufficient. A property test generates many admissible inputs,
+including adversarial ones, checks that a stated invariant holds for every
+input, and shrinks any failing input to a minimal counterexample.
+
+State the properties an operator guarantees in a comment next to its
+declaration, and test each one. The properties below apply wherever they are
+meaningful for the operator:
+
+- **Positivity.** A reconstruction method that claims positivity must turn
+  positive cell data into positive face-centered values for the quantities it
+  reconstructs. For example, PLM on density and pressure must produce
+  positive face density and pressure with every supported limiter.
+  Reconstructing primitive pressure preserves its positivity. Reconstructing
+  total energy does not preserve the positivity of the derived pressure. A
+  method that cannot guarantee positivity must say so explicitly.
+- **Local boundedness.** With a TVD-limited reconstruction, each face value
+  lies between the values of the two adjacent cells.
+- **Consistency.** A numerical flux evaluated with identical left and right
+  states equals the physical flux, `F(U, U) = f(U)`. A reconstruction of a
+  uniform stencil returns the uniform state.
+- **Symmetry.** Reflect the stencil by reversing its order and negating the
+  normal velocity. This reverses the sign of the mass, energy, and
+  transverse-momentum fluxes and leaves the normal-momentum flux unchanged.
+  Every direction must agree after the corresponding rotation of the state.
+- **Admissibility.** Primitive-to-conserved round trips, intermediate
+  Riemann states, and stage updates at or below the CFL limit stay
+  admissible.
+- **Conservation.** A Local Update that exchanges energy or momentum between
+  Fields preserves the declared totals to roundoff.
+
+Put pointwise physics in host-callable free functions, as
+`include/pyquokka/hydro/ideal_gas_hllc.hpp` does. This lets you test it
+without an AMReX hierarchy. Also add a smaller number of property tests that
+run the operator through the runtime. These cover stencil indexing, ghost
+cells, and per-direction offsets.
+
+Inputs for these tests must be generated at physical scales. Sample
+quantities such as density and pressure log-uniformly across many decades,
+and include near-vacuum states, large contrasts between neighboring cells,
+and Mach numbers ranging from nearly zero to strongly supersonic. Uniform
+sampling over a narrow range rarely reaches the inputs that fail.
+
 ## Adding a plugin to a build
 
 A plugin source directory supplies `pyquokka-plugin.cmake`:
