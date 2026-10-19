@@ -1,0 +1,286 @@
+# ABOUTME: Property-based tests that run whole 2D simulations through the native runtime.
+# ABOUTME: They check symmetries that per-direction indexing and ghost-cell bugs break.
+"""Runtime-level property tests for the stock operators.
+
+The pointwise tests in ``test_hydro_properties.py`` cannot see a plugin's
+wiring: which neighbor each direction's stencil reads, how many ghost cells
+it uses, and how its fluxes enter the stage update. These tests run complete
+simulations and compare pairs of runs that must agree:
+
+* **Transpose equivariance.** Swapping x and y in the initial data (and in
+  the momentum components or advection velocity) must swap them in the
+  result. A stencil offset that is set for one direction and not another,
+  such as the ``#if AMREX_SPACEDIM == 2`` offset in the hydro kernel or the
+  ``else`` direction branch in the advection kernel, breaks this.
+* **Box-decomposition invariance.** Changing ``max_grid_size`` must not
+  change any bit of the result. An understated footprint or a ghost-cell
+  error breaks this.
+
+Each example builds a random admissible initial state, runs one coarse step
+with the timestep fixed by ``stop_time`` so that both runs use the same dt,
+and reads the final plotfile back. Initial data are piecewise constant on the
+coarse cells so that every AMR level sees the same transposed data.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from hypothesis import given, note, settings
+from hypothesis import strategies as st
+
+import pyquokka as qk
+from pyquokka.components import build_identity
+
+pytestmark = [
+    pytest.mark.amrex,
+    pytest.mark.skipif(
+        int(build_identity()["dimension"]) != 2,
+        reason="transpose symmetry needs a 2D build",
+    ),
+]
+
+CELLS = 16
+GAMMA = 1.4
+CFL = 0.4
+EPS = np.finfo(np.float64).eps
+
+# Each example runs two full simulations, so keep the count modest.
+runtime_settings = settings(max_examples=25)
+
+seeds = st.integers(0, 2**32 - 1)
+grid_sizes = st.sampled_from([4, 8, 16])
+levels = st.sampled_from([0, 1])
+
+
+def coarse_lookup(values: np.ndarray, block) -> np.ndarray:
+    """Values at a block's cells, from coarse-cell data, at any AMR level."""
+    i = np.floor(np.ravel(block.cell_centers(0)) * CELLS).astype(int)
+    j = np.floor(np.ravel(block.cell_centers(1)) * CELLS).astype(int)
+    return values[np.ix_(i, j)]
+
+
+def run_once(configure, *, max_level: int, max_grid_size: int, stop_time: float):
+    """Run one coarse step and return {variable: [level arrays]} from its plotfile."""
+    with tempfile.TemporaryDirectory() as directory:
+        simulation = qk.Simulation(
+            dimension=2,
+            domain=qk.Domain(
+                cells=(CELLS, CELLS),
+                lower=(0.0, 0.0),
+                upper=(1.0, 1.0),
+                periodic=(True, True),
+            ),
+            amr=qk.AMR(
+                max_level=max_level,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=max_grid_size,
+                regrid_interval=None,
+            ),
+            output_directory=Path(directory),
+            plot_interval=1,
+        )
+        configure(simulation)
+        if max_level:
+            # A square region is its own transpose.
+            @simulation.refinement_policy
+            def refine_center(ctx):
+                x, y = ctx.cell_centers(0), ctx.cell_centers(1)
+                ctx.tag_where((x >= 0.25) & (x < 0.75) & (y >= 0.25) & (y < 0.75))
+
+        result = simulation.run(stop_time=stop_time)
+        assert result.coarse_steps == 1
+        return read_plotfile(result.plotfiles[-1], max_level)
+
+
+def read_plotfile(path: Path, max_level: int) -> dict[str, list[np.ndarray]]:
+    import amrex.space2d as amr
+
+    amr.initialize([])
+    try:
+        plotfile = amr.PlotFileData(str(path))
+        data: dict[str, list[np.ndarray]] = {}
+        for name in plotfile.varNames():
+            arrays = []
+            for level in range(max_level + 1):
+                cells = CELLS * 2**level
+                values = np.full((cells, cells), np.nan)
+                multifab = plotfile.get(level, name)
+                for mfi in multifab:
+                    lo = mfi.validbox().small_end
+                    block = multifab.array(mfi).to_numpy()[:, :, 0, 0]
+                    values[lo[0] : lo[0] + block.shape[0], lo[1] : lo[1] + block.shape[1]] = block
+                arrays.append(values)
+            data[str(name)] = arrays
+        return data
+    finally:
+        amr.finalize()
+
+
+# ---------------------------------------------------------------------------
+# Euler hydro
+# ---------------------------------------------------------------------------
+
+
+@st.composite
+def euler_states(draw):
+    """Random admissible coarse-cell primitive data with drawn contrasts."""
+    rng = np.random.default_rng(draw(seeds))
+    density_decades = draw(st.floats(0.0, 4.0))
+    pressure_decades = draw(st.floats(0.0, 4.0))
+    mach = 10.0 ** draw(st.floats(-3.0, 1.0))
+    shape = (CELLS, CELLS)
+    density = 10.0 ** (density_decades * rng.uniform(-1.0, 1.0, shape))
+    pressure = 10.0 ** (pressure_decades * rng.uniform(-1.0, 1.0, shape))
+    sound_speed = np.sqrt(GAMMA * pressure / density)
+    velocity = mach * sound_speed[..., None] * rng.uniform(-1.0, 1.0, (*shape, 3))
+    return density, velocity, pressure
+
+
+def transpose_euler(state):
+    density, velocity, pressure = state
+    swapped = velocity.transpose(1, 0, 2)[..., [1, 0, 2]]
+    return density.T, swapped, pressure.T
+
+
+def euler_stop_time(state) -> float:
+    """A stop time below the CFL step, so dt is set by stop_time alone."""
+    density, velocity, pressure = state
+    signal = np.linalg.norm(velocity, axis=-1) + np.sqrt(GAMMA * pressure / density)
+    # The finest level has half the spacing and takes two half steps.
+    return 0.5 * CFL * (1.0 / CELLS) / signal.max()
+
+
+def euler_case(state):
+    density, velocity, pressure = state
+    momentum = density[..., None] * velocity
+    energy = pressure / (GAMMA - 1.0) + 0.5 * density * np.sum(velocity**2, axis=-1)
+
+    def configure(simulation):
+        hydro = simulation.add("org.pyquokka.hydro:euler_hllc", gamma=GAMMA, cfl=CFL)
+        simulation.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        @simulation.initial_condition(hydro.density)
+        def initialize_density(ctx):
+            for block in ctx.blocks():
+                block.array[...] = coarse_lookup(density, block)
+
+        @simulation.initial_condition(hydro.momentum)
+        def initialize_momentum(ctx):
+            for block in ctx.blocks():
+                block.array[...] = coarse_lookup(momentum, block)
+
+        @simulation.initial_condition(hydro.total_energy)
+        def initialize_energy(ctx):
+            for block in ctx.blocks():
+                block.array[...] = coarse_lookup(energy, block)
+
+    return configure
+
+
+def euler_variables(data):
+    """Plotfile arrays keyed by role, in the order (rho, mx, my, mz, E)."""
+    names = sorted(data)
+    density = next(n for n in names if "mass_density" in n)
+    momentum = sorted(n for n in names if "momentum_density" in n)
+    energy = next(n for n in names if "total_energy" in n)
+    return [data[density], *(data[n] for n in momentum), data[energy]]
+
+
+def assert_transposed(original, transposed, swap: tuple[int, int] | None, rtol: float):
+    """``transposed`` equals ``original`` with axes and ``swap`` components exchanged."""
+    expected = list(original)
+    if swap is not None:
+        a, b = swap
+        expected[a], expected[b] = expected[b], expected[a]
+    for index, (want_levels, got_levels) in enumerate(zip(expected, transposed)):
+        for level, (want, got) in enumerate(zip(want_levels, got_levels)):
+            want = want.T
+            # Cells a fine level does not cover are NaN in both runs.
+            assert np.array_equal(np.isnan(got), np.isnan(want)), (
+                f"level {level} covers different cells after transposition"
+            )
+            scale = np.nanmax(np.abs(want)) + np.finfo(np.float64).tiny
+            error = np.nan_to_num(np.abs(got - want) / scale)
+            worst = np.unravel_index(np.argmax(error), error.shape)
+            assert error[worst] <= rtol, (
+                f"variable {index} on level {level} breaks transpose symmetry: "
+                f"relative error {error[worst]:.3e} at transposed cell {worst}"
+            )
+
+
+@runtime_settings
+@given(state=euler_states(), max_grid_size=grid_sizes, max_level=levels)
+def test_euler_is_transpose_equivariant(state, max_grid_size, max_level) -> None:
+    stop_time = euler_stop_time(state)
+    options = dict(max_level=max_level, max_grid_size=max_grid_size, stop_time=stop_time)
+    original = euler_variables(run_once(euler_case(state), **options))
+    transposed = euler_variables(run_once(euler_case(transpose_euler(state)), **options))
+    # x and y fluxes are summed in the opposite order after transposition.
+    assert_transposed(original, transposed, swap=(1, 2), rtol=64.0 * EPS)
+
+
+@runtime_settings
+@given(state=euler_states(), sizes=st.permutations([4, 8, 16]), max_level=levels)
+def test_euler_is_independent_of_box_decomposition(state, sizes, max_level) -> None:
+    stop_time = euler_stop_time(state)
+    first, second = (
+        euler_variables(
+            run_once(euler_case(state), max_level=max_level, max_grid_size=size, stop_time=stop_time)
+        )
+        for size in sizes[:2]
+    )
+    note(f"max_grid_size {sizes[0]} vs {sizes[1]}")
+    for index, (left_levels, right_levels) in enumerate(zip(first, second)):
+        for level, (left, right) in enumerate(zip(left_levels, right_levels)):
+            # Cells a fine level does not cover are NaN in both runs.
+            mismatch = np.argwhere((left != right) & ~(np.isnan(left) & np.isnan(right)))
+            assert mismatch.size == 0, (
+                f"variable {index} on level {level} depends on the box decomposition "
+                f"at {len(mismatch)} cells, first at {tuple(mismatch[0])}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Scalar advection
+# ---------------------------------------------------------------------------
+
+
+@st.composite
+def advection_cases(draw):
+    rng = np.random.default_rng(draw(seeds))
+    scalar = 1.0 + rng.uniform(0.0, 1.0, (CELLS, CELLS))
+    velocity = draw(
+        st.tuples(*[st.floats(-2.0, 2.0).filter(lambda v: abs(v) > 1.0e-3)] * 2)
+    )
+    return scalar, velocity
+
+
+def advection_case(scalar, velocity):
+    def configure(simulation):
+        advection = simulation.add(
+            "org.pyquokka.advection:upwind", velocity=tuple(velocity), cfl=CFL
+        )
+        simulation.set_integrator("org.pyquokka.integrator:subcycled_forward_euler")
+
+        @simulation.initial_condition(advection.scalar)
+        def initialize(ctx):
+            for block in ctx.blocks():
+                block.array[...] = coarse_lookup(scalar, block)
+
+    return configure
+
+
+@runtime_settings
+@given(case=advection_cases(), max_grid_size=grid_sizes, max_level=levels)
+def test_advection_is_transpose_equivariant(case, max_grid_size, max_level) -> None:
+    scalar, (vx, vy) = case
+    stop_time = 0.5 * CFL * (1.0 / CELLS) / max(abs(vx), abs(vy))
+    options = dict(max_level=max_level, max_grid_size=max_grid_size, stop_time=stop_time)
+    original = list(run_once(advection_case(scalar, (vx, vy)), **options).values())
+    transposed = list(run_once(advection_case(scalar.T, (vy, vx)), **options).values())
+    assert_transposed(original, transposed, swap=None, rtol=64.0 * EPS)

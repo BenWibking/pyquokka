@@ -143,9 +143,29 @@ property tests on those functions. Then add a smaller set of property tests
 that run through the runtime, so that the plugin's wiring (indexing, ghost
 cells, direction offsets) is covered as well.
 
-Generators must produce physically scaled inputs, for example sampling
-density and pressure log-uniformly over many decades, rather than uniformly.
-Uniform sampling almost never reaches the cases that fail.
+The project uses Hypothesis, calling the kernels through batched bindings in
+`pyquokka._testing`. `tests/test_hydro_properties.py` shows the pattern, and
+`docs/plugin-authoring.md` describes it. Generators must produce physically
+scaled inputs, for example sampling density and pressure log-uniformly over
+many decades, rather than uniformly. Uniform sampling almost never reaches
+the cases that fail.
+
+The first prototype of these tests, run on the stock hydro kernels, found two
+defects that the example-based tests had missed. Both are pinned as strict
+xfail tests. First, with contrasts near 1/ε, the MC limiter rounds the face
+value to exactly zero. Second, near γ = 1 the HLLC wave-speed estimates can
+place S* outside [S_L, S_R], which breaks reflection symmetry at O(1).
+Sampling 2 million random pairs uniformly found the second defect in about
+1.5 pairs per million. Hypothesis found it within 100 examples.
+
+The runtime-level tests in `tests/test_runtime_properties.py` check transpose
+equivariance and box-decomposition invariance for whole 2D runs. To check
+that they can detect the indexing mistakes described in risk 1, two of those
+mistakes were planted in the 2D build: the hydro y-direction stencil offset
+was removed, and the advection `else` direction branch was made to offset
+the wrong index. The transpose tests caught both, while the existing
+`tests/test_hydro.py` passed with the hydro mistake in place. The same tests
+will catch the 3D forms of these mistakes once a 3D build exists.
 
 ## 3. Errors that only appear in configurations agents don't run
 

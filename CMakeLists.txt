@@ -151,6 +151,19 @@ target_include_directories(_native PRIVATE
 target_link_libraries(_native PRIVATE ${PYQUOKKA_PLUGIN_LINK_LIBRARIES})
 install(TARGETS _native LIBRARY DESTINATION pyquokka)
 
+# Test-only batched kernel entry points for property-based tests. It is kept
+# out of _native so test bindings never enter the runtime's build identity.
+option(PYQUOKKA_BUILD_TESTING_MODULE
+  "Build the pyquokka._testing module used by property-based tests" ON)
+if(PYQUOKKA_BUILD_TESTING_MODULE)
+  pybind11_add_module(_testing MODULE src/python/testing_module.cpp)
+  target_compile_features(_testing PRIVATE cxx_std_20)
+  target_include_directories(_testing PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(_testing PRIVATE ${PYQUOKKA_AMREX_TARGET})
+  install(TARGETS _testing LIBRARY DESTINATION pyquokka)
+endif()
+
 enable_testing()
 add_executable(pyquokka_execution_runtime_test EXCLUDE_FROM_ALL
   tests/cpp/test_execution_runtime.cpp)

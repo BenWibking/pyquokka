@@ -8,3 +8,4 @@ build/
 pyquokka-output/
 mpi-smoke-output/
 book/
+.hypothesis/

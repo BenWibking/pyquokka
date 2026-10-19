@@ -149,6 +149,26 @@ without an AMReX hierarchy. Also add a smaller number of property tests that
 run the operator through the runtime. These cover stencil indexing, ghost
 cells, and per-direction offsets.
 
+Use Hypothesis for these tests, following the pattern in
+`tests/test_hydro_properties.py`. Expose pointwise functions in batched form
+in the test-only `pyquokka._testing` module (`src/python/testing_module.cpp`),
+so one Python call evaluates a whole NumPy batch in C++. In each example,
+Hypothesis draws a base state and a seed. NumPy scatters these into a few
+thousand nearby states, and `hypothesis.target` steers the search toward the
+smallest margin by which the property holds. A counterexample the property
+tests find is pinned as an ordinary test, marked `xfail(strict=True)` until
+it is fixed, so that every checkout reproduces it. The tests run with the
+`default` Hypothesis profile on every commit. Set
+`HYPOTHESIS_PROFILE=thorough` to run a longer search.
+
+Runtime-level property tests follow `tests/test_runtime_properties.py`. Each
+example runs a pair of short 2D simulations that must agree, then compares
+their final plotfiles. Transposing the initial data must transpose the
+result, which catches per-direction stencil-offset errors. Changing
+`max_grid_size` must leave every bit of the result unchanged, which catches
+ghost-cell and footprint errors. These tests need the 2D build and run under
+`pixi run test-2d`.
+
 Inputs for these tests must be generated at physical scales. Sample
 quantities such as density and pressure log-uniformly across many decades,
 and include near-vacuum states, large contrasts between neighboring cells,
