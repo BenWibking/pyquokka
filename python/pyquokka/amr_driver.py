@@ -14,7 +14,7 @@ class _LeaseGeneration:
 
     def check(self) -> None:
         if not self.active:
-            raise LeaseExpiredError("this pyAMReX callback lease has expired")
+            raise LeaseExpiredError("this AMReX callback lease has expired")
 
     def invalidate(self) -> None:
         self.active = False
@@ -43,11 +43,10 @@ class AMReXBlock:
 
 class AMReXInitializationContext:
     def __init__(
-        self, *, level: int, time: float, geometry: Any, blocks: list[AMReXBlock]
+        self, *, level: int, time: float, blocks: list[AMReXBlock]
     ) -> None:
         self.level = level
         self.time = time
-        self.geometry = geometry
         self.xp = np
         self._blocks = blocks
         self._generation = blocks[0]._generation if blocks else _LeaseGeneration()
@@ -115,14 +114,10 @@ class _PolicyContext:
         self.xp = np
         self._centers = centers
         self._tags = np.zeros(shape, dtype=np.bool_)
-        self._active = True
-
-    def _check(self) -> None:
-        if not self._active:
-            raise LeaseExpiredError("this TagBoxArray callback lease has expired")
+        self._generation = _LeaseGeneration()
 
     def cell_centers(self, direction: int) -> np.ndarray:
-        self._check()
+        self._generation.check()
         if direction < 0 or direction >= len(self._centers):
             raise IndexError("cell-center direction is outside the dimension")
         shape = [1] * self._tags.ndim
@@ -130,18 +125,18 @@ class _PolicyContext:
         return self._centers[direction].reshape(shape)
 
     def tag_where(self, mask: np.ndarray) -> None:
-        self._check()
+        self._generation.check()
         candidate = np.asarray(mask, dtype=np.bool_)
         if candidate.shape != self._tags.shape:
             raise ValueError("refinement mask shape does not match the level")
         self._tags |= candidate
 
     def invalidate(self) -> None:
-        self._active = False
+        self._generation.invalidate()
 
 
 def make_amr_core(compiled: Any):
-    """Create the C++ AmrCore driver after pyAMReX initialization."""
+    """Create the C++ AmrCore driver after RuntimeEnvironment initialization."""
     from . import _native
 
     return _native.NativeAmrCore(compiled)

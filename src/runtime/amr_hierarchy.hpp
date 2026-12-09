@@ -61,10 +61,12 @@ public:
   [[nodiscard]] int finest_level() const noexcept;
   [[nodiscard]] int maximum_level() const noexcept;
   [[nodiscard]] int refinement_ratio() const noexcept;
+  [[nodiscard]] int ghost_cells() const noexcept;
   [[nodiscard]] amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>
   cell_size(int level) const;
   [[nodiscard]] std::optional<std::pair<int, int>> fine_coarse_bounds() const;
   [[nodiscard]] amrex::BoxArray const &box_array(int level) const;
+  [[nodiscard]] amrex::BoxArray expected_base_box_array() const;
   void restore_layouts(std::vector<amrex::BoxArray> const &layouts,
                        amrex::Real time);
 
@@ -95,6 +97,8 @@ protected:
 private:
   void allocate_level(int level, amrex::Real time, amrex::BoxArray const &boxes,
                       amrex::DistributionMapping const &mapping);
+  void allocate_uninitialized_level(int level, amrex::BoxArray const &boxes,
+                                    amrex::DistributionMapping const &mapping);
   void check_level(int level) const;
 
   AmrHierarchyConfig config_;

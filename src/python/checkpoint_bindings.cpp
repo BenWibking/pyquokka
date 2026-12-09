@@ -4,6 +4,7 @@
 #include "checkpoint_bindings.hpp"
 
 #include "checkpoint.hpp"
+#include "value_conversion.hpp"
 
 #include <pybind11/stl.h>
 
@@ -16,72 +17,14 @@ namespace py = pybind11;
 namespace {
 
 using pyquokka::compiler::Value;
-
-Value value_from_python(py::handle value) {
-  if (value.is_none())
-    return nullptr;
-  if (py::isinstance<py::bool_>(value))
-    return py::cast<bool>(value);
-  if (py::isinstance<py::int_>(value))
-    return py::cast<std::int64_t>(value);
-  if (py::isinstance<py::float_>(value))
-    return py::cast<double>(value);
-  if (py::isinstance<py::str>(value))
-    return py::cast<std::string>(value);
-  if (py::isinstance<py::dict>(value)) {
-    Value::Object result;
-    for (auto const &[key, child] : py::reinterpret_borrow<py::dict>(value)) {
-      result.emplace(py::cast<std::string>(key), value_from_python(child));
-    }
-    return result;
-  }
-  if (py::isinstance<py::sequence>(value)) {
-    Value::Array result;
-    for (auto const &child : py::reinterpret_borrow<py::sequence>(value)) {
-      result.push_back(value_from_python(child));
-    }
-    return result;
-  }
-  throw py::type_error("checkpoint values must be JSON-compatible");
-}
+using pyquokka::native::value_to_python;
 
 Value::Object object_from_python(py::handle value, std::string_view name) {
-  auto converted = value_from_python(value);
-  auto *object = std::get_if<Value::Object>(&converted.storage);
-  if (object == nullptr)
-    throw py::type_error(std::string(name) + " must be a mapping");
-  return std::move(*object);
+  return pyquokka::native::object_from_python(value, name, "checkpoint");
 }
 
 Value::Array array_from_python(py::handle value, std::string_view name) {
-  auto converted = value_from_python(value);
-  auto *array = std::get_if<Value::Array>(&converted.storage);
-  if (array == nullptr)
-    throw py::type_error(std::string(name) + " must be a sequence");
-  return std::move(*array);
-}
-
-py::object value_to_python(Value const &value) {
-  return std::visit(
-      [](auto const &item) -> py::object {
-        using T = std::decay_t<decltype(item)>;
-        if constexpr (std::is_same_v<T, std::nullptr_t>) {
-          return py::none();
-        } else if constexpr (std::is_same_v<T, Value::Array>) {
-          py::list result;
-          for (auto const &child : item)
-            result.append(value_to_python(child));
-          return std::move(result);
-        } else if constexpr (std::is_same_v<T, Value::Object>) {
-          py::dict result;
-          for (auto const &[key, child] : item)
-            result[py::str(key)] = value_to_python(child);
-          return std::move(result);
-        } else {
-          return py::cast(item);
-        }
-      },
-      value.storage);
+  return pyquokka::native::array_from_python(value, name, "checkpoint");
 }
 
 py::dict restart_record(pyquokka::runtime::RestartRecord const &record) {

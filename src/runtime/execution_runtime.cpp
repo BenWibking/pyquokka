@@ -146,24 +146,17 @@ void broadcast_commands(std::vector<SteeringCommand> &commands) {
   }
 }
 
+[[noreturn]] void abort_value(std::string const &message) {
+  amrex::Abort(message);
+  std::abort();
+}
+
 double real_value(compiler::Value const &value, std::string_view name) {
-  if (auto const *real = std::get_if<double>(&value.storage)) {
-    return *real;
-  }
-  if (auto const *integer = std::get_if<std::int64_t>(&value.storage)) {
-    return static_cast<double>(*integer);
-  }
-  amrex::Abort(std::string(name) + " must be numeric");
-  return 0.0;
+  return common::require_real(value, name, abort_value);
 }
 
 int integer_value(compiler::Value const &value, std::string_view name) {
-  auto const *integer = std::get_if<std::int64_t>(&value.storage);
-  if (integer == nullptr || *integer < std::numeric_limits<int>::min() ||
-      *integer > std::numeric_limits<int>::max()) {
-    amrex::Abort(std::string(name) + " must be an integer");
-  }
-  return static_cast<int>(*integer);
+  return common::require_int(value, name, abort_value);
 }
 
 pyquokka_task_context_v1 task_context(char const *task_id, int level,
@@ -194,24 +187,7 @@ amrex::Real face_area(amrex::Geometry const &geometry, int direction) {
   return result;
 }
 
-bool value_matches_kind(compiler::Value const &value, std::string const &kind) {
-  if (kind == "int") {
-    return std::holds_alternative<std::int64_t>(value.storage);
-  }
-  if (kind == "real") {
-    return std::holds_alternative<double>(value.storage) ||
-           std::holds_alternative<std::int64_t>(value.storage);
-  }
-  if (kind == "real_vector") {
-    auto const *items = std::get_if<compiler::Value::Array>(&value.storage);
-    return items != nullptr &&
-           std::all_of(items->begin(), items->end(), [](auto const &item) {
-             return std::holds_alternative<double>(item.storage) ||
-                    std::holds_alternative<std::int64_t>(item.storage);
-           });
-  }
-  return false;
-}
+using common::value_matches_kind;
 
 struct RuntimeParameters {
   std::vector<std::string> names;
@@ -285,40 +261,6 @@ std::string command_name(SteeringCommandKind kind) {
   amrex::Abort("unknown steering command kind");
 }
 
-compiler::Value diagnostic_value(DiagnosticRecord const &record) {
-  compiler::Value::Object values;
-  for (auto const &[name, value] : record.values) {
-    values.emplace(name, value);
-  }
-  return compiler::Value::Object{
-      {"coarse_step", record.coarse_step},
-      {"instance_id", record.instance_id},
-      {"time", record.time},
-      {"values", std::move(values)},
-  };
-}
-
-compiler::Value steering_value(SteeringEvent const &event) {
-  compiler::Value::Object result{
-      {"coarse_step", event.coarse_step},
-      {"command", command_name(event.kind)},
-      {"safe_point", event.safe_point},
-      {"time", event.time},
-  };
-  if (!event.component_id.empty()) {
-    result.emplace("component", event.component_id);
-  }
-  if (!event.parameter.empty()) {
-    result.emplace("parameter", event.parameter);
-  }
-  if (event.kind == SteeringCommandKind::SetParameter ||
-      event.kind == SteeringCommandKind::SetDiagnosticInterval) {
-    result.emplace("old", event.old_value);
-    result.emplace("new", event.new_value);
-  }
-  return result;
-}
-
 std::string fingerprint(std::uint64_t sum, std::uint64_t xor_value) {
   std::ostringstream stream;
   stream << std::hex << std::setfill('0') << std::setw(16) << sum
@@ -339,19 +281,13 @@ std::string hex_bytes(std::vector<std::byte> const &bytes) {
 
 compiler::Value const &member(compiler::Value const &value,
                               std::string const &name) {
-  auto const *object = std::get_if<compiler::Value::Object>(&value.storage);
-  if (object == nullptr || !object->contains(name)) {
-    amrex::Abort("checkpoint value has no " + name);
-  }
-  return object->at(name);
+  auto const &object =
+      common::require_object(value, "checkpoint value", abort_value);
+  return common::require_member(object, name, "checkpoint value", abort_value);
 }
 
 std::string string_value(compiler::Value const &value, std::string_view name) {
-  auto const *text = std::get_if<std::string>(&value.storage);
-  if (text == nullptr) {
-    amrex::Abort(std::string(name) + " must be a string");
-  }
-  return *text;
+  return common::require_string(value, name, abort_value);
 }
 
 std::vector<std::byte> bytes_from_hex(std::string const &hex) {
@@ -450,6 +386,41 @@ LevelStateSummary global_summary(SynchronizedHierarchyView const &view,
 
 } // namespace
 
+common::Value diagnostic_value(DiagnosticRecord const &record) {
+  common::Value::Object values;
+  for (auto const &[name, value] : record.values) {
+    values.emplace(name, value);
+  }
+  return common::Value::Object{
+      {"coarse_step", record.coarse_step},
+      {"instance_id", record.instance_id},
+      {"time", record.time},
+      {"values", std::move(values)},
+  };
+}
+
+common::Value steering_value(SteeringEvent const &event) {
+  common::Value::Object result{
+      {"coarse_step", event.coarse_step},
+      {"command", command_name(event.kind)},
+      {"safe_point", event.safe_point},
+      {"time", event.time},
+  };
+  if (!event.component_id.empty()) {
+    result.emplace("component", event.component_id);
+  }
+  if (event.kind == SteeringCommandKind::SetParameter &&
+      !event.parameter.empty()) {
+    result.emplace("parameter", event.parameter);
+  }
+  if (event.kind == SteeringCommandKind::SetParameter ||
+      event.kind == SteeringCommandKind::SetDiagnosticInterval) {
+    result.emplace("old", event.old_value);
+    result.emplace("new", event.new_value);
+  }
+  return result;
+}
+
 RunSession::RunSession(compiler::ExecutionPlan const &plan,
                        AmrHierarchy &hierarchy,
                        std::filesystem::path output_directory,
@@ -475,6 +446,9 @@ RunSession::RunSession(compiler::ExecutionPlan const &plan,
 }
 
 void RunSession::initialize() try {
+  if (hierarchy_.level_count() <= 0) {
+    amrex::Abort("session hierarchy must be initialized before run");
+  }
   parameters_ = initial_parameters();
   diagnostics_.clear();
   dt_history_.clear();
@@ -658,7 +632,7 @@ void RunSession::validate() const {
       }
     }
   }
-  if (hierarchy_.level_count() != required_levels) {
+  if (hierarchy_.maximum_level() + 1 < required_levels) {
     amrex::Abort("session must carry one state per plan level");
   }
   if (!callbacks_.steering_commands) {
@@ -1216,6 +1190,9 @@ void RunSession::traverse_coarse_step(double dt, int next_step,
 
 RunOutcome RunSession::run(double stop_time, int start_step,
                            double start_time) try {
+  if (hierarchy_.level_count() <= 0) {
+    amrex::Abort("session hierarchy must be initialized before run");
+  }
   validate();
   if (stop_time <= 0.0) {
     amrex::Abort("stop_time must be positive");

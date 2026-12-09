@@ -178,6 +178,8 @@ int AmrHierarchy::refinement_ratio() const noexcept {
   return config_.refinement_ratio;
 }
 
+int AmrHierarchy::ghost_cells() const noexcept { return config_.ghost_cells; }
+
 amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>
 AmrHierarchy::cell_size(int level) const {
   check_level(level);
@@ -234,27 +236,39 @@ amrex::BoxArray const &AmrHierarchy::box_array(int level) const {
   return boxArray(level);
 }
 
+amrex::BoxArray AmrHierarchy::expected_base_box_array() const {
+  return finestLevel() >= 0 ? boxArray(0) : MakeBaseGrids();
+}
+
 void AmrHierarchy::restore_layouts(
-    std::vector<amrex::BoxArray> const &layouts, amrex::Real time) {
+    std::vector<amrex::BoxArray> const &layouts, amrex::Real) {
   if (layouts.empty() ||
       layouts.size() > static_cast<std::size_t>(maximum_level() + 1)) {
     amrex::Abort("checkpoint level layouts are invalid");
   }
-  if (layouts.front() != boxArray(0)) {
+  if (layouts.front() != expected_base_box_array()) {
     amrex::Abort("checkpoint base grid layout does not match");
   }
-  for (int level = finestLevel(); level > 0; --level) {
-    ClearLevel(level);
-    ClearDistributionMap(level);
-    ClearBoxArray(level);
+  if (finestLevel() < 0) {
+    amrex::DistributionMapping mapping(layouts[0]);
+    SetBoxArray(0, layouts[0]);
+    SetDistributionMap(0, mapping);
+    allocate_uninitialized_level(0, layouts[0], mapping);
+    SetFinestLevel(0);
+  } else {
+    for (int level = finestLevel(); level > 0; --level) {
+      ClearLevel(level);
+      ClearDistributionMap(level);
+      ClearBoxArray(level);
+    }
+    SetFinestLevel(0);
   }
-  SetFinestLevel(0);
   for (std::size_t index = 1; index < layouts.size(); ++index) {
     int const level = static_cast<int>(index);
     amrex::DistributionMapping mapping(layouts[index]);
     SetBoxArray(level, layouts[index]);
     SetDistributionMap(level, mapping);
-    MakeNewLevelFromCoarse(level, time, layouts[index], mapping);
+    allocate_uninitialized_level(level, layouts[index], mapping);
     SetFinestLevel(level);
   }
 }
@@ -430,6 +444,27 @@ void AmrHierarchy::allocate_level(int level, amrex::Real time,
     face_flux_[index][static_cast<std::size_t>(direction)] =
         std::make_unique<amrex::MultiFab>(
             face_boxes, mapping, config_.state_components, 0);
+  }
+}
+
+void AmrHierarchy::allocate_uninitialized_level(
+    int level, amrex::BoxArray const &boxes,
+    amrex::DistributionMapping const &mapping) {
+  auto const index = static_cast<std::size_t>(level);
+  state_old_[index] = std::make_unique<amrex::MultiFab>(
+      boxes, mapping, config_.state_components, config_.ghost_cells);
+  state_new_[index] = std::make_unique<amrex::MultiFab>(
+      boxes, mapping, config_.state_components, config_.ghost_cells);
+  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+    auto const face_boxes = amrex::convert(
+        boxes, amrex::IntVect::TheDimensionVector(direction));
+    face_flux_[index][static_cast<std::size_t>(direction)] =
+        std::make_unique<amrex::MultiFab>(
+            face_boxes, mapping, config_.state_components, 0);
+  }
+  if (level > 0) {
+    flux_registers_[index] = std::make_unique<FluxRegister>(
+        *state_old_[index], config_.refinement_ratio);
   }
 }
 

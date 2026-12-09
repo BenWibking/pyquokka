@@ -3,6 +3,8 @@
 // integrator nodes.
 #pragma once
 
+#include "value.hpp"
+
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -10,32 +12,11 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 namespace pyquokka::compiler {
 
-struct Value {
-  using Array = std::vector<Value>;
-  using Object = std::map<std::string, Value>;
-  using Storage = std::variant<std::nullptr_t, bool, std::int64_t, double,
-                               std::string, Array, Object>;
-
-  Storage storage = nullptr;
-
-  Value() = default;
-  Value(std::nullptr_t) : storage(nullptr) {}
-  Value(bool value) : storage(value) {}
-  Value(std::int64_t value) : storage(value) {}
-  Value(int value) : storage(static_cast<std::int64_t>(value)) {}
-  Value(double value) : storage(value) {}
-  Value(std::string value) : storage(std::move(value)) {}
-  Value(char const *value) : storage(std::string(value)) {}
-  Value(Array value) : storage(std::move(value)) {}
-  Value(Object value) : storage(std::move(value)) {}
-
-  bool operator==(Value const &) const = default;
-};
+using common::Value;
 
 #if defined(_WIN32)
 #define PYQUOKKA_COMPILER_EXPORT __declspec(dllexport)

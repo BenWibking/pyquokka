@@ -52,9 +52,13 @@ void test_json_parser() {
       std::get<pyquokka::compiler::Value::Object>(parsed.storage);
   assert(std::get<std::string>(object.at("text").storage) ==
          "\xce\x94\xf0\x9f\x9a\x80");
+  std::string const deep_json =
+      std::string(200, '[') + std::string(200, ']');
   for (std::string_view const invalid :
-       {R"({"key":1,"key":2})", R"({"key":1} trailing)", "01", "1e999",
-        "\"line\nfeed\""}) {
+       {std::string_view(R"({"key":1,"key":2})"),
+        std::string_view(R"({"key":1} trailing)"), std::string_view("01"),
+        std::string_view("1e999"), std::string_view("\"line\nfeed\""),
+        std::string_view(deep_json)}) {
     bool rejected = false;
     try {
       (void)pyquokka::compiler::parse_json(invalid);
@@ -63,6 +67,17 @@ void test_json_parser() {
     }
     assert(rejected);
   }
+  assert(pyquokka::common::value_matches_kind(
+      pyquokka::common::Value(nullptr), "null"));
+  assert(pyquokka::common::value_matches_kind(
+      pyquokka::common::Value("field@1"), "semantic_type"));
+  assert(!pyquokka::common::value_matches_kind(
+      pyquokka::common::Value(std::numeric_limits<double>::quiet_NaN()),
+      "real"));
+  assert(!pyquokka::common::value_matches_kind(
+      pyquokka::common::Value(pyquokka::common::Value::Array{
+          1.0, std::numeric_limits<double>::infinity()}),
+      "real_vector"));
 }
 
 template <typename T> std::array<T, AMREX_SPACEDIM> uniform_array(T value) {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import importlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -60,19 +59,16 @@ class ExecutionRuntime:
     def _start_amrex(self) -> None:
         from . import _native
 
-        importlib.import_module(
-            f"amrex.space{self.compiled.execution_plan.mesh.dimension}d"
-        )
-
         self._environment = _native.RuntimeEnvironment(
             self.compiled.execution_plan.mesh.max_grid_size
         )
 
-    def _create_amrex_hierarchy(self) -> None:
+    def _create_amrex_hierarchy(self, *, initialize: bool) -> None:
         from .amr_driver import make_amr_core
 
         self._amr_core = make_amr_core(self.compiled)
-        self._amr_core.init_from_scratch(0.0)
+        if initialize:
+            self._amr_core.init_from_scratch(0.0)
 
     def _make_session(self):
         from . import _native
@@ -132,7 +128,7 @@ class ExecutionRuntime:
     def run(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
         self._start_amrex()
         try:
-            self._create_amrex_hierarchy()
+            self._create_amrex_hierarchy(initialize=(restart is None))
             self._session = self._make_session()
             if restart is None:
                 self._session.initialize()
