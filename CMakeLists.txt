@@ -129,7 +129,11 @@ configure_file(
 
 add_library(pyquokka_core STATIC
   src/common/value.cpp
+  src/compiler/canonical.cpp
+  src/compiler/contract_validation.cpp
   src/compiler/graph.cpp
+  src/compiler/lowering.cpp
+  src/compiler/schedule_validation.cpp
   src/runtime/amr_execution.cpp
   src/runtime/amr_hierarchy.cpp
   src/runtime/checkpoint.cpp
