@@ -82,6 +82,12 @@ def main():
             if comm.rank == failing_rank:
                 raise RuntimeError("injected tagging failure")
         simulation._refinement_policy = tag
+    elif case == "bad_tag_shape":
+        import numpy as np
+
+        def bad_tag_shape(ctx):
+            ctx._tags = np.zeros((1,), dtype=np.bool_)
+        simulation._refinement_policy = bad_tag_shape
     elif case == "steering":
         @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
         def steer(status):

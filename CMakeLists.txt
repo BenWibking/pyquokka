@@ -128,6 +128,7 @@ configure_file(
   @ONLY)
 
 add_library(pyquokka_core STATIC
+  src/common/value.cpp
   src/compiler/graph.cpp
   src/runtime/amr_execution.cpp
   src/runtime/amr_hierarchy.cpp
@@ -142,7 +143,8 @@ target_include_directories(pyquokka_core
   PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<BUILD_INTERFACE:${_generated_include}>")
-target_include_directories(pyquokka_core PRIVATE src/compiler src/runtime)
+target_include_directories(pyquokka_core PRIVATE
+  src/common src/compiler src/runtime)
 target_link_libraries(pyquokka_core PRIVATE OpenSSL::Crypto
   ${PYQUOKKA_AMREX_TARGET})
 
@@ -156,6 +158,7 @@ target_compile_features(_native PRIVATE cxx_std_20)
 target_link_libraries(_native PRIVATE pyquokka_core ${PYQUOKKA_AMREX_TARGET})
 target_include_directories(_native PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_generated_include}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime"
   ${PYQUOKKA_PLUGIN_INCLUDE_DIRECTORIES})
@@ -182,6 +185,7 @@ target_compile_features(pyquokka_execution_runtime_test PRIVATE cxx_std_20)
 target_include_directories(pyquokka_execution_runtime_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${_generated_include}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
 target_link_libraries(pyquokka_execution_runtime_test PRIVATE
@@ -193,6 +197,7 @@ add_executable(pyquokka_source_plugin_authoring_test EXCLUDE_FROM_ALL
   tests/cpp/test_plugin_authoring.cpp)
 target_compile_features(pyquokka_source_plugin_authoring_test PRIVATE cxx_std_20)
 target_include_directories(pyquokka_source_plugin_authoring_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime"
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${_generated_include}")
@@ -213,6 +218,7 @@ add_executable(pyquokka_compiler_contracts_test EXCLUDE_FROM_ALL
   tests/cpp/test_compiler_contracts.cpp)
 target_compile_features(pyquokka_compiler_contracts_test PRIVATE cxx_std_20)
 target_include_directories(pyquokka_compiler_contracts_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler"
   "${_generated_include}")
 target_link_libraries(pyquokka_compiler_contracts_test PRIVATE pyquokka_core)

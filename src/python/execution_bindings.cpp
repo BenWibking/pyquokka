@@ -5,6 +5,7 @@
 
 #include "amr_hierarchy.hpp"
 #include "execution_runtime.hpp"
+#include "value_conversion.hpp"
 
 #include <pybind11/stl.h>
 
@@ -20,117 +21,6 @@ namespace py = pybind11;
 namespace pyquokka::native {
 
 namespace {
-
-compiler::Value value_from_python(py::handle value) {
-  if (value.is_none()) {
-    return nullptr;
-  }
-  if (py::isinstance<py::bool_>(value)) {
-    return py::cast<bool>(value);
-  }
-  if (py::isinstance<py::int_>(value)) {
-    return py::cast<std::int64_t>(value);
-  }
-  if (py::isinstance<py::float_>(value)) {
-    return py::cast<double>(value);
-  }
-  if (py::isinstance<py::str>(value)) {
-    return py::cast<std::string>(value);
-  }
-  if (py::isinstance<py::dict>(value)) {
-    compiler::Value::Object result;
-    for (auto const &[key, child] : py::reinterpret_borrow<py::dict>(value)) {
-      result.emplace(py::cast<std::string>(key), value_from_python(child));
-    }
-    return result;
-  }
-  if (py::isinstance<py::sequence>(value)) {
-    compiler::Value::Array result;
-    for (auto const &child : py::reinterpret_borrow<py::sequence>(value)) {
-      result.push_back(value_from_python(child));
-    }
-    return result;
-  }
-  amrex::Abort("runtime values must be JSON-compatible");
-  return {};
-}
-
-compiler::Value::Object object_from_python(py::handle value,
-                                           std::string_view name) {
-  auto converted = value_from_python(value);
-  auto *object = std::get_if<compiler::Value::Object>(&converted.storage);
-  if (object == nullptr) {
-    amrex::Abort(std::string(name) + " must be a mapping");
-  }
-  return std::move(*object);
-}
-
-py::object value_to_python(compiler::Value const &value) {
-  return std::visit(
-      [](auto const &item) -> py::object {
-        using T = std::decay_t<decltype(item)>;
-        if constexpr (std::is_same_v<T, std::nullptr_t>) {
-          return py::none();
-        } else if constexpr (std::is_same_v<T, compiler::Value::Array>) {
-          py::list result;
-          for (auto const &child : item) {
-            result.append(value_to_python(child));
-          }
-          return std::move(result);
-        } else if constexpr (std::is_same_v<T, compiler::Value::Object>) {
-          py::dict result;
-          for (auto const &[key, child] : item) {
-            result[py::str(key)] = value_to_python(child);
-          }
-          return std::move(result);
-        } else {
-          return py::cast(item);
-        }
-      },
-      value.storage);
-}
-
-py::dict diagnostic_to_python(runtime::DiagnosticRecord const &record) {
-  py::dict result;
-  result["coarse_step"] = record.coarse_step;
-  result["time"] = record.time;
-  result["instance_id"] = record.instance_id;
-  py::dict values;
-  for (auto const &[name, value] : record.values) {
-    values[py::str(name)] = value;
-  }
-  result["values"] = std::move(values);
-  return result;
-}
-
-py::dict steering_to_python(runtime::SteeringEvent const &event) {
-  py::dict result;
-  result["coarse_step"] = event.coarse_step;
-  result["time"] = event.time;
-  result["safe_point"] = event.safe_point;
-  switch (event.kind) {
-  case runtime::SteeringCommandKind::SetParameter:
-    result["command"] = "SetParameter";
-    result["component"] = event.component_id;
-    result["parameter"] = event.parameter;
-    result["old"] = value_to_python(event.old_value);
-    result["new"] = value_to_python(event.new_value);
-    break;
-  case runtime::SteeringCommandKind::SetDiagnosticInterval:
-    result["command"] = "SetDiagnosticInterval";
-    result["component"] = event.component_id;
-    result["old"] = value_to_python(event.old_value);
-    result["new"] = value_to_python(event.new_value);
-    break;
-  case runtime::SteeringCommandKind::RequestCheckpoint:
-    result["command"] = "RequestCheckpoint";
-    break;
-  case runtime::SteeringCommandKind::RequestStop:
-    result["command"] = "RequestStop";
-    break;
-  }
-  return result;
-}
 
 py::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
   py::dict result;
@@ -168,8 +58,8 @@ public:
         plan,
         py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
         std::move(output_directory),
-        object_from_python(software_manifest, "software manifest"),
-        object_from_python(simulation_plan, "simulation plan"),
+        object_from_python(software_manifest, "software manifest", "runtime"),
+        object_from_python(simulation_plan, "simulation plan", "runtime"),
         std::move(plan_hash), std::move(callbacks), plot_interval);
   }
 
@@ -226,13 +116,13 @@ private:
           runtime::SteeringCommandKind::SetParameter,
           py::cast<std::string>(command.attr("component").attr("instance_id")),
           py::cast<std::string>(command.attr("name")),
-          value_from_python(command.attr("value"))};
+          value_from_python(command.attr("value"), "runtime")};
     }
     if (py::isinstance(command, set_diagnostic_interval_type_)) {
       return {
           runtime::SteeringCommandKind::SetDiagnosticInterval,
           py::cast<std::string>(command.attr("diagnostic").attr("instance_id")),
-          "every", value_from_python(command.attr("every"))};
+          "every", value_from_python(command.attr("every"), "runtime")};
     }
     if (py::isinstance(command, request_checkpoint_type_)) {
       return {runtime::SteeringCommandKind::RequestCheckpoint};
@@ -269,11 +159,6 @@ private:
       levels.append(level_summary_to_python(level));
     }
     state["levels"] = levels;
-    state["coarse"] = level_summary_to_python(outcome.state.levels.front());
-    state["fine"] =
-        outcome.state.levels.size() > 1
-            ? py::object(level_summary_to_python(outcome.state.levels[1]))
-            : py::none();
     state["fine_coarse_bounds"] =
         outcome.state.fine_coarse_bounds
             ? py::object(
@@ -283,13 +168,13 @@ private:
     result["state"] = std::move(state);
     py::list diagnostics;
     for (auto const &record : outcome.diagnostics) {
-      diagnostics.append(diagnostic_to_python(record));
+      diagnostics.append(value_to_python(runtime::diagnostic_value(record)));
     }
     result["diagnostics"] = std::move(diagnostics);
     result["dt_history"] = outcome.dt_history;
     py::list steering;
     for (auto const &event : outcome.steering_log) {
-      steering.append(steering_to_python(event));
+      steering.append(value_to_python(runtime::steering_value(event)));
     }
     result["steering_log"] = std::move(steering);
     py::list checkpoints;

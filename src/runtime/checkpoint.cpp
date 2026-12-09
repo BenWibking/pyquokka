@@ -76,68 +76,39 @@ Value parse_json_file(Path const &path, std::string_view description) {
 }
 
 Value::Object const &object(Value const &value, std::string_view description) {
-  auto const *result = std::get_if<Value::Object>(&value.storage);
-  if (result == nullptr) {
-    mismatch("checkpoint " + std::string(description) + " must be an object");
-  }
-  return *result;
+  return common::require_object(
+      value, "checkpoint " + std::string(description), mismatch);
 }
 
 Value::Array const &array(Value const &value, std::string_view description) {
-  auto const *result = std::get_if<Value::Array>(&value.storage);
-  if (result == nullptr) {
-    mismatch("checkpoint " + std::string(description) + " must be an array");
-  }
-  return *result;
+  return common::require_array(
+      value, "checkpoint " + std::string(description), mismatch);
 }
 
 Value const &member(Value::Object const &value, std::string const &name,
                     std::string_view description) {
-  auto const found = value.find(name);
-  if (found == value.end()) {
-    mismatch("checkpoint " + std::string(description) + " has no " + name);
-  }
-  return found->second;
+  return common::require_member(
+      value, name, "checkpoint " + std::string(description), mismatch);
 }
 
 int integer(Value const &value, std::string_view description) {
-  auto const *item = std::get_if<std::int64_t>(&value.storage);
-  if (item == nullptr || *item < std::numeric_limits<int>::min() ||
-      *item > std::numeric_limits<int>::max()) {
-    mismatch("checkpoint " + std::string(description) + " must be an integer");
-  }
-  return static_cast<int>(*item);
+  return common::require_int(value, "checkpoint " + std::string(description),
+                             mismatch);
 }
 
 double real(Value const &value, std::string_view description) {
-  double result = 0.0;
-  if (auto const *item = std::get_if<double>(&value.storage)) {
-    result = *item;
-  } else if (auto const *item = std::get_if<std::int64_t>(&value.storage)) {
-    result = static_cast<double>(*item);
-  } else {
-    mismatch("checkpoint " + std::string(description) + " must be numeric");
-  }
-  if (!std::isfinite(result)) {
-    mismatch("checkpoint " + std::string(description) + " must be finite");
-  }
-  return result;
+  return common::require_real(value, "checkpoint " + std::string(description),
+                              mismatch);
 }
 
 bool boolean(Value const &value, std::string_view description) {
-  auto const *item = std::get_if<bool>(&value.storage);
-  if (item == nullptr) {
-    mismatch("checkpoint " + std::string(description) + " must be a boolean");
-  }
-  return *item;
+  return common::require_bool(value, "checkpoint " + std::string(description),
+                              mismatch);
 }
 
 std::string string(Value const &value, std::string_view description) {
-  auto const *item = std::get_if<std::string>(&value.storage);
-  if (item == nullptr) {
-    mismatch("checkpoint " + std::string(description) + " must be a string");
-  }
-  return *item;
+  return common::require_string(value, "checkpoint " + std::string(description),
+                                mismatch);
 }
 
 CheckpointHeader decode_header(Value const &value) {
@@ -492,7 +463,8 @@ void CheckpointManager::restore_fields(std::filesystem::path const &checkpoint,
           static_cast<std::size_t>(record.header.finest_level + 1)) {
     mismatch("checkpoint finest level exceeds the compiled hierarchy");
   }
-  if (record.levels[0].layout != hierarchy.box_array(0)) {
+  if (record.levels.empty() ||
+      record.levels[0].layout != hierarchy.expected_base_box_array()) {
     mismatch("checkpoint base grid layout does not match");
   }
   for (std::size_t level = 0; level < record.levels.size(); ++level) {
@@ -501,7 +473,7 @@ void CheckpointManager::restore_fields(std::filesystem::path const &checkpoint,
                " layout is empty");
     }
   }
-  int const expected_ghost_cells = hierarchy.old_state(0).nGrow();
+  int const expected_ghost_cells = hierarchy.ghost_cells();
   auto const fine_bounds =
       expected_fine_coarse_bounds(record.levels, hierarchy.refinement_ratio());
   for (std::size_t level = 0; level < record.levels.size(); ++level) {

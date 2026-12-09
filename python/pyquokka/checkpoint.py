@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.metadata
-import importlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,18 +33,11 @@ def software_manifest(
     from . import _native
 
     native_path = Path(_native.__file__).resolve()
-    try:
-        pyamrex_version = importlib.metadata.version("pyamrex")
-    except importlib.metadata.PackageNotFoundError:
-        amr = importlib.import_module(f"amrex.space{simulation.dimension}d")
-
-        pyamrex_version = amr.__version__
     return {
         "build_id": identity["build_id"],
         "source_interface_version": identity["source_interface_version"],
         "native_extension_sha256": sha256_file(native_path),
         "pyquokka_python_distribution": importlib.metadata.version("pyquokka"),
-        "pyamrex_version": pyamrex_version,
         "amrex_version": identity["amrex_version"],
         "dimension": simulation.dimension,
         "precision": identity["real_precision"],

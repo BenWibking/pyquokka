@@ -1,19 +1,17 @@
 // ABOUTME: Defines the _native pybind11 module: plan inspection, compiled
 // components, and kernels. ABOUTME: Exposes the compiled plan forms, including
 // bound nodes, as read-only Python objects.
-#include <AMReX_MultiFab.H>
-
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
 #include <pyquokka/generated/build_identity.hpp>
-#include <pyquokka/source/v1/types.hpp>
 
 #include "amr_driver_bindings.hpp"
 #include "checkpoint_bindings.hpp"
 #include "component_catalog.hpp"
 #include "execution_bindings.hpp"
 #include "graph.hpp"
+#include "value_conversion.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -31,58 +29,10 @@ using pyquokka::compiler::ComponentContract;
 using pyquokka::compiler::ComponentInstance;
 using pyquokka::compiler::ResolvedNode;
 using pyquokka::compiler::Value;
+using pyquokka::native::value_to_python;
 
 Value value_from_python(py::handle value) {
-  if (value.is_none())
-    return nullptr;
-  if (py::isinstance<py::bool_>(value))
-    return py::cast<bool>(value);
-  if (py::isinstance<py::int_>(value)) {
-    return py::cast<std::int64_t>(value);
-  }
-  if (py::isinstance<py::float_>(value))
-    return py::cast<double>(value);
-  if (py::isinstance<py::str>(value))
-    return py::cast<std::string>(value);
-  if (py::isinstance<py::dict>(value)) {
-    Value::Object result;
-    for (auto const &[key, child] : py::reinterpret_borrow<py::dict>(value)) {
-      result.emplace(py::cast<std::string>(key), value_from_python(child));
-    }
-    return result;
-  }
-  if (py::isinstance<py::sequence>(value)) {
-    Value::Array result;
-    for (auto const &child : py::reinterpret_borrow<py::sequence>(value)) {
-      result.push_back(value_from_python(child));
-    }
-    return result;
-  }
-  throw py::type_error("native graph values must be JSON-compatible");
-}
-
-py::object value_to_python(Value const &value) {
-  return std::visit(
-      [](auto const &item) -> py::object {
-        using T = std::decay_t<decltype(item)>;
-        if constexpr (std::is_same_v<T, std::nullptr_t>) {
-          return py::none();
-        } else if constexpr (std::is_same_v<T, Value::Array>) {
-          py::list result;
-          for (auto const &child : item)
-            result.append(value_to_python(child));
-          return std::move(result);
-        } else if constexpr (std::is_same_v<T, Value::Object>) {
-          py::dict result;
-          for (auto const &[key, child] : item) {
-            result[py::str(key)] = value_to_python(child);
-          }
-          return std::move(result);
-        } else {
-          return py::cast(item);
-        }
-      },
-      value.storage);
+  return pyquokka::native::value_from_python(value, "native graph");
 }
 
 std::optional<std::string> optional_string(py::handle value) {
@@ -91,7 +41,7 @@ std::optional<std::string> optional_string(py::handle value) {
 }
 
 Value::Object object_from_python(py::handle value) {
-  return std::get<Value::Object>(value_from_python(value).storage);
+  return pyquokka::native::object_from_python(value, "value", "native graph");
 }
 
 CompileInput compile_input_from_python(py::dict raw) {
@@ -231,7 +181,7 @@ py::dict contract_to_python(ComponentContract const &contract) {
 
 PYBIND11_MODULE(_native, module) {
   using namespace pybind11::literals;
-  module.doc() = "PyQuokka native runtime and pyAMReX interoperability spike";
+  module.doc() = "PyQuokka native graph compiler and AMR runtime";
   bind_native_amr_driver(module);
   bind_native_checkpoint(module);
   pyquokka::native::bind_native_execution(module);

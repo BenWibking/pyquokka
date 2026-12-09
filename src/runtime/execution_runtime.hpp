@@ -55,6 +55,9 @@ struct DiagnosticRecord {
   std::map<std::string, double> values;
 };
 
+[[nodiscard]] common::Value diagnostic_value(DiagnosticRecord const &record);
+[[nodiscard]] common::Value steering_value(SteeringEvent const &event);
+
 struct LevelStateSummary {
   std::uint64_t cells = 0;
   std::uint64_t local_cells = 0;

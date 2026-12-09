@@ -193,3 +193,62 @@ def test_diagnostic_batches_follow_regridded_layouts(tmp_path, integrator):
         assert first["coarse_step"] == second["coarse_step"]
         assert first["values"] == second["values"]
         assert first["values"]["relative_mass_error"] < 1.e-13
+
+
+def test_restart_skips_initial_condition_and_tagging_callbacks(tmp_path: Path) -> None:
+    allow_init = [True]
+    simulation = make_simulation(tmp_path / "run", steering=True)
+    field, orig_init = simulation._initial_conditions[0]
+    orig_tag = simulation._refinement_policy
+
+    def guarded_init(ctx):
+        if not allow_init[0]:
+            raise AssertionError("initial condition must not run on restart")
+        orig_init(ctx)
+
+    def guarded_tag(ctx):
+        if not allow_init[0]:
+            raise AssertionError("refinement policy must not run on restart")
+        orig_tag(ctx)
+
+    simulation._initial_conditions[0] = (field, guarded_init)
+    simulation._refinement_policy = guarded_tag
+
+    first = simulation.run(stop_time=0.06)
+    checkpoint = first.checkpoints[0]
+    manifest = json.loads((checkpoint / "SoftwareManifest.json").read_text(encoding="utf-8"))
+    assert "pyamrex_version" not in manifest
+
+    allow_init[0] = False
+    simulation.output_directory = tmp_path / "restarted"
+    restarted = simulation.run(stop_time=0.1, restart=checkpoint)
+    assert restarted.final_time == pytest.approx(0.1)
+    assert restarted.coarse_steps > first.coarse_steps
+
+
+def test_runtime_does_not_import_pyamrex(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests.helpers import make_simulation\n"
+        f"result = make_simulation(Path({str(tmp_path)!r})).run(stop_time=0.02)\n"
+        "assert result.coarse_steps >= 1\n"
+        "assert 'amrex' not in sys.modules, sorted(m for m in sys.modules if 'amrex' in m)\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_tag_mask_shape_mismatch_aborts(tmp_path: Path) -> None:
+    from .test_fatal_errors import run_failure_case
+
+    run_failure_case(tmp_path, "bad_tag_shape", "refinement mask has an invalid shape")
