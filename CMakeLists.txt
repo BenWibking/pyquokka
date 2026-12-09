@@ -133,9 +133,15 @@ add_library(pyquokka_core STATIC
   src/runtime/amr_execution.cpp
   src/runtime/amr_hierarchy.cpp
   src/runtime/checkpoint.cpp
+  src/runtime/diagnostic_runner.cpp
   src/runtime/execution_runtime.cpp
+  src/runtime/flux_register.cpp
+  src/runtime/hierarchy_summary.cpp
+  src/runtime/mpi_codec.cpp
+  src/runtime/parameter_store.cpp
   src/runtime/component_catalog.cpp
-  src/runtime/runtime_environment.cpp)
+  src/runtime/runtime_environment.cpp
+  src/runtime/step_executor.cpp)
 add_library(PyQuokka::Core ALIAS pyquokka_core)
 set_target_properties(pyquokka_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(pyquokka_core PUBLIC cxx_std_20)

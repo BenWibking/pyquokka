@@ -5,8 +5,8 @@
 #include <AMReX.H>
 
 #include "graph.hpp"
+#include "synchronized_hierarchy.hpp"
 
-#include <AMReX_FluxRegister.H>
 #include <AMReX_Geometry.H>
 #include <AMReX_MultiFab.H>
 
@@ -17,7 +17,6 @@
 #include <map>
 #include <memory>
 #include <span>
-#include <stdexcept>
 #include <vector>
 
 namespace pyquokka::runtime {
@@ -79,8 +78,6 @@ void average_down(amrex::MultiFab const &fine_state,
                   amrex::Geometry const &fine_geometry,
                   amrex::Geometry const &coarse_geometry, int refinement_ratio);
 
-class SynchronizedHierarchyView;
-
 // Coverage masks are owned by a single diagnostic batch, so regridding cannot
 // leave a persistent mask cache stale. Field aliases remain invocation-local.
 class DiagnosticBatch {
@@ -99,23 +96,5 @@ evaluate_diagnostic(compiler::InvocationBinding const &invocation,
                     DiagnosticBatch const &batch,
                     pyquokka_runtime_parameters_v1 parameters,
                     std::span<std::byte> diagnostic_state);
-
-class FluxRegister {
-public:
-  FluxRegister(amrex::MultiFab const &fine_state, int refinement_ratio,
-               int fine_level);
-
-  void reset();
-  void add_coarse(amrex::MultiFab const &flux, int direction,
-                  amrex::Real time_face_area);
-  void add_fine(amrex::MultiFab const &flux, int direction,
-                amrex::Real time_face_area);
-  void reflux(amrex::MultiFab &coarse_state,
-              amrex::Geometry const &coarse_geometry);
-
-private:
-  amrex::FluxRegister register_;
-  int components_ = 0;
-};
 
 } // namespace pyquokka::runtime

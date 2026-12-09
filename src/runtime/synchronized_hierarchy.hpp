@@ -8,6 +8,7 @@
 namespace pyquokka::runtime {
 
 class RunSession;
+class StepExecutor;
 
 // RunSession scopes each view to read operations before any hierarchy mutation.
 // This view does not fill ghosts or perform AMR synchronization.
@@ -39,8 +40,9 @@ public:
 
 private:
   friend class RunSession;
-  SynchronizedHierarchyView(AmrHierarchy &hierarchy, int step, double time,
-                            std::vector<int> const &level_steps,
+  friend class StepExecutor;
+  SynchronizedHierarchyView(AmrHierarchy const &hierarchy, int step,
+                            double time, std::vector<int> const &level_steps,
                             bool before_coarse_commit)
       : time_(time), coarse_step_(step),
         refinement_ratio_(hierarchy.refinement_ratio()),

@@ -2,13 +2,12 @@
 // ABOUTME: User initialization and tagging enter only through typed callbacks.
 #pragma once
 
-#include "amr_execution.hpp"
+#include "flux_register.hpp"
 
 #include <AMReX_AmrCore.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_TagBox.H>
 
-#include <cstdint>
 #include <array>
 #include <functional>
 #include <memory>
@@ -38,22 +37,12 @@ struct AmrHierarchyCallbacks {
       tag_cells;
 };
 
-struct LocalLevelSummary {
-  std::uint64_t checksum_sum = 0;
-  std::uint64_t checksum_xor = 0;
-  std::uint64_t cells = 0;
-};
-
-[[nodiscard]] LocalLevelSummary local_summary(amrex::MultiFab const &state,
-                                              int level);
-
 class AmrHierarchy final : public amrex::AmrCore {
 public:
   AmrHierarchy(AmrHierarchyConfig config, AmrHierarchyCallbacks callbacks);
 
   void initialize_from_scratch(amrex::Real time);
   void clear();
-  void clear_level(int level);
   void copy_old_to_new(int level);
   void swap_time_slots(int level);
 
@@ -73,6 +62,7 @@ public:
   amrex::MultiFab &old_state(int level);
   amrex::MultiFab const &old_state(int level) const;
   amrex::MultiFab &new_state(int level);
+  amrex::MultiFab const &new_state(int level) const;
   amrex::MultiFab &face_flux(int level, int direction = 0);
   amrex::Geometry &geometry(int level);
   amrex::Geometry const &geometry(int level) const;
@@ -95,6 +85,9 @@ protected:
                 int ngrow) override;
 
 private:
+  void install_level(int level, amrex::BoxArray const &boxes,
+                     amrex::DistributionMapping const &mapping,
+                     std::unique_ptr<amrex::MultiFab> state);
   void allocate_level(int level, amrex::Real time, amrex::BoxArray const &boxes,
                       amrex::DistributionMapping const &mapping);
   void allocate_uninitialized_level(int level, amrex::BoxArray const &boxes,
