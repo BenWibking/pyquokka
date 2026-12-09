@@ -72,7 +72,5 @@ using RealCellWriteView =
     ResolvedView<amrex::Real, Centering::cell, AccessMode::create>;
 using RealFaceFluxView =
     ResolvedView<amrex::Real, Centering::face, AccessMode::contribute>;
-using CellMaskReadView =
-    ResolvedView<int const, Centering::cell, AccessMode::read>;
 
 } // namespace pyquokka

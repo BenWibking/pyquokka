@@ -74,8 +74,8 @@ CompileInput local_source_input() {
                 true,
                 std::vector<int>(PYQUOKKA_SPACEDIM, 1)};
   input.components = {
-      {"source", "operator", std::move(source), {}, 0},
-      {"integrator", "integrator", std::move(integrator), {}, 0}};
+      {"source", "operator", std::move(source), {}, nullptr},
+      {"integrator", "integrator", std::move(integrator), {}, nullptr}};
   input.initial_conditions.emplace(field_id, "test.initialize");
   input.integrator_nodes = {
       node(0, NodeOp::BeginCoarseStep),   node(1, NodeOp::FillGhosts),

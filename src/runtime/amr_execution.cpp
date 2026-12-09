@@ -1,10 +1,9 @@
-// ABOUTME: Implements Python-agnostic AMReX data motion and component dispatch.
-// ABOUTME: These operations are compiled into the same build as source plugins.
+// ABOUTME: Implements Python-agnostic AMReX data motion and direct C++ component dispatch.
+// ABOUTME: Hoists binding checks and view vectors outside MFIter loops.
 #include "amr_execution.hpp"
 #include "synchronized_hierarchy.hpp"
 
 #include <AMReX.H>
-
 #include <AMReX_BC_TYPES.H>
 #include <AMReX_FillPatchUtil.H>
 #include <AMReX_Gpu.H>
@@ -21,6 +20,14 @@
 
 namespace {
 
+pyquokka::plugin::Component const &
+require_component(pyquokka::plugin::Component const *component) {
+  if (component == nullptr) {
+    amrex::Abort("compiled component has no invocation table");
+  }
+  return *component;
+}
+
 void require_binding(pyquokka::compiler::ResourceBinding const &binding,
                      amrex::MultiFab const &values) {
   if (binding.bundle != "cell_state" && binding.bundle != "face_flux" &&
@@ -33,120 +40,77 @@ void require_binding(pyquokka::compiler::ResourceBinding const &binding,
   }
 }
 
-std::map<std::string, amrex::Real>
-name_diagnostic_results(pyquokka_string_span_v1 names,
-                        std::vector<amrex::Real> const &values) {
-  if (names.size != values.size() || (names.size != 0 && names.data == nullptr))
-    amrex::Abort("diagnostic result schema is invalid");
-  std::map<std::string, amrex::Real> named;
-  for (std::size_t index = 0; index < values.size(); ++index) {
-    if (names.data[index] == nullptr ||
-        !named.emplace(names.data[index], values[index]).second) {
-      amrex::Abort("diagnostic result names must be unique");
+void require_read_bindings(
+    std::vector<pyquokka::compiler::ResourceBinding> const &reads,
+    amrex::MultiFab const &state) {
+  for (auto const &binding : reads) {
+    require_binding(binding, state);
+    if (state.nGrow() < binding.ghost_cells) {
+      amrex::Abort("operator read exceeds allocated ghosts");
     }
   }
-  return named;
-}
-
-std::map<std::string, amrex::Real>
-evaluate_diagnostic_v1(pyquokka_diagnostic_api_v1 const &api,
-                       pyquokka::compiler::InvocationBinding const &invocation,
-                       pyquokka::runtime::DiagnosticBatch const &batch,
-                       pyquokka_runtime_parameters_v1 parameters,
-                       std::span<std::byte> diagnostic_state) {
-  auto const &view = batch.hierarchy();
-  auto const count = view.level_count();
-  if (api.evaluate == nullptr || api.result_names.size == 0 ||
-      api.result_names.data == nullptr ||
-      diagnostic_state.size() != api.state_size)
-    amrex::Abort("diagnostic registered an incomplete API");
-
-  std::vector<std::vector<std::unique_ptr<amrex::MultiFab>>> level_aliases;
-  std::vector<std::vector<pyquokka_named_multifab_read_v1>> level_reads;
-  std::vector<pyquokka_diagnostic_level_v1> levels;
-  level_aliases.reserve(count);
-  level_reads.reserve(count);
-  levels.reserve(count);
-  for (int level = 0; level < count; ++level) {
-    auto const &state = view.state(level);
-    auto &aliases = level_aliases.emplace_back();
-    aliases.reserve(invocation.reads.size());
-    auto &reads = level_reads.emplace_back();
-    reads.reserve(invocation.reads.size());
-    for (auto const &binding : invocation.reads) {
-      require_binding(binding, state);
-      if (state.nGrow() < binding.ghost_cells)
-        amrex::Abort("diagnostic read exceeds allocated ghosts");
-      aliases.push_back(std::make_unique<amrex::MultiFab>(
-          state, amrex::make_alias, binding.component_offset,
-          binding.components));
-      reads.push_back({binding.semantic_type_id.c_str(), aliases.back().get(),
-                       0, binding.components});
-    }
-    amrex::Real volume = 1.0;
-    auto const spacing = view.geometry(level).CellSizeArray();
-    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis)
-      volume *= spacing[axis];
-    levels.push_back({static_cast<int>(level),
-                      {reads.size(), reads.data()},
-                      &batch.mask(level),
-                      &view.geometry(level),
-                      volume});
-  }
-
-  pyquokka_diagnostic_hierarchy_v1 const hierarchy{
-      {levels.size(), levels.data()}, view.refinement_ratio()};
-  std::vector<amrex::Real> results(api.result_names.size, 0.0);
-  std::vector<std::byte> next_state(diagnostic_state.begin(),
-                                    diagnostic_state.end());
-  int status;
-  try {
-    status = api.evaluate(&hierarchy, parameters,
-                          next_state.empty() ? nullptr : next_state.data(),
-                          next_state.size(), results.data(), results.size());
-  } catch (std::exception const &error) {
-    amrex::Abort("diagnostic callback " + invocation.task_id +
-                 " failed: " + error.what());
-    return {};
-  } catch (...) {
-    amrex::Abort("diagnostic callback " + invocation.task_id +
-                 " failed with an unknown exception");
-    return {};
-  }
-  amrex::Gpu::streamSynchronize();
-  if (status != 0)
-    amrex::Abort("diagnostic " + invocation.task_id + " failed with status " +
-                 std::to_string(status));
-  auto named = name_diagnostic_results(api.result_names, results);
-  std::copy(next_state.begin(), next_state.end(), diagnostic_state.begin());
-  return named;
 }
 
 } // namespace
 
 namespace pyquokka::runtime {
 
+void validate_operator_invocation(plugin::Component const *component,
+                                  std::string_view task_id) {
+  auto const &resolved = require_component(component);
+  auto const *task = resolved.find_task(task_id);
+  if (task == nullptr || !task->has_timestep() || !task->has_evaluate_rhs()) {
+    amrex::Abort("operator registered an incomplete API");
+  }
+}
+
+void validate_diagnostic_component(plugin::Component const *component) {
+  auto const &resolved = require_component(component);
+  if (!resolved.has_diagnostic_callback() ||
+      resolved.diagnostic_result_names().empty() ||
+      (resolved.diagnostic_state_size() != 0 &&
+       !resolved.has_diagnostic_initializer())) {
+    amrex::Abort("diagnostic registered an incomplete API");
+  }
+}
+
+std::size_t diagnostic_state_size(plugin::Component const *component) {
+  validate_diagnostic_component(component);
+  return component->diagnostic_state_size();
+}
+
+void initialize_diagnostic_state(plugin::Component const *component,
+                                 plugin::RuntimeParameterSpan parameters,
+                                 std::span<std::byte> state) {
+  validate_diagnostic_component(component);
+  try {
+    component->initialize_diagnostic_state(parameters, state);
+  } catch (std::exception const &error) {
+    amrex::Abort(std::string("diagnostic state initialization failed: ") +
+                 error.what());
+  } catch (...) {
+    amrex::Abort(
+        "diagnostic state initialization failed with an unknown exception");
+  }
+}
+
 amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
                               amrex::MultiFab const &state,
-                              pyquokka_task_context_v1 context,
-                              pyquokka_runtime_parameters_v1 parameters) {
-  auto const &api =
-      component_api<pyquokka_operator_api_v1>(invocation.api_address);
-  if (api.dt_constraint == nullptr) {
-    amrex::Abort("operator registered no timestep function");
-  }
+                              plugin::TaskContext context,
+                              plugin::RuntimeParameterSpan parameters) {
+  auto const &component = require_component(invocation.component);
+  require_read_bindings(invocation.reads, state);
+
   amrex::Real constraint = std::numeric_limits<amrex::Real>::infinity();
+  std::vector<plugin::NamedCellReadView> reads;
+  reads.reserve(invocation.reads.size());
   auto evaluate = [&](amrex::MFIter const *iterator) {
-    std::vector<pyquokka_named_cell_read_view_v1> reads;
+    reads.clear();
     if (iterator != nullptr) {
       auto const valid_box = iterator->validbox();
       for (auto const &binding : invocation.reads) {
-        require_binding(binding, state);
-        if (state.nGrow() < binding.ghost_cells) {
-          amrex::Abort("operator read exceeds allocated ghosts");
-        }
         reads.push_back(
-            {binding.semantic_type_id.c_str(),
+            {binding.semantic_type_id,
              pyquokka::RealCellReadView(
                  amrex::grow(valid_box, binding.ghost_cells),
                  state.const_array(*iterator, binding.component_offset),
@@ -155,8 +119,7 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
     }
     amrex::Real candidate;
     try {
-      candidate =
-          api.dt_constraint({reads.size(), reads.data()}, context, parameters);
+      candidate = component.invoke_timestep(reads, context, parameters);
     } catch (std::exception const &error) {
       amrex::Abort("timestep callback " + invocation.task_id +
                    " failed: " + error.what());
@@ -189,9 +152,8 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
 void invoke_operator(compiler::InvocationBinding const &invocation,
                      amrex::MultiFab const &old_state,
                      amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux,
-                     amrex::MultiFab &cell_source,
-                     pyquokka_task_context_v1 context,
-                     pyquokka_runtime_parameters_v1 parameters) {
+                     amrex::MultiFab &cell_source, plugin::TaskContext context,
+                     plugin::RuntimeParameterSpan parameters) {
   if (old_state.nComp() != cell_source.nComp() ||
       old_state.boxArray() != cell_source.boxArray()) {
     amrex::Abort("incompatible MultiFab operator bindings");
@@ -205,56 +167,60 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
       amrex::Abort("incompatible directional flux binding");
     }
   }
-  auto const &api =
-      component_api<pyquokka_operator_api_v1>(invocation.api_address);
-  if (api.evaluate_rhs == nullptr) {
-    amrex::Abort("operator registered no right-hand-side function");
+  auto const &component = require_component(invocation.component);
+  require_read_bindings(invocation.reads, old_state);
+  for (auto const &binding : invocation.flux_contributions) {
+    for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+      require_binding(binding, *face_flux[direction]);
+    }
   }
+  for (auto const &binding : invocation.source_contributions) {
+    require_binding(binding, cell_source);
+  }
+
+  std::vector<plugin::NamedCellReadView> reads;
+  std::vector<plugin::NamedFaceFluxView> flux_contributions;
+  std::vector<plugin::NamedCellSourceView> source_contributions;
+  reads.reserve(invocation.reads.size());
+  flux_contributions.reserve(invocation.flux_contributions.size() *
+                             AMREX_SPACEDIM);
+  source_contributions.reserve(invocation.source_contributions.size());
+
   for (amrex::MFIter iterator(old_state); iterator.isValid(); ++iterator) {
     auto const valid_box = iterator.validbox();
-    std::vector<pyquokka_named_cell_read_view_v1> reads;
-    std::vector<pyquokka_named_face_flux_view_v1> flux_contributions;
-    std::vector<pyquokka_named_cell_source_view_v1> source_contributions;
+    reads.clear();
+    flux_contributions.clear();
+    source_contributions.clear();
     for (auto const &binding : invocation.reads) {
-      require_binding(binding, old_state);
-      if (old_state.nGrow() < binding.ghost_cells) {
-        amrex::Abort("operator read exceeds allocated ghosts");
-      }
       auto const region = amrex::grow(valid_box, binding.ghost_cells);
       reads.push_back(
-          {binding.semantic_type_id.c_str(),
+          {binding.semantic_type_id,
            pyquokka::RealCellReadView(
-               region,
-               old_state.const_array(iterator, binding.component_offset),
+               region, old_state.const_array(iterator, binding.component_offset),
                binding.components)});
     }
     for (auto const &binding : invocation.flux_contributions) {
       for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
         auto &flux = *face_flux[direction];
-        require_binding(binding, flux);
         auto const flux_box = amrex::surroundingNodes(valid_box, direction);
         flux_contributions.push_back(
-            {binding.semantic_type_id.c_str(),
+            {binding.semantic_type_id,
              pyquokka::RealFaceFluxView(
                  flux_box, flux.array(iterator, binding.component_offset),
                  binding.components, direction)});
       }
     }
     for (auto const &binding : invocation.source_contributions) {
-      require_binding(binding, cell_source);
       source_contributions.push_back(
-          {binding.semantic_type_id.c_str(),
+          {binding.semantic_type_id,
            pyquokka::RealCellWriteView(
                valid_box, cell_source.array(iterator, binding.component_offset),
                binding.components)});
     }
-    int status;
+    int status = 0;
     try {
-      status = api.evaluate_rhs(
-          {reads.size(), reads.data()},
-          {flux_contributions.size(), flux_contributions.data()},
-          {source_contributions.size(), source_contributions.data()}, context,
-          parameters);
+      status = component.invoke_rhs(reads, flux_contributions,
+                                    source_contributions, context, parameters);
     } catch (std::exception const &error) {
       amrex::Abort("right-hand-side callback " + invocation.task_id +
                    " failed: " + error.what());
@@ -364,39 +330,6 @@ void average_down(amrex::MultiFab const &fine_state,
                       0, fine_state.nComp(), amrex::IntVect(refinement_ratio));
 }
 
-void validate_diagnostic_api(std::uintptr_t address) {
-  auto const &api = component_api<pyquokka_diagnostic_api_v1>(address);
-  if (api.evaluate == nullptr || api.result_names.size == 0 ||
-      api.result_names.data == nullptr ||
-      (api.state_size != 0 && api.initialize_state == nullptr))
-    amrex::Abort("diagnostic registered an incomplete API");
-}
-
-std::size_t diagnostic_state_size(std::uintptr_t address) {
-  validate_diagnostic_api(address);
-  return component_api<pyquokka_diagnostic_api_v1>(address).state_size;
-}
-
-void initialize_diagnostic_state(std::uintptr_t address,
-                                 pyquokka_runtime_parameters_v1 parameters,
-                                 std::span<std::byte> state) {
-  validate_diagnostic_api(address);
-  auto const &api = component_api<pyquokka_diagnostic_api_v1>(address);
-  if (state.size() != api.state_size)
-    amrex::Abort("diagnostic state size mismatch");
-  try {
-    if (api.state_size != 0 &&
-        api.initialize_state(parameters, state.data(), state.size()) != 0)
-      amrex::Abort("diagnostic state initialization failed");
-  } catch (std::exception const &error) {
-    amrex::Abort(std::string("diagnostic state initialization failed: ") +
-                 error.what());
-  } catch (...) {
-    amrex::Abort(
-        "diagnostic state initialization failed with an unknown exception");
-  }
-}
-
 DiagnosticBatch::DiagnosticBatch(SynchronizedHierarchyView const &hierarchy)
     : hierarchy_(hierarchy) {
   for (int level = 0; level < hierarchy.level_count(); ++level) {
@@ -417,12 +350,61 @@ DiagnosticBatch::DiagnosticBatch(SynchronizedHierarchyView const &hierarchy)
 std::map<std::string, amrex::Real>
 evaluate_diagnostic(compiler::InvocationBinding const &invocation,
                     DiagnosticBatch const &batch,
-                    pyquokka_runtime_parameters_v1 parameters,
+                    plugin::RuntimeParameterSpan parameters,
                     std::span<std::byte> diagnostic_state) {
-  validate_diagnostic_api(invocation.api_address);
-  return evaluate_diagnostic_v1(
-      component_api<pyquokka_diagnostic_api_v1>(invocation.api_address),
-      invocation, batch, parameters, diagnostic_state);
+  validate_diagnostic_component(invocation.component);
+  auto const &view = batch.hierarchy();
+  auto const count = view.level_count();
+
+  std::vector<std::vector<std::unique_ptr<amrex::MultiFab>>> level_aliases;
+  std::vector<std::vector<plugin::NamedMultiFabRead>> level_reads;
+  std::vector<plugin::DiagnosticLevelData> levels;
+  level_aliases.reserve(count);
+  level_reads.reserve(count);
+  levels.reserve(count);
+  for (int level = 0; level < count; ++level) {
+    auto const &state = view.state(level);
+    auto &aliases = level_aliases.emplace_back();
+    aliases.reserve(invocation.reads.size());
+    auto &reads = level_reads.emplace_back();
+    reads.reserve(invocation.reads.size());
+    for (auto const &binding : invocation.reads) {
+      require_binding(binding, state);
+      if (state.nGrow() < binding.ghost_cells) {
+        amrex::Abort("diagnostic read exceeds allocated ghosts");
+      }
+      aliases.push_back(std::make_unique<amrex::MultiFab>(
+          state, amrex::make_alias, binding.component_offset,
+          binding.components));
+      reads.push_back(
+          {binding.semantic_type_id, aliases.back().get(), 0,
+           binding.components});
+    }
+    amrex::Real volume = 1.0;
+    auto const spacing = view.geometry(level).CellSizeArray();
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      volume *= spacing[axis];
+    }
+    levels.push_back({level, reads, &batch.mask(level), &view.geometry(level),
+                      volume});
+  }
+
+  plugin::DiagnosticHierarchy const hierarchy{levels, view.refinement_ratio()};
+  std::map<std::string, amrex::Real> named;
+  try {
+    named = invocation.component->invoke_diagnostic(hierarchy, parameters,
+                                                    diagnostic_state);
+  } catch (std::exception const &error) {
+    amrex::Abort("diagnostic callback " + invocation.task_id +
+                 " failed: " + error.what());
+    return {};
+  } catch (...) {
+    amrex::Abort("diagnostic callback " + invocation.task_id +
+                 " failed with an unknown exception");
+    return {};
+  }
+  amrex::Gpu::streamSynchronize();
+  return named;
 }
 
 } // namespace pyquokka::runtime

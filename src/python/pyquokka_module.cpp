@@ -63,7 +63,7 @@ CompileInput compile_input_from_python(py::dict raw) {
       py::cast<int>(mesh["regrid_interval"]),
       py::cast<bool>(mesh["subcycling"]),
       py::cast<std::vector<int>>(mesh["periodic"])};
-  std::vector<std::uintptr_t> integrator_api_addresses;
+  std::vector<pyquokka::plugin::Component const *> integrator_components;
   auto const &catalog = pyquokka::runtime::compiled_components();
   for (auto item : py::reinterpret_borrow<py::list>(raw["components"])) {
     auto component = py::cast<py::dict>(item);
@@ -84,10 +84,10 @@ CompileInput compile_input_from_python(py::dict raw) {
         ComponentInstance{py::cast<std::string>(component["instance_id"]), role,
                           found->second.contract,
                           object_from_python(component["supplied_parameters"]),
-                          found->second.api_pointer});
+                          found->second.component});
     if (role == "integrator" &&
         input.components.back().contract.kind == "integrator") {
-      integrator_api_addresses.push_back(found->second.api_pointer);
+      integrator_components.push_back(found->second.component);
     }
   }
   for (auto const &[semantic_type_id, callback] :
@@ -114,9 +114,9 @@ CompileInput compile_input_from_python(py::dict raw) {
                                          {"id", record.id},
                                          {"version", record.version}});
   }
-  if (integrator_api_addresses.size() == 1) {
+  if (integrator_components.size() == 1) {
     input.integrator_nodes = pyquokka::runtime::expand_integrator(
-        integrator_api_addresses.front(), input.mesh.max_level,
+        integrator_components.front(), input.mesh.max_level,
         input.mesh.refinement_ratio, input.mesh.subcycling);
   }
   return input;

@@ -148,13 +148,9 @@ void RunSession::validate() const {
     required_levels = std::max(required_levels, node.level + 1);
     for (auto const &invocation : node.invocations) {
       if (node.op == compiler::NodeOp::Advance) {
-        auto const &api =
-            component_api<pyquokka_operator_api_v1>(invocation.api_address);
-        if (api.dt_constraint == nullptr || api.evaluate_rhs == nullptr) {
-          amrex::Abort("operator registered an incomplete API");
-        }
+        validate_operator_invocation(invocation.component, invocation.task_id);
       } else if (node.op == compiler::NodeOp::Diagnostics) {
-        validate_diagnostic_api(invocation.api_address);
+        validate_diagnostic_component(invocation.component);
         if (parameters_.diagnostic_interval(invocation.instance_id) <= 0) {
           amrex::Abort("diagnostic interval must be positive");
         }

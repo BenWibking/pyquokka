@@ -1,193 +1,169 @@
+// ABOUTME: Implements the native compiled-component catalog and integrator expansion.
+// ABOUTME: Reads typed C++ plugin contracts directly without C-ABI lowering.
 #include "component_catalog.hpp"
 
 #include <pyquokka/source/v1/plugin.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
+#include <deque>
 #include <stdexcept>
+#include <utility>
 
 namespace pyquokka::runtime {
 namespace {
 
-std::vector<std::string> span_strings(pyquokka_string_span_v1 span) {
-  if (span.size != 0 && span.data == nullptr) {
-    throw std::runtime_error("plugin contract contains a null string span");
-  }
-  std::vector<std::string> result;
-  result.reserve(span.size);
-  for (std::size_t index = 0; index < span.size; ++index) {
-    if (span.data[index] == nullptr) {
-      throw std::runtime_error("plugin contract contains a null string");
-    }
-    result.emplace_back(span.data[index]);
-  }
-  return result;
-}
-
-std::string centering(pyquokka_centering_v1 value) {
+std::string centering_name(plugin::Centering value) {
   switch (value) {
-  case PYQUOKKA_CENTERING_CELL_V1:
+  case plugin::Centering::cell:
     return "cell";
-  case PYQUOKKA_CENTERING_FACE_V1:
+  case plugin::Centering::face:
     return "face";
   }
   throw std::runtime_error("plugin contract has an invalid centering");
 }
 
-std::string persistence(pyquokka_persistence_v1 value) {
+std::string persistence_name(plugin::Persistence value) {
   switch (value) {
-  case PYQUOKKA_PERSISTENCE_CHECKPOINTED_V1:
+  case plugin::Persistence::checkpointed:
     return "checkpointed";
-  case PYQUOKKA_PERSISTENCE_TRANSIENT_V1:
+  case plugin::Persistence::transient:
     return "transient";
   }
   throw std::runtime_error("plugin contract has an invalid persistence");
 }
 
-compiler::Value parameter_default(pyquokka_parameter_v1 const &value) {
-  switch (value.kind) {
-  case PYQUOKKA_PARAMETER_NULL_V1:
-    return nullptr;
-  case PYQUOKKA_PARAMETER_INT_V1:
-    return value.default_int;
-  case PYQUOKKA_PARAMETER_REAL_V1:
-    return value.default_real;
-  case PYQUOKKA_PARAMETER_REAL_VECTOR_V1: {
-    if (value.default_real_vector.size != 0 &&
-        value.default_real_vector.data == nullptr) {
-      throw std::runtime_error("plugin parameter has a null vector default");
-    }
-    compiler::Value::Array result;
-    for (std::size_t index = 0; index < value.default_real_vector.size;
-         ++index) {
-      result.emplace_back(value.default_real_vector.data[index]);
-    }
-    return result;
+std::string component_kind_name(plugin::ComponentKind kind) {
+  switch (kind) {
+  case plugin::ComponentKind::operator_component:
+    return "operator";
+  case plugin::ComponentKind::integrator:
+    return "integrator";
+  case plugin::ComponentKind::diagnostic:
+    return "diagnostic";
   }
-  case PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1:
-    return value.default_semantic_type == nullptr
-               ? compiler::Value(nullptr)
-               : compiler::Value(value.default_semantic_type);
-  }
-  throw std::runtime_error("plugin parameter has an invalid default kind");
+  throw std::runtime_error("plugin registered an invalid component kind");
 }
 
-std::string parameter_kind(pyquokka_parameter_kind_v1 kind) {
+std::string scope_name(plugin::Scope scope) {
+  switch (scope) {
+  case plugin::Scope::level:
+    return "level";
+  case plugin::Scope::hierarchy:
+    return "hierarchy";
+  }
+  throw std::runtime_error("plugin task has an invalid scope");
+}
+
+std::string parameter_kind_name(plugin::ParameterKind kind) {
   switch (kind) {
-  case PYQUOKKA_PARAMETER_NULL_V1:
-    return "null";
-  case PYQUOKKA_PARAMETER_INT_V1:
+  case plugin::ParameterKind::integer:
     return "int";
-  case PYQUOKKA_PARAMETER_REAL_V1:
+  case plugin::ParameterKind::real:
     return "real";
-  case PYQUOKKA_PARAMETER_REAL_VECTOR_V1:
+  case plugin::ParameterKind::real_vector:
     return "real_vector";
-  case PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1:
+  case plugin::ParameterKind::semantic_type:
     return "semantic_type";
   }
   throw std::runtime_error("plugin parameter has an invalid kind");
 }
 
-compiler::ComponentContract
-copy_contract(pyquokka_component_v1 const &component) {
-  if (component.contract == nullptr) {
-    throw std::runtime_error("compiled component has no typed contract");
-  }
-  auto const &source = *component.contract;
-  compiler::ComponentContract result;
-  if (component.component_id == nullptr) {
-    throw std::runtime_error("plugin registered a null component ID");
-  }
-  result.component_id = component.component_id;
-  switch (component.kind) {
-  case PYQUOKKA_COMPONENT_OPERATOR_V1:
-    result.kind = "operator";
-    break;
-  case PYQUOKKA_COMPONENT_INTEGRATOR_V1:
-    result.kind = "integrator";
-    break;
-  case PYQUOKKA_COMPONENT_DIAGNOSTIC_V1:
-    result.kind = "diagnostic";
-    break;
-  default:
-    throw std::runtime_error("plugin registered an invalid component kind");
-  }
-  if (source.semantic_type_count != 0 && source.semantic_types == nullptr) {
-    throw std::runtime_error(
-        "plugin contract contains a null semantic_types array");
-  }
-  for (std::size_t index = 0; index < source.semantic_type_count; ++index) {
-    auto const &item = source.semantic_types[index];
-    std::vector<int> shape;
-    if (item.shape.size != 0 && item.shape.data == nullptr) {
-      throw std::runtime_error("plugin semantic type contains a null shape");
+compiler::Value parameter_default(plugin::Parameter const &value) {
+  switch (value.kind()) {
+  case plugin::ParameterKind::integer:
+    return value.default_int();
+  case plugin::ParameterKind::real:
+    return value.default_real();
+  case plugin::ParameterKind::real_vector: {
+    compiler::Value::Array result;
+    result.reserve(value.default_real_vector().size());
+    for (amrex::Real item : value.default_real_vector()) {
+      result.emplace_back(item);
     }
-    shape.assign(item.shape.data, item.shape.data + item.shape.size);
-    result.semantic_types.push_back(
-        {item.id, item.scalar_type, std::move(shape), item.dimensions,
-         centering(item.centering), item.sampling,
-         persistence(item.persistence), item.conservation_role});
+    return result;
   }
-  if (source.field_count != 0 && source.fields == nullptr) {
-    throw std::runtime_error("plugin contract contains a null field array");
+  case plugin::ParameterKind::semantic_type:
+    return value.default_semantic_type().empty()
+               ? compiler::Value(nullptr)
+               : compiler::Value(value.default_semantic_type());
   }
-  for (std::size_t index = 0; index < source.field_count; ++index) {
-    auto const &item = source.fields[index];
-    result.fields.push_back({item.semantic_type_id, centering(item.centering),
-                             item.components, item.scalar_type,
-                             persistence(item.persistence),
-                             item.checkpoint_policy, item.transfer_policy});
+  throw std::runtime_error("plugin parameter has an invalid default kind");
+}
+
+void append_unique(std::vector<std::string> const &source,
+                   std::vector<std::string> &target) {
+  for (auto const &value : source) {
+    if (std::find(target.begin(), target.end(), value) == target.end()) {
+      target.push_back(value);
+    }
   }
-  result.owns = span_strings(source.owns);
-  result.provides = span_strings(source.provides);
-  result.requirements = span_strings(source.requirements);
-  result.create_authority = span_strings(source.create_authority);
-  result.flux_contribute_authority =
-      span_strings(source.flux_contribute_authority);
-  result.source_contribute_authority =
-      span_strings(source.source_contribute_authority);
-  if (source.task_count != 0 && source.tasks == nullptr) {
-    throw std::runtime_error("plugin contract contains a null task array");
+}
+
+compiler::SemanticType
+convert_semantic_type(plugin::SemanticType const &source) {
+  return {source.id(),
+          source.scalar_type_value(),
+          source.shape_value(),
+          source.dimensions_value(),
+          centering_name(source.centering_value()),
+          source.sampling_value(),
+          persistence_name(source.persistence_value()),
+          source.conservation_role_value()};
+}
+
+compiler::ComponentContract build_contract(plugin::Component const &component) {
+  compiler::ComponentContract result;
+  result.component_id = component.id();
+  result.kind = component_kind_name(component.kind());
+  for (auto const &item : component.semantic_types()) {
+    result.semantic_types.push_back(convert_semantic_type(item));
   }
-  for (std::size_t index = 0; index < source.task_count; ++index) {
-    auto const &item = source.tasks[index];
-    result.tasks.push_back(
-        {item.id, span_strings(item.reads), span_strings(item.creates),
-         span_strings(item.flux_contributions),
-         span_strings(item.source_contributions), item.footprint_lower,
-         item.footprint_upper, item.scope,
-         item.integration_form == nullptr ? "" : item.integration_form,
-         item.requires_synchronized_hierarchy != 0});
+  for (auto const &field : component.fields()) {
+    auto const &semantic = field.semantic_type();
+    result.semantic_types.push_back(convert_semantic_type(semantic));
+    result.fields.push_back({semantic.id(),
+                             centering_name(semantic.centering_value()),
+                             field.components(),
+                             semantic.scalar_type_value(),
+                             persistence_name(semantic.persistence_value()),
+                             field.checkpoint_policy_value(),
+                             field.transfer_policy_value()});
   }
-  if (source.parameter_count != 0 && source.parameters == nullptr) {
-    throw std::runtime_error("plugin contract contains a null parameter array");
+  result.owns = component.owns();
+  result.provides = component.provides_list();
+  result.requirements = component.requirements_list();
+  for (auto const &task : component.tasks()) {
+    append_unique(task.creates_list(), result.create_authority);
+    append_unique(task.flux_contributions_list(),
+                  result.flux_contribute_authority);
+    append_unique(task.source_contributions_list(),
+                  result.source_contribute_authority);
+    result.tasks.push_back({task.id(), task.reads_list(), task.creates_list(),
+                            task.flux_contributions_list(),
+                            task.source_contributions_list(),
+                            task.footprint_lower(), task.footprint_upper(),
+                            scope_name(task.scope_value()),
+                            task.integration_form(),
+                            task.requires_synchronized_hierarchy_value()});
   }
-  for (std::size_t index = 0; index < source.parameter_count; ++index) {
-    auto const &item = source.parameters[index];
+  for (auto const &parameter : component.parameters()) {
     result.parameters.emplace(
-        item.name, compiler::ParameterPolicy{
-                       parameter_kind(item.kind), parameter_default(item),
-                       item.mutable_at == nullptr
-                           ? std::nullopt
-                           : std::optional<std::string>(item.mutable_at)});
+        parameter.name(),
+        compiler::ParameterPolicy{
+            parameter_kind_name(parameter.kind()),
+            parameter_default(parameter),
+            parameter.mutable_at_value().empty()
+                ? std::nullopt
+                : std::optional<std::string>(parameter.mutable_at_value())});
   }
-  if (source.exposed_field_count != 0 && source.exposed_fields == nullptr) {
-    throw std::runtime_error(
-        "plugin contract contains a null exposed-field array");
-  }
-  for (std::size_t index = 0; index < source.exposed_field_count; ++index) {
-    auto const &item = source.exposed_fields[index];
-    result.exposed_fields.emplace(item.name, item.semantic_type_id);
+  for (auto const &exposed : component.exposed_fields()) {
+    result.exposed_fields.emplace(exposed.name, exposed.semantic_type_id);
   }
   return result;
 }
 
-struct RegistrationContext {
-  std::map<std::string, LoadedComponent> components;
-};
-
-compiler::ResolvedNode resolved_node(pyquokka_graph_node_v1 const &source,
+compiler::ResolvedNode resolved_node(plugin::ScheduleNode const &source,
                                      std::int64_t index) {
   using compiler::NodeOp;
   using compiler::SafePoint;
@@ -195,48 +171,48 @@ compiler::ResolvedNode resolved_node(pyquokka_graph_node_v1 const &source,
 
   auto const operation = [&] {
     switch (source.kind) {
-    case PYQUOKKA_NODE_BEGIN_COARSE_STEP_V1:
+    case plugin::ScheduleNodeKind::begin_coarse_step:
       return NodeOp::BeginCoarseStep;
-    case PYQUOKKA_NODE_MAYBE_REGRID_V1:
+    case plugin::ScheduleNodeKind::maybe_regrid:
       return NodeOp::MaybeRegrid;
-    case PYQUOKKA_NODE_ZERO_FLUX_REGISTER_V1:
+    case plugin::ScheduleNodeKind::zero_flux_register:
       return NodeOp::ZeroFluxRegister;
-    case PYQUOKKA_NODE_FILL_GHOSTS_V1:
+    case plugin::ScheduleNodeKind::fill_ghosts:
       return NodeOp::FillGhosts;
-    case PYQUOKKA_NODE_ADVANCE_V1:
+    case plugin::ScheduleNodeKind::advance:
       return NodeOp::Advance;
-    case PYQUOKKA_NODE_FILL_PATCH_V1:
+    case plugin::ScheduleNodeKind::fill_patch:
       return NodeOp::FillPatch;
-    case PYQUOKKA_NODE_COMMIT_FINE_SUBSTEP_V1:
+    case plugin::ScheduleNodeKind::commit_fine_substep:
       return NodeOp::CommitFineSubstep;
-    case PYQUOKKA_NODE_REFLUX_V1:
+    case plugin::ScheduleNodeKind::reflux:
       return NodeOp::Reflux;
-    case PYQUOKKA_NODE_AVERAGE_DOWN_V1:
+    case plugin::ScheduleNodeKind::average_down:
       return NodeOp::AverageDown;
-    case PYQUOKKA_NODE_DIAGNOSTICS_V1:
+    case plugin::ScheduleNodeKind::diagnostics:
       return NodeOp::Diagnostics;
-    case PYQUOKKA_NODE_STEERING_SAFE_POINT_V1:
+    case plugin::ScheduleNodeKind::steering_safe_point:
       return NodeOp::SteeringSafePoint;
-    case PYQUOKKA_NODE_OPTIONAL_CHECKPOINT_V1:
+    case plugin::ScheduleNodeKind::optional_checkpoint:
       return NodeOp::OptionalCheckpoint;
-    case PYQUOKKA_NODE_COMMIT_COARSE_STEP_V1:
+    case plugin::ScheduleNodeKind::commit_coarse_step:
       return NodeOp::CommitCoarseStep;
-    default:
-      throw std::runtime_error("integrator emitted an invalid node kind");
     }
+    throw std::runtime_error("integrator emitted an invalid node kind");
   }();
   compiler::ResolvedNode node(index, operation);
-  if (source.level >= 0)
+  if (source.level >= 0) {
     node.level = source.level;
+  }
   node.time = [&]() -> std::optional<TimePoint> {
     switch (source.time) {
-    case PYQUOKKA_TIME_NONE_V1:
+    case plugin::TimePoint::none:
       return std::nullopt;
-    case PYQUOKKA_TIME_T_V1:
+    case plugin::TimePoint::start:
       return TimePoint::Start;
-    case PYQUOKKA_TIME_HALF_V1:
+    case plugin::TimePoint::midpoint:
       return TimePoint::Midpoint;
-    case PYQUOKKA_TIME_FULL_V1:
+    case plugin::TimePoint::end:
       return TimePoint::End;
     }
     throw std::runtime_error("integrator emitted an invalid time point");
@@ -244,8 +220,9 @@ compiler::ResolvedNode resolved_node(pyquokka_graph_node_v1 const &source,
   if (source.dt_divisor < 0) {
     throw std::runtime_error("integrator emitted a negative timestep divisor");
   }
-  if (source.dt_divisor > 0)
+  if (source.dt_divisor > 0) {
     node.dt_divisor = source.dt_divisor;
+  }
   if (operation == NodeOp::Advance) {
     if (source.stage_index < 0 || source.stage_count <= 0 ||
         source.stage_index >= source.stage_count ||
@@ -264,27 +241,20 @@ compiler::ResolvedNode resolved_node(pyquokka_graph_node_v1 const &source,
     node.rhs_weight = source.rhs_weight;
     node.flux_weight = source.flux_weight;
   }
-  if (source.coarse_temporal_interpolation != 0 &&
-      source.coarse_temporal_interpolation != 1) {
-    throw std::runtime_error(
-        "integrator emitted an invalid temporal interpolation flag");
-  }
-  if (source.coarse_temporal_interpolation != 0 &&
-      operation != NodeOp::FillPatch) {
+  if (source.coarse_temporal_interpolation && operation != NodeOp::FillPatch) {
     throw std::runtime_error(
         "temporal interpolation is only valid for fill-patch nodes");
   }
-  node.coarse_temporal_interpolation =
-      source.coarse_temporal_interpolation != 0;
-  if (operation == NodeOp::SteeringSafePoint)
+  node.coarse_temporal_interpolation = source.coarse_temporal_interpolation;
+  if (operation == NodeOp::SteeringSafePoint) {
     node.safe_point = SafePoint::AfterCoarseStep;
+  }
   return node;
 }
 
-} // namespace
-
-namespace {
 struct CompiledCatalog {
+  // std::deque keeps plugin::Component addresses stable across registrations.
+  std::deque<plugin::Plugin> owned_plugins;
   std::map<std::string, LoadedComponent> components;
   std::vector<CompiledPluginRecord> plugins;
   std::vector<std::string> errors;
@@ -294,48 +264,57 @@ CompiledCatalog &catalog() {
   static CompiledCatalog value;
   return value;
 }
+
 } // namespace
 
-void register_compiled_plugin(plugin::Plugin const &plugin) noexcept {
-  RegistrationContext context;
+void register_compiled_plugin(plugin::Plugin (*factory)()) noexcept {
   auto &target = catalog();
-  if (std::any_of(
-          target.plugins.begin(), target.plugins.end(),
-          [&](auto const &record) { return record.id == plugin.id(); })) {
-    target.errors.push_back("duplicate source plugin " + plugin.id());
-    return;
-  }
   try {
-    plugin.visit_components([&](pyquokka_component_v1 const &component) {
-      auto contract = copy_contract(component);
-      auto const component_id = contract.component_id;
-      if (!context.components
-               .emplace(component_id,
-                        LoadedComponent{std::move(contract),
-                                        reinterpret_cast<std::uintptr_t>(
-                                            component.component_api)})
-               .second) {
-        throw std::runtime_error("duplicate component " + component_id);
+    if (factory == nullptr) {
+      target.errors.emplace_back("compiled plugin factory is null");
+      return;
+    }
+    plugin::Plugin plugin = factory();
+    if (std::any_of(
+            target.plugins.begin(), target.plugins.end(),
+            [&](auto const &record) { return record.id == plugin.id(); })) {
+      target.errors.push_back("duplicate source plugin " + plugin.id());
+      return;
+    }
+    std::map<std::string, compiler::ComponentContract> staged_contracts;
+    std::vector<std::string> component_ids;
+    component_ids.reserve(plugin.components().size());
+    for (auto const &component : plugin.components()) {
+      auto contract = build_contract(component);
+      auto const id = contract.component_id;
+      if (target.components.contains(id) || staged_contracts.contains(id)) {
+        target.errors.push_back("duplicate compiled component " + id);
+        return;
       }
-    });
+      staged_contracts.emplace(id, std::move(contract));
+      component_ids.push_back(id);
+    }
+    // Commit atomically: push into pointer-stable deque before storing pointers.
+    target.owned_plugins.push_back(std::move(plugin));
+    auto const &stored = target.owned_plugins.back();
+    for (auto const &component : stored.components()) {
+      auto const &id = component.id();
+      target.components.emplace(
+          id, LoadedComponent{std::move(staged_contracts.at(id)), &component});
+    }
+    target.plugins.push_back(CompiledPluginRecord{
+        stored.id(), stored.version(), std::move(component_ids)});
   } catch (std::exception const &error) {
-    target.errors.push_back(error.what());
-    return;
+    try {
+      target.errors.push_back(error.what());
+    } catch (...) {
+    }
   } catch (...) {
-    target.errors.push_back("compiled plugin registration failed");
-    return;
-  }
-  for (auto &[component_id, component] : context.components) {
-    if (!target.components.emplace(component_id, std::move(component)).second) {
-      target.errors.push_back("duplicate compiled component " + component_id);
+    try {
+      target.errors.emplace_back("compiled plugin registration failed");
+    } catch (...) {
     }
   }
-  CompiledPluginRecord record{plugin.id(), plugin.version(), {}};
-  for (auto const &[component_id, component] : context.components) {
-    static_cast<void>(component);
-    record.components.push_back(component_id);
-  }
-  target.plugins.push_back(std::move(record));
 }
 
 std::map<std::string, LoadedComponent> const &compiled_components() {
@@ -352,27 +331,23 @@ std::vector<CompiledPluginRecord> const &compiled_plugin_records() {
 }
 
 std::vector<compiler::ResolvedNode>
-expand_integrator(std::uintptr_t api_pointer, int max_level,
+expand_integrator(plugin::Component const *component, int max_level,
                   int refinement_ratio, bool subcycling) {
-  if (api_pointer == 0)
-    throw std::runtime_error("integrator has a null API");
-  auto const &api =
-      *reinterpret_cast<pyquokka_integrator_api_v1 const *>(api_pointer);
-  if (api.expand == nullptr) {
+  if (component == nullptr) {
+    throw std::runtime_error("integrator has a null component");
+  }
+  if (!component->has_integrator_expansion()) {
     throw std::runtime_error("compiled integrator has no expansion callback");
   }
-  std::vector<pyquokka_graph_node_v1> logical;
-  auto append = [](void *context, pyquokka_graph_node_v1 const *node) {
-    if (node == nullptr)
-      return 1;
-    static_cast<std::vector<pyquokka_graph_node_v1> *>(context)->push_back(
-        *node);
-    return 0;
-  };
-  pyquokka_graph_builder_v1 builder{&logical, append};
-  int const status = api.expand(max_level, refinement_ratio,
-                                static_cast<int>(subcycling), &builder);
-  if (status != 0) {
+  std::vector<plugin::ScheduleNode> logical;
+  try {
+    logical =
+        component->expand_integrator(max_level, refinement_ratio, subcycling);
+  } catch (std::exception const &error) {
+    throw std::runtime_error(
+        std::string("native integrator rejected the requested hierarchy: ") +
+        error.what());
+  } catch (...) {
     throw std::runtime_error(
         "native integrator rejected the requested hierarchy");
   }

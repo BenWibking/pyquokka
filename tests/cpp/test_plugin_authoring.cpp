@@ -1,20 +1,21 @@
 #include <pyquokka/source/v1/plugin.hpp>
 
 #include "runtime_environment.hpp"
+
+#include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstring>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 using namespace pyquokka::plugin;
-
-struct FirstComponent;
-struct SecondComponent;
-struct IntegratorComponent;
-struct DiagnosticComponent;
 
 bool throw_rhs = false;
 int first_advances = 0;
@@ -31,8 +32,7 @@ Plugin definition() {
   SemanticTypeParameter selected_field("field", "density");
 
   Plugin plugin("test.source", "1.0.0");
-  auto &first =
-      plugin.add(Component::operator_component<FirstComponent>("test:first"));
+  auto &first = plugin.add(Component::operator_component("test:first"));
   first.field(density)
       .provides({Capability::dt_constraint(density), Capability::flux(density)})
       .requirements({Capability::field(selected_field.resource())})
@@ -45,8 +45,9 @@ Plugin definition() {
                   return call.get(cfl);
                 })
                 .evaluate_rhs([](OperatorInvocation const &) {
-                  if (throw_rhs)
+                  if (throw_rhs) {
                     throw std::runtime_error("injected plugin exception");
+                  }
                   ++first_advances;
                   return 0;
                 }))
@@ -56,8 +57,7 @@ Plugin definition() {
       .parameter(selected_field)
       .expose_field("density", density);
 
-  auto &second =
-      plugin.add(Component::operator_component<SecondComponent>("test:second"));
+  auto &second = plugin.add(Component::operator_component("test:second"));
   second.provides({Capability::physical_source(selected_field.resource())})
       .task(Task("source")
                 .method_of_lines()
@@ -69,37 +69,34 @@ Plugin definition() {
                   return 0;
                 }));
 
-  auto &integrator =
-      plugin.add(Component::integrator_component<IntegratorComponent>(
-          "test:integrator",
-          [](IntegratorContext const &hierarchy, ScheduleBuilder &schedule) {
-            if (hierarchy.max_level() != 1 ||
-                hierarchy.refinement_ratio() != 2 || !hierarchy.subcycling()) {
-              throw std::invalid_argument("unsupported hierarchy");
-            }
-            auto const coarse = Timestep::coarse();
-            schedule.begin_coarse_step()
-                .maybe_regrid(0)
-                .zero_flux_register(0)
-                .fill_ghosts(0, TimePoint::start)
-                .integrate(0, coarse, ExplicitMethod::forward_euler())
-                .fill_patch(1, TimePoint::midpoint, true)
-                .integrate(1, coarse.refined_by(2),
-                           ExplicitMethod::forward_euler())
-                .commit_fine_substep(1)
-                .reflux(0)
-                .average_down(0)
-                .diagnostics()
-                .steering_safe_point()
-                .optional_checkpoint()
-                .commit_coarse_step();
-          }));
+  auto &integrator = plugin.add(Component::integrator_component(
+      "test:integrator",
+      [](IntegratorContext const &hierarchy, ScheduleBuilder &schedule) {
+        if (hierarchy.max_level() != 1 || hierarchy.refinement_ratio() != 2 ||
+            !hierarchy.subcycling()) {
+          throw std::invalid_argument("unsupported hierarchy");
+        }
+        auto const coarse = Timestep::coarse();
+        schedule.begin_coarse_step()
+            .maybe_regrid(0)
+            .zero_flux_register(0)
+            .fill_ghosts(0, TimePoint::start)
+            .integrate(0, coarse, ExplicitMethod::forward_euler())
+            .fill_patch(1, TimePoint::midpoint, true)
+            .integrate(1, coarse.refined_by(2), ExplicitMethod::forward_euler())
+            .commit_fine_substep(1)
+            .reflux(0)
+            .average_down(0)
+            .diagnostics()
+            .steering_safe_point()
+            .optional_checkpoint()
+            .commit_coarse_step();
+      }));
   integrator.provides({Capability::service("SynchronizedAMRHierarchy")});
 
-  auto &diagnostic =
-      plugin.add(Component::diagnostic_component<DiagnosticComponent>(
-          "test:diagnostic",
-          DiagnosticDefinition({"value"}).state(amrex::Real{0.0})));
+  auto &diagnostic = plugin.add(Component::diagnostic_component(
+      "test:diagnostic",
+      DiagnosticDefinition({"value"}).state(amrex::Real{0.0})));
   diagnostic
       .task(Task("diagnostic")
                 .reads({selected_field.resource()})
@@ -112,155 +109,123 @@ Plugin definition() {
   return plugin;
 }
 
-struct NodeCapture {
-  std::vector<GraphNode> nodes;
-  bool reject = false;
-};
-
-int append_node(void *context, GraphNode const *node) {
-  auto &capture = *static_cast<NodeCapture *>(context);
-  if (capture.reject || node == nullptr)
-    return 1;
-  capture.nodes.push_back(*node);
-  return 0;
-}
-
 } // namespace
 
 int main(int argc, char **argv) {
   std::string const failure = argc > 1 ? argv[1] : "";
   pyquokka::runtime::RuntimeEnvironment environment(32);
   throw_rhs = failure == "callback_exception";
-  std::vector<pyquokka_component_v1> components;
-  auto plugin = definition();
-  plugin.visit_components([&](pyquokka_component_v1 const &component) {
-    components.push_back(component);
-  });
+
+  // Moving Plugin preserves Component dispatch with no global adapter state.
+  auto moved_plugin = definition();
+  auto plugin = std::move(moved_plugin);
+  auto const &components = plugin.components();
   assert(components.size() == 4);
 
-  auto const &component = components[0];
-  auto const &contract = *component.contract;
-  assert(component.kind == PYQUOKKA_COMPONENT_OPERATOR_V1);
-  assert(std::strcmp(component.component_id, "test:first") == 0);
-  assert(contract.semantic_type_count == 1);
-  assert(contract.field_count == 1);
-  assert(std::strcmp(contract.semantic_types[0].id, "density") == 0);
-  assert(std::strcmp(contract.semantic_types[0].dimensions,
-                     "mass_per_volume") == 0);
-  assert(contract.semantic_types[0].centering == PYQUOKKA_CENTERING_CELL_V1);
-  assert(contract.semantic_types[0].persistence ==
-         PYQUOKKA_PERSISTENCE_CHECKPOINTED_V1);
-  assert(std::strcmp(contract.fields[0].semantic_type_id, "density") == 0);
-  assert(contract.fields[0].components == 1);
-  assert(contract.fields[0].centering == contract.semantic_types[0].centering);
-  assert(contract.fields[0].persistence ==
-         contract.semantic_types[0].persistence);
-  assert(contract.task_count == 2);
-  assert(contract.create_authority.size == 0);
-  assert(contract.flux_contribute_authority.size == 1);
-  assert(std::strcmp(contract.flux_contribute_authority.data[0],
-                     "flux:density") == 0);
-  assert(contract.source_contribute_authority.size == 0);
-  assert(contract.parameter_count == 2);
-  assert(contract.exposed_field_count == 1);
-  assert(std::strcmp(contract.provides.data[0], "field:density") == 0);
-  assert(std::strcmp(contract.provides.data[1], "dt_constraint:density") == 0);
-  assert(std::strcmp(contract.requirements.data[0], "field:$field") == 0);
-  assert(std::strcmp(contract.tasks[0].reads.data[0], "density") == 0);
-  assert(std::strcmp(contract.tasks[0].integration_form, "method_of_lines") ==
-         0);
-  assert(contract.tasks[0].creates.size == 0);
-  assert(std::strcmp(contract.tasks[0].flux_contributions.data[0],
-                     "flux:density") == 0);
-  assert(contract.tasks[0].source_contributions.size == 0);
+  auto const &first = components[0];
+  auto const &second = components[1];
+  auto const &integrator = components[2];
+  auto const &diagnostic = components[3];
 
-  auto const &source_contract = *components[1].contract;
-  assert(source_contract.flux_contribute_authority.size == 0);
-  assert(source_contract.source_contribute_authority.size == 1);
-  assert(std::strcmp(source_contract.source_contribute_authority.data[0],
-                     "source:$field") == 0);
-  assert(std::strcmp(source_contract.tasks[0].source_contributions.data[0],
-                     "source:$field") == 0);
+  assert(first.kind() == ComponentKind::operator_component);
+  assert(first.id() == "test:first");
+  assert(first.fields().size() == 1);
+  assert(first.fields()[0].id() == "density");
+  assert(first.fields()[0].semantic_type().dimensions_value() ==
+         "mass_per_volume");
+  assert(first.fields()[0].semantic_type().centering_value() ==
+         Centering::cell);
+  assert(first.fields()[0].semantic_type().persistence_value() ==
+         Persistence::checkpointed);
+  assert(first.fields()[0].components() == 1);
+  assert(first.tasks().size() == 2);
+  assert(first.parameters().size() == 2);
+  assert(first.exposed_fields().size() == 1);
+  assert(first.provides_list()[0] == "field:density");
+  assert(first.provides_list()[1] == "dt_constraint:density");
+  assert(first.requirements_list()[0] == "field:$field");
+  assert(first.tasks()[0].reads_list()[0] == "density");
+  assert(first.tasks()[0].integration_form() == "method_of_lines");
+  assert(first.tasks()[0].creates_list().empty());
+  assert(first.tasks()[0].flux_contributions_list()[0] == "flux:density");
+  assert(first.tasks()[0].source_contributions_list().empty());
 
-  auto const &first_api =
-      *static_cast<pyquokka_operator_api_v1 const *>(component.component_api);
-  auto const &second_api = *static_cast<pyquokka_operator_api_v1 const *>(
-      components[1].component_api);
-  pyquokka_runtime_parameter_value_v1 parameter{};
+  assert(second.tasks()[0].flux_contributions_list().empty());
+  assert(second.tasks()[0].source_contributions_list()[0] == "source:$field");
+
+  RuntimeParameterValue parameter{};
   parameter.name = "cfl";
-  parameter.kind = PYQUOKKA_PARAMETER_INT_V1;
+  parameter.kind = ParameterKind::integer;
   parameter.integer = 2;
-  Parameters parameters{1, &parameter};
+  std::array<RuntimeParameterValue, 1> parameters{parameter};
   TaskContext context{};
 
   context.task_id = "shared";
-  assert(first_api.dt_constraint({}, context, parameters) == 2.0);
+  assert(first.invoke_timestep({}, context, parameters) == 2.0);
   context.task_id = "source";
-  assert(second_api.dt_constraint({}, context, {}) == 42.0);
+  assert(second.invoke_timestep({}, context, {}) == 42.0);
   context.task_id = "shared";
-  assert(first_api.evaluate_rhs({}, {}, {}, context, {}) == 0);
+  assert(first.invoke_rhs({}, {}, {}, context, {}) == 0);
   context.task_id = "source";
-  assert(second_api.evaluate_rhs({}, {}, {}, context, {}) == 0);
+  assert(second.invoke_rhs({}, {}, {}, context, {}) == 0);
   assert(first_advances == 1);
   assert(second_advances == 1);
 
   context.task_id = "second";
-  assert(first_api.dt_constraint({}, context, {}) == 7.0);
+  assert(first.invoke_timestep({}, context, {}) == 7.0);
   if (failure == "unknown_task") {
     context.task_id = "unknown";
-    first_api.evaluate_rhs({}, {}, {}, context, {});
+    (void)first.invoke_rhs({}, {}, {}, context, {});
   }
   if (failure == "missing_task") {
-    context.task_id = nullptr;
-    first_api.dt_constraint({}, context, {});
+    context.task_id = "";
+    (void)first.invoke_timestep({}, context, {});
   }
   if (failure == "parameter_kind") {
-    parameter.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V1;
+    parameters[0].kind = ParameterKind::real_vector;
     context.task_id = "shared";
-    first_api.dt_constraint({}, context, parameters);
+    (void)first.invoke_timestep({}, context, parameters);
   }
-  auto const &integrator_api = *static_cast<pyquokka_integrator_api_v1 const *>(
-      components[2].component_api);
-  NodeCapture nodes;
-  GraphBuilder builder{&nodes, append_node};
-  assert(integrator_api.expand(1, 2, 1, &builder) == 0);
-  assert(nodes.nodes.size() == 14);
-  assert(nodes.nodes[0].kind == PYQUOKKA_NODE_BEGIN_COARSE_STEP_V1);
-  assert(nodes.nodes[3].kind == PYQUOKKA_NODE_FILL_GHOSTS_V1);
-  assert(nodes.nodes[3].time == PYQUOKKA_TIME_T_V1);
-  assert(nodes.nodes[4].kind == PYQUOKKA_NODE_ADVANCE_V1);
-  assert(nodes.nodes[4].dt_divisor == 1);
-  assert(nodes.nodes[4].stage_index == 0);
-  assert(nodes.nodes[4].stage_count == 1);
-  assert(nodes.nodes[4].flux_weight == 1.0);
-  assert(nodes.nodes[5].kind == PYQUOKKA_NODE_FILL_PATCH_V1);
-  assert(nodes.nodes[5].level == 1);
-  assert(nodes.nodes[5].time == PYQUOKKA_TIME_HALF_V1);
-  assert(nodes.nodes[5].coarse_temporal_interpolation == 1);
-  assert(nodes.nodes[6].kind == PYQUOKKA_NODE_ADVANCE_V1);
-  assert(nodes.nodes[6].dt_divisor == 2);
-  assert(nodes.nodes.back().kind == PYQUOKKA_NODE_COMMIT_COARSE_STEP_V1);
-  assert(nodes.nodes.back().level == 0);
 
-  assert(integrator_api.expand(1, 2, 2, &builder) != 0);
-  assert(integrator_api.expand(2, 2, 1, &builder) != 0);
-  assert(integrator_api.expand(1, 2, 1, nullptr) != 0);
-  GraphBuilder incompatible{&nodes, nullptr};
-  assert(integrator_api.expand(1, 2, 1, &incompatible) != 0);
-  nodes.reject = true;
-  assert(integrator_api.expand(1, 2, 1, &builder) != 0);
+  auto const nodes = integrator.expand_integrator(1, 2, true);
+  assert(nodes.size() == 14);
+  assert(nodes[0].kind == ScheduleNodeKind::begin_coarse_step);
+  assert(nodes[3].kind == ScheduleNodeKind::fill_ghosts);
+  assert(nodes[3].time == TimePoint::start);
+  assert(nodes[4].kind == ScheduleNodeKind::advance);
+  assert(nodes[4].dt_divisor == 1);
+  assert(nodes[4].stage_index == 0);
+  assert(nodes[4].stage_count == 1);
+  assert(nodes[4].flux_weight == 1.0);
+  assert(nodes[5].kind == ScheduleNodeKind::fill_patch);
+  assert(nodes[5].level == 1);
+  assert(nodes[5].time == TimePoint::midpoint);
+  assert(nodes[5].coarse_temporal_interpolation);
+  assert(nodes[6].kind == ScheduleNodeKind::advance);
+  assert(nodes[6].dt_divisor == 2);
+  assert(nodes.back().kind == ScheduleNodeKind::commit_coarse_step);
+  assert(nodes.back().level == 0);
 
-  auto const &diagnostic_api = *static_cast<pyquokka_diagnostic_api_v1 const *>(
-      components[3].component_api);
-  assert(diagnostic_api.result_names.size == 1);
-  assert(std::strcmp(diagnostic_api.result_names.data[0], "value") == 0);
-  assert(diagnostic_api.state_size == sizeof(amrex::Real));
-  amrex::Real diagnostic_state = -1.0;
-  assert(diagnostic_api.initialize_state({}, &diagnostic_state,
-                                         sizeof(diagnostic_state)) == 0);
-  assert(diagnostic_state == 0.0);
+  bool rejected_hierarchy = false;
+  try {
+    static_cast<void>(integrator.expand_integrator(2, 2, true));
+  } catch (std::invalid_argument const &) {
+    rejected_hierarchy = true;
+  }
+  assert(rejected_hierarchy);
+
+  assert(diagnostic.diagnostic_result_names().size() == 1);
+  assert(diagnostic.diagnostic_result_names()[0] == "value");
+  assert(diagnostic.diagnostic_state_size() == sizeof(amrex::Real));
+  std::vector<std::byte> state_bytes(sizeof(amrex::Real));
+  amrex::Real initial_sentinel = -1.0;
+  std::memcpy(state_bytes.data(), &initial_sentinel, sizeof(initial_sentinel));
+  diagnostic.initialize_diagnostic_state({}, state_bytes);
+  amrex::Real initialized = -1.0;
+  std::memcpy(&initialized, state_bytes.data(), sizeof(initialized));
+  assert(initialized == 0.0);
   if (failure == "diagnostic_state") {
-    diagnostic_api.initialize_state({}, &diagnostic_state, 0);
+    diagnostic.initialize_diagnostic_state({}, {});
   }
 
   bool rejected_timestep = false;

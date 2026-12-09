@@ -77,8 +77,6 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
   return 0;
 }
 
-struct UpwindComponent;
-
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -101,8 +99,8 @@ pyquokka::plugin::Plugin plugin_definition() {
 #endif
 
   Plugin plugin("org.pyquokka.advection", "0.1.0");
-  auto &component = plugin.add(Component::operator_component<UpwindComponent>(
-      "org.pyquokka.advection:upwind"));
+  auto &component =
+      plugin.add(Component::operator_component("org.pyquokka.advection:upwind"));
   component.field(scalar)
       .semantic_type(velocity_type)
       .provides({Capability::service(velocity_type),

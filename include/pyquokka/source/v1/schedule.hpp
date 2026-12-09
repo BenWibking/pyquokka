@@ -1,0 +1,286 @@
+// ABOUTME: Declares source-plugin v1 integrator schedule builders and RK methods.
+// ABOUTME: Appends typed C++ ScheduleNode values directly without C callbacks.
+#pragma once
+
+#include <AMReX_REAL.H>
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+namespace pyquokka::plugin {
+
+enum class ScheduleNodeKind : std::uint8_t {
+  begin_coarse_step,
+  maybe_regrid,
+  zero_flux_register,
+  fill_ghosts,
+  advance,
+  fill_patch,
+  commit_fine_substep,
+  reflux,
+  average_down,
+  diagnostics,
+  steering_safe_point,
+  optional_checkpoint,
+  commit_coarse_step,
+};
+
+enum class TimePoint : std::uint8_t { none, start, midpoint, end };
+
+struct ScheduleNode {
+  ScheduleNodeKind kind = ScheduleNodeKind::begin_coarse_step;
+  int level = -1;
+  TimePoint time = TimePoint::none;
+  int dt_divisor = 0;
+  bool coarse_temporal_interpolation = false;
+  int stage_index = -1;
+  int stage_count = 0;
+  amrex::Real stage_time = 0.0;
+  amrex::Real start_weight = 0.0;
+  amrex::Real input_weight = 1.0;
+  amrex::Real rhs_weight = 1.0;
+  amrex::Real flux_weight = 1.0;
+};
+
+class Timestep {
+public:
+  [[nodiscard]] static Timestep coarse() { return Timestep(1); }
+  [[nodiscard]] Timestep refined_by(int refinement_ratio) const {
+    if (refinement_ratio <= 0 ||
+        divisor_ > std::numeric_limits<int>::max() / refinement_ratio) {
+      throw std::invalid_argument("invalid timestep refinement ratio");
+    }
+    return Timestep(divisor_ * refinement_ratio);
+  }
+
+private:
+  friend class ScheduleBuilder;
+  explicit Timestep(int divisor) : divisor_(divisor) {}
+  int divisor_;
+};
+
+class IntegratorContext {
+public:
+  IntegratorContext(int max_level, int refinement_ratio, bool subcycling)
+      : max_level_(max_level), refinement_ratio_(refinement_ratio),
+        subcycling_(subcycling) {}
+
+  [[nodiscard]] int max_level() const noexcept { return max_level_; }
+  [[nodiscard]] int refinement_ratio() const noexcept {
+    return refinement_ratio_;
+  }
+  [[nodiscard]] bool subcycling() const noexcept { return subcycling_; }
+
+private:
+  int max_level_;
+  int refinement_ratio_;
+  bool subcycling_;
+};
+
+struct ExplicitStage {
+  amrex::Real evaluation_time = 0.0;
+  amrex::Real start_weight = 0.0;
+  amrex::Real input_weight = 1.0;
+  amrex::Real rhs_weight = 1.0;
+};
+
+class ExplicitMethod {
+public:
+  ExplicitMethod &stage(ExplicitStage value) {
+    stages_.push_back(value);
+    return *this;
+  }
+
+  [[nodiscard]] static ExplicitMethod forward_euler() {
+    return ExplicitMethod{}.stage({0.0, 0.0, 1.0, 1.0});
+  }
+
+  [[nodiscard]] static ExplicitMethod ssprk2() {
+    return ExplicitMethod{}
+        .stage({0.0, 0.0, 1.0, 1.0})
+        .stage({1.0, 0.5, 0.5, 0.5});
+  }
+
+private:
+  friend class ScheduleBuilder;
+  std::vector<ExplicitStage> stages_;
+};
+
+class ScheduleBuilder {
+public:
+  ScheduleBuilder(ScheduleBuilder const &) = delete;
+  ScheduleBuilder &operator=(ScheduleBuilder const &) = delete;
+
+  // Expand one synchronized, ratio-two AMR coarse step. The method supplies
+  // only level-local stage algebra; this builder owns the AMR lifecycle.
+  ScheduleBuilder &subcycled_amr(ExplicitMethod const &method) {
+    if (context_.max_level() < 0 || context_.max_level() > 2 ||
+        context_.refinement_ratio() != 2 || !context_.subcycling()) {
+      throw std::invalid_argument("unsupported AMR hierarchy");
+    }
+    begin_coarse_step();
+    auto append_level = [&](auto const &self, int level,
+                            Timestep timestep) -> void {
+      if (level < context_.max_level()) {
+        maybe_regrid(level).zero_flux_register(level);
+      }
+      if (level == 0) {
+        fill_ghosts(level);
+      } else {
+        fill_patch(level);
+      }
+      integrate(level, timestep, method);
+      if (level < context_.max_level()) {
+        for (int substep = 0; substep < context_.refinement_ratio(); ++substep) {
+          self(self, level + 1,
+               timestep.refined_by(context_.refinement_ratio()));
+        }
+        reflux(level).average_down(level);
+      }
+      if (level > 0) {
+        commit_fine_substep(level);
+      }
+    };
+    append_level(append_level, 0, Timestep::coarse());
+    return diagnostics()
+        .steering_safe_point()
+        .optional_checkpoint()
+        .commit_coarse_step();
+  }
+
+  ScheduleBuilder &begin_coarse_step() {
+    return append(ScheduleNodeKind::begin_coarse_step);
+  }
+  ScheduleBuilder &maybe_regrid(int level) {
+    return append_interface(ScheduleNodeKind::maybe_regrid, level);
+  }
+  ScheduleBuilder &zero_flux_register(int level) {
+    return append_interface(ScheduleNodeKind::zero_flux_register, level);
+  }
+  ScheduleBuilder &fill_ghosts(int level, TimePoint time = TimePoint::none) {
+    return append_level(ScheduleNodeKind::fill_ghosts, level, time);
+  }
+  ScheduleBuilder &fill_patch(int level, TimePoint time = TimePoint::none,
+                              bool coarse_temporal_interpolation = false) {
+    require_fine_level(level);
+    return append(ScheduleNodeKind::fill_patch, level, time, 0,
+                  coarse_temporal_interpolation);
+  }
+  ScheduleBuilder &integrate(int level, Timestep timestep,
+                             ExplicitMethod const &method) {
+    require_level(level);
+    if (method.stages_.empty()) {
+      throw std::invalid_argument("explicit method has no stages");
+    }
+    std::vector<amrex::Real> flux_weights;
+    flux_weights.reserve(method.stages_.size());
+    for (auto const &stage : method.stages_) {
+      if (!std::isfinite(stage.evaluation_time) ||
+          !std::isfinite(stage.start_weight) ||
+          !std::isfinite(stage.input_weight) ||
+          !std::isfinite(stage.rhs_weight) || stage.evaluation_time < 0.0 ||
+          stage.evaluation_time > 1.0 || stage.start_weight < 0.0 ||
+          stage.input_weight < 0.0 || stage.rhs_weight < 0.0 ||
+          std::abs(stage.start_weight + stage.input_weight - 1.0) > 1.0e-12) {
+        throw std::invalid_argument("invalid explicit method stage");
+      }
+      for (auto &weight : flux_weights) {
+        weight *= stage.input_weight;
+      }
+      flux_weights.push_back(stage.rhs_weight);
+    }
+    amrex::Real weight_sum = 0.0;
+    amrex::Real time_moment = 0.0;
+    for (std::size_t index = 0; index < flux_weights.size(); ++index) {
+      weight_sum += flux_weights[index];
+      time_moment +=
+          flux_weights[index] * method.stages_[index].evaluation_time;
+    }
+    if (std::abs(weight_sum - 1.0) > 1.0e-12 ||
+        (method.stages_.size() > 1 && std::abs(time_moment - 0.5) > 1.0e-12)) {
+      throw std::invalid_argument("explicit method has inconsistent weights");
+    }
+    for (std::size_t index = 0; index < method.stages_.size(); ++index) {
+      nodes_.push_back(ScheduleNode{ScheduleNodeKind::advance, level,
+                                    TimePoint::none, timestep.divisor_, false,
+                                    static_cast<int>(index),
+                                    static_cast<int>(method.stages_.size()),
+                                    method.stages_[index].evaluation_time,
+                                    method.stages_[index].start_weight,
+                                    method.stages_[index].input_weight,
+                                    method.stages_[index].rhs_weight,
+                                    flux_weights[index]});
+    }
+    return *this;
+  }
+  ScheduleBuilder &commit_fine_substep(int level) {
+    require_fine_level(level);
+    return append(ScheduleNodeKind::commit_fine_substep, level);
+  }
+  ScheduleBuilder &reflux(int level) {
+    return append_interface(ScheduleNodeKind::reflux, level);
+  }
+  ScheduleBuilder &average_down(int level) {
+    return append_interface(ScheduleNodeKind::average_down, level);
+  }
+  ScheduleBuilder &diagnostics() {
+    return append(ScheduleNodeKind::diagnostics);
+  }
+  ScheduleBuilder &steering_safe_point() {
+    return append(ScheduleNodeKind::steering_safe_point);
+  }
+  ScheduleBuilder &optional_checkpoint() {
+    return append(ScheduleNodeKind::optional_checkpoint);
+  }
+  ScheduleBuilder &commit_coarse_step() {
+    return append_level(ScheduleNodeKind::commit_coarse_step, 0);
+  }
+
+private:
+  friend class Component;
+  ScheduleBuilder(std::vector<ScheduleNode> &nodes,
+                  IntegratorContext const &context)
+      : nodes_(nodes), context_(context) {}
+
+  ScheduleBuilder &append_level(ScheduleNodeKind kind, int level,
+                                TimePoint time = TimePoint::none,
+                                int dt_divisor = 0,
+                                bool coarse_interpolation = false) {
+    require_level(level);
+    return append(kind, level, time, dt_divisor, coarse_interpolation);
+  }
+  ScheduleBuilder &append_interface(ScheduleNodeKind kind, int level) {
+    require_level(level);
+    if (level >= context_.max_level()) {
+      throw std::invalid_argument("schedule interface has no finer level");
+    }
+    return append(kind, level);
+  }
+  void require_level(int level) const {
+    if (level < 0 || level > context_.max_level()) {
+      throw std::invalid_argument("schedule level is outside the hierarchy");
+    }
+  }
+  void require_fine_level(int level) const {
+    require_level(level);
+    if (level == 0) {
+      throw std::invalid_argument("schedule operation requires a fine level");
+    }
+  }
+  ScheduleBuilder &append(ScheduleNodeKind kind, int level = -1,
+                          TimePoint time = TimePoint::none, int dt_divisor = 0,
+                          bool coarse_interpolation = false) {
+    nodes_.push_back(ScheduleNode{kind, level, time, dt_divisor,
+                                  coarse_interpolation, -1, 0, 0.0, 0.0, 1.0,
+                                  1.0, 1.0});
+    return *this;
+  }
+
+  std::vector<ScheduleNode> &nodes_;
+  IntegratorContext context_;
+};
+
+} // namespace pyquokka::plugin

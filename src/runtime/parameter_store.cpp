@@ -176,7 +176,7 @@ int ParameterStore::diagnostic_interval(std::string const &instance_id) const {
                                    abort_value);
 }
 
-pyquokka_runtime_parameters_v1
+plugin::RuntimeParameterSpan
 ParameterStore::view(std::string const &instance_id) const {
   if (auto const cached = cached_views_.find(instance_id);
       cached != cached_views_.end()) {
@@ -205,16 +205,15 @@ ParameterStore::view(std::string const &instance_id) const {
        it != parameters_.end() && it->first.first == instance_id; ++it) {
     auto const &entry = it->second;
     built.names.push_back(it->first.second);
-    pyquokka_runtime_parameter_value_v1 encoded{
-        built.names.back().c_str(), PYQUOKKA_PARAMETER_NULL_V1, 0, 0.0,
-        {0, nullptr}, nullptr};
+    plugin::RuntimeParameterValue encoded{};
+    encoded.name = built.names.back();
     if (auto const *integer =
             std::get_if<std::int64_t>(&entry.value.storage)) {
-      encoded.kind = PYQUOKKA_PARAMETER_INT_V1;
+      encoded.kind = plugin::ParameterKind::integer;
       encoded.integer = *integer;
       encoded.real = static_cast<amrex::Real>(*integer);
     } else if (auto const *real = std::get_if<double>(&entry.value.storage)) {
-      encoded.kind = PYQUOKKA_PARAMETER_REAL_V1;
+      encoded.kind = plugin::ParameterKind::real;
       encoded.real = static_cast<amrex::Real>(*real);
     } else if (auto const *items =
                    std::get_if<common::Value::Array>(&entry.value.storage)) {
@@ -225,15 +224,13 @@ ParameterStore::view(std::string const &instance_id) const {
             common::require_real(item, entry.name, abort_value)));
       }
       built.vectors.push_back(std::move(values));
-      auto const &stored = built.vectors.back();
-      encoded.kind = PYQUOKKA_PARAMETER_REAL_VECTOR_V1;
-      encoded.real_vector = {stored.size(),
-                             stored.empty() ? nullptr : stored.data()};
+      encoded.kind = plugin::ParameterKind::real_vector;
+      encoded.real_vector = built.vectors.back();
     } else if (auto const *semantic_type =
                    std::get_if<std::string>(&entry.value.storage)) {
       built.strings.push_back(*semantic_type);
-      encoded.kind = PYQUOKKA_PARAMETER_SEMANTIC_TYPE_V1;
-      encoded.semantic_type = built.strings.back().c_str();
+      encoded.kind = plugin::ParameterKind::semantic_type;
+      encoded.semantic_type = built.strings.back();
     } else {
       continue;
     }
