@@ -39,7 +39,7 @@ def _component_rows() -> list[dict[str, Any]]:
     return [
         {
             "component_id": component_id,
-            "kind": component.contract.kind.value,
+            "kind": component.contract.kind,
         }
         for component_id, component in sorted(catalog.components().items())
     ]

@@ -1,24 +1,44 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.metadata
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .canonical import sha256_file, sha256_json
-from .errors import CheckpointMismatchError
 from .components import ComponentCatalog, build_identity
+from .errors import CheckpointMismatchError
 
 if TYPE_CHECKING:
     from .graph.compiler import CompiledSimulation
     from .simulation import Simulation
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _sha256_json(value: Any) -> str:
+    encoded = json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def simulation_script_sha256(
     simulation: "Simulation", compiled: "CompiledSimulation"
 ) -> str:
     if simulation._script_path is not None and simulation._script_path.is_file():
-        return sha256_file(simulation._script_path)
-    return sha256_json(
+        return _sha256_file(simulation._script_path)
+    return _sha256_json(
         {
             "source": "interactive",
             "semantic_graph": compiled.semantic_graph.canonical(),
@@ -36,7 +56,7 @@ def software_manifest(
     return {
         "build_id": identity["build_id"],
         "source_interface_version": identity["source_interface_version"],
-        "native_extension_sha256": sha256_file(native_path),
+        "native_extension_sha256": _sha256_file(native_path),
         "pyquokka_python_distribution": importlib.metadata.version("pyquokka"),
         "amrex_version": identity["amrex_version"],
         "dimension": simulation.dimension,
@@ -83,7 +103,7 @@ def verify_checkpoint(
         manifest = _native.verify_checkpoint_identity(
             str(checkpoint),
             identity["build_id"],
-            sha256_file(Path(_native.__file__).resolve()),
+            _sha256_file(Path(_native.__file__).resolve()),
             components.provenance_records(),
         )
     except _native.NativeCheckpointMismatchError as exc:

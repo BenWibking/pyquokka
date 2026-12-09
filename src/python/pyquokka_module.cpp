@@ -14,7 +14,7 @@
 #include "value_conversion.hpp"
 
 #include <algorithm>
-#include <cstdint>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,12 +27,32 @@ namespace {
 using pyquokka::compiler::CompileInput;
 using pyquokka::compiler::ComponentContract;
 using pyquokka::compiler::ComponentInstance;
+using pyquokka::compiler::FieldSchema;
+using pyquokka::compiler::ParameterPolicy;
 using pyquokka::compiler::ResolvedNode;
+using pyquokka::compiler::SemanticType;
+using pyquokka::compiler::TaskContract;
 using pyquokka::compiler::Value;
 using pyquokka::native::value_to_python;
 
-Value value_from_python(py::handle value) {
-  return pyquokka::native::value_from_python(value, "native graph");
+template <typename T> py::tuple vector_to_tuple(std::vector<T> const &items) {
+  py::tuple result(items.size());
+  for (std::size_t index = 0; index < items.size(); ++index) {
+    result[index] = py::cast(items[index]);
+  }
+  return result;
+}
+
+std::vector<pyquokka::runtime::CompiledPluginRecord> sorted_plugin_records() {
+  auto records = pyquokka::runtime::compiled_plugin_records();
+  std::sort(records.begin(), records.end(),
+            [](auto const &left, auto const &right) {
+              return left.id < right.id;
+            });
+  for (auto &record : records) {
+    std::sort(record.components.begin(), record.components.end());
+  }
+  return records;
 }
 
 std::optional<std::string> optional_string(py::handle value) {
@@ -100,12 +120,7 @@ CompileInput compile_input_from_python(py::dict raw) {
   for (auto item : py::reinterpret_borrow<py::list>(raw["steering_handlers"])) {
     input.steering_handlers.push_back(object_from_python(item));
   }
-  auto provenance = pyquokka::runtime::compiled_plugin_records();
-  std::sort(
-      provenance.begin(), provenance.end(),
-      [](auto const &left, auto const &right) { return left.id < right.id; });
-  for (auto &record : provenance) {
-    std::sort(record.components.begin(), record.components.end());
+  for (auto const &record : sorted_plugin_records()) {
     Value::Array components;
     for (auto const &component_id : record.components) {
       components.emplace_back(component_id);
@@ -122,61 +137,6 @@ CompileInput compile_input_from_python(py::dict raw) {
   return input;
 }
 
-py::dict contract_to_python(ComponentContract const &contract) {
-  py::list semantic_types;
-  for (auto const &item : contract.semantic_types) {
-    semantic_types.append(
-        py::dict("id"_a = item.id, "scalar_type"_a = item.scalar_type,
-                 "shape"_a = item.shape, "dimensions"_a = item.dimensions,
-                 "centering"_a = item.centering, "sampling"_a = item.sampling,
-                 "persistence"_a = item.persistence,
-                 "conservation_role"_a = item.conservation_role));
-  }
-  py::list fields;
-  for (auto const &item : contract.fields) {
-    fields.append(py::dict(
-        "semantic_type_id"_a = item.semantic_type_id,
-        "centering"_a = item.centering, "components"_a = item.components,
-        "scalar_type"_a = item.scalar_type, "persistence"_a = item.persistence,
-        "checkpoint_policy"_a = item.checkpoint_policy,
-        "transfer_policy"_a = item.transfer_policy));
-  }
-  py::list tasks;
-  for (auto const &item : contract.tasks) {
-    tasks.append(py::dict("id"_a = item.id, "reads"_a = item.reads,
-                          "creates"_a = item.creates,
-                          "flux_contributions"_a = item.flux_contributions,
-                          "source_contributions"_a = item.source_contributions,
-                          "footprint"_a = py::make_tuple(item.footprint_lower,
-                                                         item.footprint_upper),
-                          "scope"_a = item.scope,
-                          "requires_synchronized_hierarchy"_a =
-                              item.requires_synchronized_hierarchy));
-  }
-  py::dict parameters;
-  for (auto const &[name, policy] : contract.parameters) {
-    parameters[py::str(name)] = py::dict(
-        "kind"_a = policy.kind,
-        "default"_a = value_to_python(policy.default_value),
-        "mutable_at"_a =
-            policy.mutable_at ? py::cast(*policy.mutable_at) : py::none());
-  }
-  py::dict exposed_fields;
-  for (auto const &[name, semantic_type_id] : contract.exposed_fields) {
-    exposed_fields[py::str(name)] = semantic_type_id;
-  }
-  return py::dict(
-      "kind"_a = contract.kind, "semantic_types"_a = std::move(semantic_types),
-      "fields"_a = std::move(fields), "owns"_a = contract.owns,
-      "provides"_a = contract.provides, "requires"_a = contract.requirements,
-      "authority"_a = py::dict(
-          "create"_a = contract.create_authority,
-          "flux_contribute"_a = contract.flux_contribute_authority,
-          "source_contribute"_a = contract.source_contribute_authority),
-      "tasks"_a = std::move(tasks), "parameters"_a = std::move(parameters),
-      "exposed_fields"_a = std::move(exposed_fields));
-}
-
 } // namespace
 
 PYBIND11_MODULE(_native, module) {
@@ -190,6 +150,124 @@ PYBIND11_MODULE(_native, module) {
                                                          "NativeContractError");
   auto native_graph_error = py::exception<pyquokka::compiler::GraphFailure>(
       module, "NativeGraphValidationError");
+  py::class_<SemanticType>(module, "SemanticType")
+      .def_readonly("id", &SemanticType::id)
+      .def_readonly("scalar_type", &SemanticType::scalar_type)
+      .def_property_readonly(
+          "shape",
+          [](SemanticType const &value) { return vector_to_tuple(value.shape); })
+      .def_readonly("dimensions", &SemanticType::dimensions)
+      .def_readonly("centering", &SemanticType::centering)
+      .def_readonly("sampling", &SemanticType::sampling)
+      .def_readonly("persistence", &SemanticType::persistence)
+      .def_readonly("conservation_role", &SemanticType::conservation_role);
+  py::class_<FieldSchema>(module, "FieldSchema")
+      .def_readonly("semantic_type_id", &FieldSchema::semantic_type_id)
+      .def_readonly("centering", &FieldSchema::centering)
+      .def_readonly("components", &FieldSchema::components)
+      .def_readonly("scalar_type", &FieldSchema::scalar_type)
+      .def_readonly("persistence", &FieldSchema::persistence)
+      .def_readonly("checkpoint_policy", &FieldSchema::checkpoint_policy)
+      .def_readonly("transfer_policy", &FieldSchema::transfer_policy);
+  py::class_<TaskContract>(module, "TaskContract")
+      .def_readonly("id", &TaskContract::id)
+      .def_property_readonly(
+          "reads",
+          [](TaskContract const &value) { return vector_to_tuple(value.reads); })
+      .def_property_readonly("creates",
+                             [](TaskContract const &value) {
+                               return vector_to_tuple(value.creates);
+                             })
+      .def_property_readonly("flux_contributions",
+                             [](TaskContract const &value) {
+                               return vector_to_tuple(value.flux_contributions);
+                             })
+      .def_property_readonly(
+          "source_contributions",
+          [](TaskContract const &value) {
+            return vector_to_tuple(value.source_contributions);
+          })
+      .def_property_readonly("footprint",
+                             [](TaskContract const &value) {
+                               return py::make_tuple(value.footprint_lower,
+                                                     value.footprint_upper);
+                             })
+      .def_readonly("scope", &TaskContract::scope)
+      .def_readonly("requires_synchronized_hierarchy",
+                    &TaskContract::requires_synchronized_hierarchy);
+  py::class_<ParameterPolicy>(module, "ParameterPolicy")
+      .def_readonly("kind", &ParameterPolicy::kind)
+      .def_property_readonly("default",
+                             [](ParameterPolicy const &value) {
+                               return value_to_python(value.default_value);
+                             })
+      .def_property_readonly(
+          "mutable_at",
+          [](ParameterPolicy const &value) -> py::object {
+            return value.mutable_at ? py::cast(*value.mutable_at) : py::none();
+          })
+      .def_property_readonly("mutable", [](ParameterPolicy const &value) {
+        return value.mutable_at.has_value();
+      });
+  py::class_<ComponentContract>(module, "ComponentContract")
+      .def_readonly("component_id", &ComponentContract::component_id)
+      .def_readonly("kind", &ComponentContract::kind)
+      .def_property_readonly("semantic_types",
+                             [](ComponentContract const &value) {
+                               return vector_to_tuple(value.semantic_types);
+                             })
+      .def_property_readonly("fields",
+                             [](ComponentContract const &value) {
+                               return vector_to_tuple(value.fields);
+                             })
+      .def_property_readonly("owns",
+                             [](ComponentContract const &value) {
+                               return vector_to_tuple(value.owns);
+                             })
+      .def_property_readonly("provides",
+                             [](ComponentContract const &value) {
+                               return vector_to_tuple(value.provides);
+                             })
+      .def_property_readonly("requires",
+                             [](ComponentContract const &value) {
+                               return vector_to_tuple(value.requirements);
+                             })
+      .def_property_readonly("create_authority",
+                             [](ComponentContract const &value) {
+                               return vector_to_tuple(value.create_authority);
+                             })
+      .def_property_readonly(
+          "flux_contribute_authority",
+          [](ComponentContract const &value) {
+            return vector_to_tuple(value.flux_contribute_authority);
+          })
+      .def_property_readonly(
+          "source_contribute_authority",
+          [](ComponentContract const &value) {
+            return vector_to_tuple(value.source_contribute_authority);
+          })
+      .def_property_readonly("tasks",
+                             [](ComponentContract const &value) {
+                               return vector_to_tuple(value.tasks);
+                             })
+      .def_property_readonly("parameters",
+                             [](ComponentContract const &value) {
+                               py::dict result;
+                               for (auto const &[name, policy] :
+                                    value.parameters) {
+                                 result[py::str(name)] = py::cast(policy);
+                               }
+                               return result;
+                             })
+      .def_property_readonly("exposed_fields",
+                             [](ComponentContract const &value) {
+                               py::dict result;
+                               for (auto const &[name, semantic_type_id] :
+                                    value.exposed_fields) {
+                                 result[py::str(name)] = semantic_type_id;
+                               }
+                               return result;
+                             });
   py::class_<ResolvedNode>(module, "ResolvedNode")
       .def_property_readonly(
           "index", [](ResolvedNode const &value) { return value.index; })
@@ -392,6 +470,9 @@ PYBIND11_MODULE(_native, module) {
                              &pyquokka::compiler::ExecutionPlan::sha256)
       .def("canonical", [](pyquokka::compiler::ExecutionPlan const &value) {
         return value_to_python(value.canonical());
+      })
+      .def("canonical_json", [](pyquokka::compiler::ExecutionPlan const &value) {
+        return pyquokka::compiler::canonical_json(value.canonical());
       });
   py::class_<pyquokka::compiler::CompiledPlan>(module, "CompiledPlan")
       .def_readonly("semantic_graph",
@@ -414,19 +495,18 @@ PYBIND11_MODULE(_native, module) {
       throw py::error_already_set();
     }
   });
-  module.def("compiled_component_records", [] {
-    py::list result;
+  module.def("compiled_component_contracts", [] {
+    py::dict result;
     for (auto const &[component_id, component] :
          pyquokka::runtime::compiled_components()) {
-      result.append(
-          py::dict("component_id"_a = component_id,
-                   "contract"_a = contract_to_python(component.contract)));
+      result[py::str(component_id)] =
+          py::cast(&component.contract, py::return_value_policy::reference);
     }
     return result;
   });
   module.def("compiled_source_plugin_records", [] {
     py::list result;
-    for (auto const &record : pyquokka::runtime::compiled_plugin_records()) {
+    for (auto const &record : sorted_plugin_records()) {
       result.append(py::dict("id"_a = record.id, "version"_a = record.version,
                              "components"_a = record.components));
     }

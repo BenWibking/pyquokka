@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from pyquokka.components import ComponentCatalog, build_identity
 
 
@@ -24,6 +26,20 @@ def test_base_components_are_compiled_into_the_installed_build() -> None:
         for component_id in record["components"]
     } == expected
     assert all(record["version"] == "0.1.0" for record in catalog.provenance_records())
+
+
+def test_component_contracts_are_readonly_native_views() -> None:
+    contract = ComponentCatalog().resolve("org.pyquokka.advection:upwind").contract
+    assert type(contract).__module__ == "pyquokka._native"
+    assert contract.component_id == "org.pyquokka.advection:upwind"
+    assert contract.kind == "operator"
+    assert isinstance(contract.fields, tuple)
+    assert isinstance(contract.tasks, tuple)
+    assert isinstance(contract.semantic_types, tuple)
+    assert contract.parameters["cfl"].mutable is True
+    assert contract.parameters["cfl"].mutable_at == "AFTER_COARSE_STEP"
+    with pytest.raises(AttributeError):
+        contract.kind = "diagnostic"  # type: ignore[misc]
 
 
 def test_build_identity_versions_the_source_interface_and_plugin_sources() -> None:
