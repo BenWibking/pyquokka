@@ -186,4 +186,64 @@ int main() {
   creates.components[0].contract.create_authority.push_back(
       "next:test.conserved.cell_average@1");
   expect_contract_failure(std::move(creates), "cannot create next state");
+
+  auto two_level_flux_input = [&] {
+    auto input = local_source_input();
+    input.mesh.max_level = 2;
+    auto &contract = input.components[0].contract;
+    contract.provides.back() = std::string("flux:") + field_id;
+    contract.source_contribute_authority.clear();
+    contract.flux_contribute_authority.push_back(std::string("flux:") +
+                                                 field_id);
+    contract.tasks[0].source_contributions.clear();
+    contract.tasks[0].flux_contributions.push_back(std::string("flux:") +
+                                                   field_id);
+    input.integrator_nodes = {
+        node(0, NodeOp::BeginCoarseStep),
+        node(1, NodeOp::ZeroFluxRegister, 0),
+        node(2, NodeOp::FillGhosts, 0),
+        node(3, NodeOp::Advance, 0),
+        node(4, NodeOp::ZeroFluxRegister, 1),
+        node(5, NodeOp::FillPatch, 1),
+        node(6, NodeOp::Advance, 1),
+        node(7, NodeOp::FillPatch, 2),
+        node(8, NodeOp::Advance, 2),
+        node(9, NodeOp::CommitFineSubstep, 2),
+        node(10, NodeOp::Reflux, 1),
+        node(11, NodeOp::AverageDown, 1),
+        node(12, NodeOp::CommitFineSubstep, 1),
+        node(13, NodeOp::Reflux, 0),
+        node(14, NodeOp::AverageDown, 0),
+        node(15, NodeOp::Diagnostics),
+        node(16, NodeOp::SteeringSafePoint),
+        node(17, NodeOp::OptionalCheckpoint),
+        node(18, NodeOp::CommitCoarseStep),
+    };
+    return input;
+  };
+  static_cast<void>(compile(two_level_flux_input()));
+
+  auto late_coarse_average_down = two_level_flux_input();
+  std::swap(late_coarse_average_down.integrator_nodes[14],
+            late_coarse_average_down.integrator_nodes[15]);
+  expect_graph_failure(std::move(late_coarse_average_down),
+                       "flux correction and average-down");
+
+  auto average_down_before_reflux = two_level_flux_input();
+  std::swap(average_down_before_reflux.integrator_nodes[13],
+            average_down_before_reflux.integrator_nodes[14]);
+  expect_graph_failure(std::move(average_down_before_reflux),
+                       "flux correction and average-down");
+
+  auto missing_level_in_schedule = local_source_input();
+  missing_level_in_schedule.mesh.max_level = 2;
+  expect_graph_failure(std::move(missing_level_in_schedule),
+                       "does not match configured mesh max_level");
+
+  auto duplicate_diagnostics = local_source_input();
+  duplicate_diagnostics.integrator_nodes.insert(
+      duplicate_diagnostics.integrator_nodes.begin() + 8,
+      node(11, NodeOp::Diagnostics));
+  expect_graph_failure(std::move(duplicate_diagnostics),
+                       "control nodes must order");
 }

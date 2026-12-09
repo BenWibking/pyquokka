@@ -306,11 +306,10 @@ void apply_stage_update(
     amrex::ParallelFor(
         valid, components,
         [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
-          amrex::Real divergence =
-              (flux[0](i + 1, j, k, n) - flux[0](i, j, k, n)) / dx[0];
-#if (AMREX_SPACEDIM == 2)
-          divergence += (flux[1](i, j + 1, k, n) - flux[1](i, j, k, n)) / dx[1];
-#endif
+          amrex::Real const divergence = AMREX_D_TERM(
+              (flux[0](i + 1, j, k, n) - flux[0](i, j, k, n)) / dx[0],
+              +(flux[1](i, j + 1, k, n) - flux[1](i, j, k, n)) / dx[1],
+              +(flux[2](i, j, k + 1, n) - flux[2](i, j, k, n)) / dx[2]);
           output_values(i, j, k, n) =
               start_weight * start_values(i, j, k, n) +
               input_weight * input_values(i, j, k, n) +
@@ -427,13 +426,17 @@ evaluate_diagnostic(compiler::InvocationBinding const &invocation,
 }
 
 FluxRegister::FluxRegister(amrex::MultiFab const &fine_state,
-                           int refinement_ratio)
-    : register_(fine_state.boxArray(), fine_state.DistributionMap(),
-                amrex::IntVect(refinement_ratio), 1, fine_state.nComp()),
-      components_(fine_state.nComp()) {
+                           int refinement_ratio, int fine_level)
+    : components_(fine_state.nComp()) {
   if (refinement_ratio <= 0) {
     amrex::Abort("refinement ratio must be positive");
   }
+  if (fine_level <= 0) {
+    amrex::Abort("flux register fine level must be positive");
+  }
+  register_.define(fine_state.boxArray(), fine_state.DistributionMap(),
+                   amrex::IntVect(refinement_ratio), fine_level,
+                   fine_state.nComp());
   reset();
 }
 

@@ -312,10 +312,30 @@ RestartRecord inspect_impl(Path const &checkpoint,
   return result;
 }
 
-LevelMetadata expected_level_metadata(AmrHierarchy const &hierarchy,
+std::optional<std::pair<int, int>>
+expected_fine_coarse_bounds(std::vector<CheckpointLevel> const &levels,
+                            int refinement_ratio) {
+  if (levels.size() <= 1) {
+    return std::nullopt;
+  }
+  auto const &fine_layout = levels[1].layout;
+  if (fine_layout.empty()) {
+    mismatch("checkpoint level 1 layout is empty");
+  }
+  auto const fine_box = fine_layout.minimalBox();
+  int const fine_lo = fine_box.smallEnd(0);
+  int const fine_hi = fine_box.bigEnd(0) + 1;
+  if (fine_lo % refinement_ratio != 0 || fine_hi % refinement_ratio != 0) {
+    mismatch("checkpoint level 1 layout is not aligned to coarse cells");
+  }
+  return std::pair{fine_lo / refinement_ratio, fine_hi / refinement_ratio};
+}
+
+LevelMetadata expected_level_metadata(int ghost_cells,
+                                      std::optional<std::pair<int, int>>
+                                          fine_coarse_bounds,
                                       int level) {
-  return {hierarchy.old_state(level).nGrow(),
-          level == 1 ? hierarchy.fine_coarse_bounds() : std::nullopt};
+  return {ghost_cells, level == 1 ? fine_coarse_bounds : std::nullopt};
 }
 
 } // namespace
@@ -466,10 +486,32 @@ CheckpointManager::verify_identity(std::filesystem::path const &checkpoint,
 void CheckpointManager::restore_fields(std::filesystem::path const &checkpoint,
                                        AmrHierarchy &hierarchy,
                                        RestartRecord const &record) {
-  if (record.header.finest_level > hierarchy.maximum_level() ||
+  if (record.header.finest_level < 0 ||
+      record.header.finest_level > hierarchy.maximum_level() ||
       record.levels.size() !=
           static_cast<std::size_t>(record.header.finest_level + 1)) {
     mismatch("checkpoint finest level exceeds the compiled hierarchy");
+  }
+  if (record.levels[0].layout != hierarchy.box_array(0)) {
+    mismatch("checkpoint base grid layout does not match");
+  }
+  for (std::size_t level = 0; level < record.levels.size(); ++level) {
+    if (record.levels[level].layout.empty()) {
+      mismatch("checkpoint level " + std::to_string(level) +
+               " layout is empty");
+    }
+  }
+  int const expected_ghost_cells = hierarchy.old_state(0).nGrow();
+  auto const fine_bounds =
+      expected_fine_coarse_bounds(record.levels, hierarchy.refinement_ratio());
+  for (std::size_t level = 0; level < record.levels.size(); ++level) {
+    if (record.levels[level].metadata.canonical() !=
+        expected_level_metadata(expected_ghost_cells, fine_bounds,
+                                static_cast<int>(level))
+            .canonical()) {
+      mismatch("checkpoint level " + std::to_string(level) +
+               " metadata does not match");
+    }
   }
   std::vector<amrex::BoxArray> layouts;
   layouts.reserve(record.levels.size());
@@ -478,11 +520,6 @@ void CheckpointManager::restore_fields(std::filesystem::path const &checkpoint,
   }
   hierarchy.restore_layouts(layouts, record.header.time);
   for (int level = 0; level < hierarchy.level_count(); ++level) {
-    if (record.levels[static_cast<std::size_t>(level)].metadata.canonical() !=
-        expected_level_metadata(hierarchy, level).canonical()) {
-      mismatch("checkpoint level " + std::to_string(level) +
-               " metadata does not match");
-    }
     if (record.levels[static_cast<std::size_t>(level)].layout !=
         hierarchy.box_array(level)) {
       mismatch("checkpoint level grid layout does not match");

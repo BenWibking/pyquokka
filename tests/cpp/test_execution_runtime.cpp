@@ -802,6 +802,28 @@ int main(int argc, char **argv) {
     assert(continued.diagnostics.size() == 3);
     assert(continued.diagnostics.back().values.at("evaluations") == 3.0);
 
+    // Mismatched level metadata must be rejected before restore_layouts
+    // mutates the existing AMR hierarchy.
+    {
+      auto tampered = pyquokka::runtime::CheckpointManager::inspect(
+          outcome.checkpoints[0], {{"identity", 1}}, {{"plan", 1}});
+      tampered.levels[1].metadata.ghost_cells += 1;
+      hierarchy.old_state(0).setVal(3.0);
+      hierarchy.old_state(1).setVal(5.0);
+      bool metadata_rejected = false;
+      try {
+        pyquokka::runtime::CheckpointManager::restore_fields(
+            outcome.checkpoints[0], hierarchy, tampered);
+      } catch (pyquokka::runtime::CheckpointMismatch const &) {
+        metadata_rejected = true;
+      }
+      assert(metadata_rejected);
+      assert(hierarchy.level_count() == 2);
+      assert(hierarchy.old_state(0).min(0) == 3.0);
+      assert(hierarchy.old_state(1).min(0) == 5.0);
+      assert(hierarchy.old_state(1).max(0) == 5.0);
+    }
+
     {
       std::ofstream state(outcome.checkpoints[0] / "DiagnosticState.json",
                           std::ios::trunc);

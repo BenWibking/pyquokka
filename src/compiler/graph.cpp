@@ -213,16 +213,22 @@ plan_storage(std::vector<ComponentInstance> const &instances,
 }
 
 void validate_dependencies(std::vector<ResolvedNode> const &nodes,
-                           std::vector<ComponentInstance> const &instances) {
+                           std::vector<ComponentInstance> const &instances,
+                           int max_level) {
   std::vector<NodeOp> operations;
   operations.reserve(nodes.size());
-  bool has_fine_level = false;
-  int finest_scheduled_level = 0;
+  bool const has_fine_level = max_level > 0;
+  int finest_advanced_level = -1;
   for (auto const &node : nodes) {
     operations.push_back(node.op);
     if (node.level) {
-      finest_scheduled_level = std::max(finest_scheduled_level, *node.level);
-      has_fine_level = has_fine_level || *node.level > 0;
+      if (*node.level < 0 || *node.level > max_level) {
+        throw GraphFailure(
+            "integrator node references a level outside the configured mesh");
+      }
+      if (node.op == NodeOp::Advance) {
+        finest_advanced_level = std::max(finest_advanced_level, *node.level);
+      }
     }
   }
   bool const operator_contributes_flux =
@@ -307,88 +313,113 @@ void validate_dependencies(std::vector<ResolvedNode> const &nodes,
                          std::string(node_op_name(operation)));
     }
   }
-  auto position = [&](NodeOp operation) {
-    return static_cast<std::size_t>(std::distance(
-        operations.begin(),
-        std::find(operations.begin(), operations.end(), operation)));
+  if (finest_advanced_level != max_level) {
+    throw GraphFailure(
+        "integrator graph does not match configured mesh max_level");
+  }
+  auto positions = [&](NodeOp operation) {
+    std::vector<std::size_t> result;
+    for (std::size_t index = 0; index < operations.size(); ++index) {
+      if (operations[index] == operation) {
+        result.push_back(index);
+      }
+    }
+    return result;
   };
-  auto const diagnostics = position(NodeOp::Diagnostics);
-  auto const steering = position(NodeOp::SteeringSafePoint);
-  auto const commit = position(NodeOp::CommitCoarseStep);
-  std::size_t average_down = 0;
-  if (has_fine_level) {
-    average_down = position(NodeOp::AverageDown);
-    bool ordered = average_down < diagnostics;
-    if (operator_contributes_flux) {
-      ordered = position(NodeOp::Reflux) < average_down && ordered;
-    }
-    if (!ordered) {
-      throw GraphFailure(
-          "synchronized diagnostics must run after flux correction and "
-          "average-down");
-    }
-  }
-  std::vector<std::size_t> checkpoints;
-  for (std::size_t index = 0; index < operations.size(); ++index) {
-    if (operations[index] == NodeOp::OptionalCheckpoint)
-      checkpoints.push_back(index);
-  }
-  if (checkpoints.size() != 1 ||
-      !(diagnostics < steering && steering < checkpoints[0] &&
-        checkpoints[0] < commit)) {
+  auto const diagnostic_positions = positions(NodeOp::Diagnostics);
+  auto const steering_positions = positions(NodeOp::SteeringSafePoint);
+  auto const checkpoint_positions = positions(NodeOp::OptionalCheckpoint);
+  auto const commit_positions = positions(NodeOp::CommitCoarseStep);
+  if (diagnostic_positions.size() != 1 || steering_positions.size() != 1 ||
+      checkpoint_positions.size() != 1 || commit_positions.size() != 1 ||
+      !(diagnostic_positions[0] < steering_positions[0] &&
+        steering_positions[0] < checkpoint_positions[0] &&
+        checkpoint_positions[0] < commit_positions[0]) ||
+      commit_positions[0] + 1 != operations.size()) {
     throw GraphFailure("control nodes must order diagnostics, steering, "
                        "checkpoint, then commit");
   }
-  if (has_fine_level && checkpoints[0] < average_down) {
-    throw GraphFailure(
-        "checkpoints are only legal at synchronized coarse-step boundaries");
+  auto const diagnostics = diagnostic_positions[0];
+  auto const checkpoint = checkpoint_positions[0];
+  for (std::size_t index = diagnostics + 1; index < operations.size();
+       ++index) {
+    if (operations[index] == NodeOp::Advance) {
+      throw GraphFailure(
+          "advance nodes cannot be scheduled after synchronized diagnostics");
+    }
   }
-  std::vector<int> flux_debt(static_cast<std::size_t>(finest_scheduled_level),
-                             0);
-  for (auto const &node : nodes) {
+  std::vector<int> flux_debt(static_cast<std::size_t>(max_level), 0);
+  std::vector<bool> average_down_debt(static_cast<std::size_t>(max_level),
+                                      false);
+  for (std::size_t index = 0; index < nodes.size(); ++index) {
+    auto const &node = nodes[index];
     if (node.op == NodeOp::ZeroFluxRegister) {
-      if (!node.level || *node.level < 0 ||
-          *node.level >= finest_scheduled_level) {
+      if (!node.level || *node.level < 0 || *node.level >= max_level) {
         throw GraphFailure("flux-register reset has an invalid interface");
       }
       flux_debt[static_cast<std::size_t>(*node.level)] = 0;
-    } else if (has_fine_level && node.op == NodeOp::Advance &&
-               operator_contributes_flux) {
+    } else if (node.op == NodeOp::Advance) {
       if (!node.level) {
         throw GraphFailure("advance node has no level");
       }
-      if (*node.level < finest_scheduled_level) {
-        ++flux_debt[static_cast<std::size_t>(*node.level)];
+      if (has_fine_level && operator_contributes_flux) {
+        if (*node.level < max_level) {
+          ++flux_debt[static_cast<std::size_t>(*node.level)];
+        }
+        if (*node.level > 0) {
+          ++flux_debt[static_cast<std::size_t>(*node.level - 1)];
+        }
       }
       if (*node.level > 0) {
-        ++flux_debt[static_cast<std::size_t>(*node.level - 1)];
+        average_down_debt[static_cast<std::size_t>(*node.level - 1)] = true;
       }
     } else if (node.op == NodeOp::Reflux && operator_contributes_flux) {
-      if (!node.level || *node.level < 0 ||
-          *node.level >= finest_scheduled_level ||
+      if (!node.level || *node.level < 0 || *node.level >= max_level ||
           flux_debt[static_cast<std::size_t>(*node.level)] == 0) {
         throw GraphFailure("reflux has no accumulated flux contributions");
       }
       flux_debt[static_cast<std::size_t>(*node.level)] = 0;
-    } else if ((node.op == NodeOp::Diagnostics ||
-                node.op == NodeOp::OptionalCheckpoint) &&
-               std::any_of(flux_debt.begin(), flux_debt.end(),
-                           [](int debt) { return debt != 0; })) {
-      throw GraphFailure(std::string(node_op_name(node.op)) +
-                         " is scheduled while flux-register debt is live");
+      average_down_debt[static_cast<std::size_t>(*node.level)] = true;
+    } else if (node.op == NodeOp::AverageDown) {
+      if (!node.level || *node.level < 0 || *node.level >= max_level) {
+        throw GraphFailure("average-down has an invalid interface");
+      }
+      if (operator_contributes_flux &&
+          flux_debt[static_cast<std::size_t>(*node.level)] != 0) {
+        throw GraphFailure(
+            "synchronized diagnostics must run after flux correction and "
+            "average-down");
+      }
+      average_down_debt[static_cast<std::size_t>(*node.level)] = false;
+    } else if (node.op == NodeOp::Diagnostics ||
+               node.op == NodeOp::OptionalCheckpoint) {
+      if (std::any_of(flux_debt.begin(), flux_debt.end(),
+                      [](int debt) { return debt != 0; })) {
+        throw GraphFailure(std::string(node_op_name(node.op)) +
+                           " is scheduled while flux-register debt is live");
+      }
+      if (std::any_of(average_down_debt.begin(), average_down_debt.end(),
+                      [](bool pending) { return pending; })) {
+        if (node.op == NodeOp::OptionalCheckpoint) {
+          throw GraphFailure(
+              "checkpoints are only legal at synchronized coarse-step "
+              "boundaries");
+        }
+        throw GraphFailure(
+            "synchronized diagnostics must run after flux correction and "
+            "average-down");
+      }
     }
   }
-  bool synchronized_diagnostic = false;
-  for (auto const &instance : instances) {
-    if (instance.contract.kind != "diagnostic")
-      continue;
-    for (auto const &task : instance.contract.tasks) {
-      synchronized_diagnostic =
-          synchronized_diagnostic || task.requires_synchronized_hierarchy;
+  if (has_fine_level) {
+    auto const average_down_positions = positions(NodeOp::AverageDown);
+    if (average_down_positions.empty() ||
+        average_down_positions.back() >= diagnostics ||
+        average_down_positions.back() >= checkpoint) {
+      throw GraphFailure(
+          "synchronized diagnostics must run after flux correction and "
+          "average-down");
     }
-  }
-  if (synchronized_diagnostic && has_fine_level && diagnostics < average_down) {
-    throw GraphFailure("diagnostic requires a synchronized hierarchy");
   }
 }
 
@@ -1345,7 +1376,8 @@ CompiledPlan compile(CompileInput const &input) {
   }
 
   auto storage = plan_storage(input.components, fields);
-  validate_dependencies(input.integrator_nodes, input.components);
+  validate_dependencies(input.integrator_nodes, input.components,
+                        input.mesh.max_level);
 
   Value::Array semantic_components;
   std::vector<Value::Object> component_records;
