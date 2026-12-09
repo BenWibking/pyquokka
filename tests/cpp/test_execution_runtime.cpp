@@ -1,5 +1,6 @@
 // ABOUTME: Tests native hierarchy ownership without Python or pybind11.
 // ABOUTME: Covers AMR data motion, time slots, validation, and run outcomes.
+#include "amr_execution.hpp"
 #include "amr_hierarchy.hpp"
 #include "checkpoint.hpp"
 #include "execution_runtime.hpp"
@@ -813,6 +814,9 @@ int main(int argc, char **argv) {
 
     auto const continued = session.run(0.018, restored.first, restored.second);
     assert(continued.coarse_steps == 2);
+    assert(continued.dt_history.size() == 1);
+    assert(continued.checkpoints.empty());
+    assert(continued.plotfiles.empty());
     assert(continued.steering_log.size() == outcome.steering_log.size());
     assert(continued.diagnostics.size() == 3);
     assert(continued.diagnostics.back().values.at("evaluations") == 3.0);
@@ -870,6 +874,7 @@ int main(int argc, char **argv) {
     assert(hierarchy.old_state(0).min(0) == 7.0);
 
     hierarchy.clear();
+    assert(hierarchy.level_count() == 0);
     std::filesystem::remove_all(checkpoint_root);
 
 #if AMREX_SPACEDIM == 1

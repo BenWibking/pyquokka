@@ -388,8 +388,8 @@ CheckpointManager::write(SynchronizedHierarchyView const &view,
         amrex::Abort("could not write checkpoint grid layout");
       }
     }
-    CheckpointHeader const header{coarse_step, (view.level_count() - 1), 0,
-                                  time};
+    CheckpointHeader const header{coarse_step, (view.level_count() - 1),
+                                  payload.mesh_epoch, time};
     write_json(destination / "Header.json", header.canonical());
     write_json(destination / "SoftwareManifest.json", software_manifest_);
     write_json(destination / "SimulationPlan.json", simulation_plan_);
@@ -422,6 +422,10 @@ CheckpointManager::write(SynchronizedHierarchyView const &view,
 std::vector<std::filesystem::path> const &
 CheckpointManager::written_paths() const noexcept {
   return written_paths_;
+}
+
+void CheckpointManager::clear_written_paths() noexcept {
+  written_paths_.clear();
 }
 
 RestartRecord

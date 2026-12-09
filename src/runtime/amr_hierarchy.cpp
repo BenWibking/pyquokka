@@ -4,18 +4,13 @@
 
 #include <AMReX.H>
 
-#include <AMReX_BoxIterator.H>
 #include <AMReX_BC_TYPES.H>
 #include <AMReX_FillPatchUtil.H>
-#include <AMReX_Gpu.H>
 #include <AMReX_Interpolater.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_PhysBCFunct.H>
 
-#include <cstdint>
-#include <cstring>
 #include <limits>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -43,13 +38,6 @@ periodicity(AmrHierarchyConfig const &config) {
   amrex::Array<int, AMREX_SPACEDIM> result{};
   std::copy(config.periodic.begin(), config.periodic.end(), result.begin());
   return result;
-}
-
-std::uint64_t mix64(std::uint64_t value) noexcept {
-  value += 0x9e3779b97f4a7c15ULL;
-  value = (value ^ (value >> 30U)) * 0xbf58476d1ce4e5b9ULL;
-  value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
-  return value ^ (value >> 31U);
 }
 
 amrex::Vector<amrex::BCRec> periodic_bcs(int components) {
@@ -133,11 +121,6 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
 
 void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
   InitFromScratch(time);
-  for (int level = 1; level <= finestLevel(); ++level) {
-    flux_registers_[static_cast<std::size_t>(level)] =
-        std::make_unique<FluxRegister>(old_state(level),
-                                       config_.refinement_ratio, level);
-  }
 } catch (std::exception const &error) {
   amrex::Abort(std::string("hierarchy initialization failed: ") + error.what());
 } catch (...) {
@@ -151,10 +134,11 @@ void AmrHierarchy::clear() {
   for (int level = static_cast<int>(state_old_.size()) - 1; level >= 0;
        --level) {
     ClearLevel(level);
+    ClearDistributionMap(level);
+    ClearBoxArray(level);
   }
+  SetFinestLevel(-1);
 }
-
-void AmrHierarchy::clear_level(int level) { ClearLevel(level); }
 
 void AmrHierarchy::copy_old_to_new(int level) {
   check_level(level);
@@ -199,36 +183,6 @@ std::optional<std::pair<int, int>> AmrHierarchy::fine_coarse_bounds() const {
   }
   return std::pair{fine_lo / config_.refinement_ratio,
                    fine_hi / config_.refinement_ratio};
-}
-
-LocalLevelSummary local_summary(amrex::MultiFab const &state, int level) {
-  LocalLevelSummary result;
-  amrex::Gpu::streamSynchronize();
-  for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
-    auto const valid_box = iterator.validbox();
-    auto const values = state.const_array(iterator);
-    for (amrex::BoxIterator cell(valid_box); cell.ok(); ++cell) {
-      auto const &index = cell();
-      for (int component = 0; component < state.nComp(); ++component) {
-        std::uint64_t bits = 0;
-        amrex::Real const value = values(index, component);
-        static_assert(sizeof(bits) == sizeof(value));
-        std::memcpy(&bits, &value, sizeof(bits));
-          std::uint64_t location = 0;
-          for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-            location ^= mix64(static_cast<std::uint64_t>(index[axis]) +
-                              static_cast<std::uint64_t>(axis));
-          }
-          auto const key = mix64(
-              bits ^ location ^ mix64(static_cast<std::uint64_t>(component)) ^
-              mix64(static_cast<std::uint64_t>(level)));
-        result.checksum_sum += key;
-        result.checksum_xor ^= mix64(key + 0x517cc1b727220a95ULL);
-      }
-      ++result.cells;
-    }
-  }
-  return result;
 }
 
 amrex::BoxArray const &AmrHierarchy::box_array(int level) const {
@@ -288,6 +242,11 @@ amrex::MultiFab &AmrHierarchy::new_state(int level) {
   return *state_new_[static_cast<std::size_t>(level)];
 }
 
+amrex::MultiFab const &AmrHierarchy::new_state(int level) const {
+  check_level(level);
+  return *state_new_[static_cast<std::size_t>(level)];
+}
+
 amrex::MultiFab &AmrHierarchy::face_flux(int level, int direction) {
   check_level(level);
   if (direction < 0 || direction >= AMREX_SPACEDIM) {
@@ -335,23 +294,7 @@ void AmrHierarchy::MakeNewLevelFromCoarse(
       boxes, mapping, config_.state_components, config_.ghost_cells);
   interpolate_from_coarse(*state, time, old_state(level - 1), Geom(level - 1),
                           Geom(level), config_.refinement_ratio);
-  auto next = std::make_unique<amrex::MultiFab>(
-      boxes, mapping, config_.state_components, config_.ghost_cells);
-  amrex::MultiFab::Copy(*next, *state, 0, 0, config_.state_components,
-                        config_.ghost_cells);
-  auto const index = static_cast<std::size_t>(level);
-  state_old_[index] = std::move(state);
-  state_new_[index] = std::move(next);
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    auto const face_boxes = amrex::convert(
-        boxes, amrex::IntVect::TheDimensionVector(direction));
-    face_flux_[index][static_cast<std::size_t>(direction)] =
-        std::make_unique<amrex::MultiFab>(
-            face_boxes, mapping, config_.state_components, 0);
-  }
-  flux_registers_[index] =
-      std::make_unique<FluxRegister>(*state_old_[index],
-                                     config_.refinement_ratio, level);
+  install_level(level, boxes, mapping, std::move(state));
 }
 
 void AmrHierarchy::RemakeLevel(int level, amrex::Real time,
@@ -361,23 +304,7 @@ void AmrHierarchy::RemakeLevel(int level, amrex::Real time,
       boxes, mapping, config_.state_components, config_.ghost_cells);
   remap_level(*state, time, old_state(level - 1), old_state(level),
               Geom(level - 1), Geom(level), config_.refinement_ratio);
-  auto next = std::make_unique<amrex::MultiFab>(
-      boxes, mapping, config_.state_components, config_.ghost_cells);
-  amrex::MultiFab::Copy(*next, *state, 0, 0, config_.state_components,
-                        config_.ghost_cells);
-  auto const index = static_cast<std::size_t>(level);
-  state_old_[index] = std::move(state);
-  state_new_[index] = std::move(next);
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    auto const face_boxes = amrex::convert(
-        boxes, amrex::IntVect::TheDimensionVector(direction));
-    face_flux_[index][static_cast<std::size_t>(direction)] =
-        std::make_unique<amrex::MultiFab>(
-            face_boxes, mapping, config_.state_components, 0);
-  }
-  flux_registers_[index] =
-      std::make_unique<FluxRegister>(*state_old_[index],
-                                     config_.refinement_ratio, level);
+  install_level(level, boxes, mapping, std::move(state));
 }
 
 void AmrHierarchy::ClearLevel(int level) {
@@ -410,6 +337,29 @@ void AmrHierarchy::ErrorEst(int level, amrex::TagBoxArray &tags, amrex::Real,
   }
 }
 
+void AmrHierarchy::install_level(int level, amrex::BoxArray const &boxes,
+                                 amrex::DistributionMapping const &mapping,
+                                 std::unique_ptr<amrex::MultiFab> state) {
+  auto next = std::make_unique<amrex::MultiFab>(
+      boxes, mapping, config_.state_components, config_.ghost_cells);
+  amrex::MultiFab::Copy(*next, *state, 0, 0, config_.state_components,
+                        config_.ghost_cells);
+  auto const index = static_cast<std::size_t>(level);
+  state_old_[index] = std::move(state);
+  state_new_[index] = std::move(next);
+  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+    auto const face_boxes = amrex::convert(
+        boxes, amrex::IntVect::TheDimensionVector(direction));
+    face_flux_[index][static_cast<std::size_t>(direction)] =
+        std::make_unique<amrex::MultiFab>(
+            face_boxes, mapping, config_.state_components, 0);
+  }
+  if (level > 0) {
+    flux_registers_[index] = std::make_unique<FluxRegister>(
+        *state_old_[index], config_.refinement_ratio, level);
+  }
+}
+
 void AmrHierarchy::allocate_level(int level, amrex::Real time,
                                   amrex::BoxArray const &boxes,
                                   amrex::DistributionMapping const &mapping) {
@@ -430,21 +380,7 @@ void AmrHierarchy::allocate_level(int level, amrex::Real time,
                  " initial condition left NaNs");
   }
   state->FillBoundary(Geom(level).periodicity());
-
-  auto next = std::make_unique<amrex::MultiFab>(
-      boxes, mapping, config_.state_components, config_.ghost_cells);
-  amrex::MultiFab::Copy(*next, *state, 0, 0, config_.state_components,
-                        config_.ghost_cells);
-  auto const index = static_cast<std::size_t>(level);
-  state_old_[index] = std::move(state);
-  state_new_[index] = std::move(next);
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    auto const face_boxes = amrex::convert(
-        boxes, amrex::IntVect::TheDimensionVector(direction));
-    face_flux_[index][static_cast<std::size_t>(direction)] =
-        std::make_unique<amrex::MultiFab>(
-            face_boxes, mapping, config_.state_components, 0);
-  }
+  install_level(level, boxes, mapping, std::move(state));
 }
 
 void AmrHierarchy::allocate_uninitialized_level(
@@ -464,7 +400,7 @@ void AmrHierarchy::allocate_uninitialized_level(
   }
   if (level > 0) {
     flux_registers_[index] = std::make_unique<FluxRegister>(
-        *state_old_[index], config_.refinement_ratio);
+        *state_old_[index], config_.refinement_ratio, level);
   }
 }
 

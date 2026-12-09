@@ -252,3 +252,55 @@ def test_tag_mask_shape_mismatch_aborts(tmp_path: Path) -> None:
     from .test_fatal_errors import run_failure_case
 
     run_failure_case(tmp_path, "bad_tag_shape", "refinement mask has an invalid shape")
+
+
+def test_dynamic_regrid_restart_equivalence_and_mesh_epoch(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from pyquokka.simulation import ComponentHandle
+
+    def build_case(output_dir: Path, *, checkpoint_step: int | None):
+        simulation = make_simulation(output_dir, max_level=0)
+        simulation.amr = replace(simulation.amr, max_level=1, regrid_interval=1)
+        advection = ComponentHandle(simulation._component_specs[0])
+        simulation.add_diagnostic("org.pyquokka.diagnostic:conserved_mass",
+                                  field=advection.scalar, every=1)
+        region = [0.125, 0.375]
+
+        @simulation.refinement_policy
+        def moving_region(ctx):
+            x = ctx.cell_centers(0)
+            ctx.tag_where((x >= region[0]) & (x < region[1]))
+
+        @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+        def move_region(status):
+            if status.coarse_step >= 2:
+                region[:] = [0.625, 0.875]
+            if checkpoint_step is not None and status.coarse_step == checkpoint_step:
+                return [qk.RequestCheckpoint()]
+            return []
+
+        return simulation, region
+
+    continuous_sim, _ = build_case(tmp_path / "continuous", checkpoint_step=2)
+    continuous = continuous_sim.run(stop_time=0.08)
+    checkpoint = continuous.checkpoints[0]
+    header = json.loads((checkpoint / "Header.json").read_text(encoding="utf-8"))
+    assert header["mesh_epoch"] >= 1
+
+    restarted_dir = tmp_path / "restarted"
+    restarted_dir.mkdir()
+    # Seed a stale diagnostics.jsonl to verify restart rewrites cleanly.
+    (restarted_dir / "diagnostics.jsonl").write_text('{"stale":true}\n', encoding="utf-8")
+    restarted_sim, region = build_case(restarted_dir, checkpoint_step=None)
+    region[:] = [0.625, 0.875]
+    restarted = restarted_sim.run(stop_time=0.08, restart=checkpoint)
+
+    assert restarted.final_time == pytest.approx(continuous.final_time)
+    assert restarted.coarse_steps == continuous.coarse_steps
+    assert restarted.state == continuous.state
+    assert restarted.diagnostics == continuous.diagnostics
+    log_lines = [
+        json.loads(line)
+        for line in (restarted_dir / "diagnostics.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert log_lines == restarted.diagnostics

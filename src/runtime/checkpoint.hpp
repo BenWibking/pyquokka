@@ -54,6 +54,7 @@ struct CheckpointPayload {
   compiler::Value::Array diagnostics;
   DiagnosticState diagnostic_state;
   compiler::Value::Array steering_log;
+  int mesh_epoch = 0;
 };
 
 struct CheckpointLevel {
@@ -88,6 +89,7 @@ public:
 
   [[nodiscard]] std::vector<std::filesystem::path> const &
   written_paths() const noexcept;
+  void clear_written_paths() noexcept;
 
   [[nodiscard]] RestartRecord
   inspect(std::filesystem::path const &checkpoint) const;
