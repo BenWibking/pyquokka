@@ -13,13 +13,10 @@ Include the major-versioned authoring interface:
 
 namespace {
 
-struct MyComponent;
-
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
   Plugin plugin("org.example.physics", "1.0.0");
-  plugin.add(Component::operator_component<MyComponent>(
-      "org.example.physics:operator"));
+  plugin.add(Component::operator_component("org.example.physics:operator"));
   return plugin;
 }
 
