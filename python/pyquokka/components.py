@@ -4,7 +4,6 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from .contracts import ComponentContract
 from .errors import ComponentError
 
 
@@ -16,7 +15,7 @@ def build_identity() -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class NativeComponent:
-    contract: ComponentContract
+    contract: Any
 
 
 class ComponentCatalog:
@@ -25,39 +24,11 @@ class ComponentCatalog:
     def __init__(self) -> None:
         from . import _native
 
-        components: dict[str, NativeComponent] = {}
-        for record in _native.compiled_component_records():
-            component_id = str(record["component_id"])
-            if component_id in components:
-                raise ComponentError(
-                    f"component {component_id} is compiled more than once"
-                )
-            components[component_id] = NativeComponent(
-                contract=ComponentContract.from_dict(component_id, record["contract"]),
-            )
-        self._components = components
-        self._plugins = tuple(
-            sorted(
-                (
-                    {
-                        "id": str(record["id"]),
-                        "version": str(record["version"]),
-                        "components": sorted(str(item) for item in record["components"]),
-                    }
-                    for record in _native.compiled_source_plugin_records()
-                ),
-                key=lambda record: record["id"],
-            )
-        )
-        declared = {
-            component_id
-            for record in self._plugins
-            for component_id in record["components"]
+        self._components = {
+            component_id: NativeComponent(contract=contract)
+            for component_id, contract in _native.compiled_component_contracts().items()
         }
-        if declared != set(components):
-            raise ComponentError(
-                "compiled source-plugin provenance does not match the component catalog"
-            )
+        self._plugins = tuple(_native.compiled_source_plugin_records())
 
     def components(self) -> dict[str, NativeComponent]:
         return dict(self._components)

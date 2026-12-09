@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+import enum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..canonical import canonical_value
-from ..errors import ContractError, GraphValidationError
 from ..components import ComponentCatalog, NativeComponent
-from ..semantic_types import SemanticTypeId
+from ..errors import ContractError, GraphValidationError
 
 if TYPE_CHECKING:
     from ..simulation import FieldRef, Simulation
@@ -108,8 +109,19 @@ class GraphCompiler:
 
         def parameter_value(value: Any) -> Any:
             if isinstance(value, FieldRef):
-                return str(self._field_ref_semantic_type(value, by_instance))
-            return canonical_value(value)
+                return self._field_ref_semantic_type(value, by_instance)
+            if isinstance(value, enum.Enum):
+                return parameter_value(value.value)
+            if isinstance(value, Path):
+                return str(value)
+            if isinstance(value, Mapping):
+                return {
+                    str(key): parameter_value(item)
+                    for key, item in value.items()
+                }
+            if isinstance(value, (tuple, list)):
+                return [parameter_value(item) for item in value]
+            return value
 
         component_inputs = []
         for instance, spec in zip(instances, simulation._component_specs):
@@ -193,7 +205,7 @@ class GraphCompiler:
         self,
         field_ref: "FieldRef",
         by_instance: dict[str, ResolvedComponentInstance],
-    ) -> SemanticTypeId:
+    ) -> str:
         try:
             instance = by_instance[field_ref.owner_instance_id]
             return instance.contract.exposed_fields[field_ref.name]

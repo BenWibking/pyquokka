@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 
-from ..canonical import canonical_json
 from .compiler import CompiledSimulation
 
 
@@ -48,4 +47,4 @@ def inspect_compiled(compiled: CompiledSimulation, stage: str) -> str:
 
 
 def canonical_plan_json(compiled: CompiledSimulation) -> str:
-    return canonical_json(compiled.execution_plan.canonical())
+    return compiled.execution_plan.canonical_json()
