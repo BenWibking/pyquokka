@@ -233,7 +233,7 @@ not at proposals.
 
 Agents like to generalize. The interface and runtime already have more
 machinery than five simple plugins need: `include/pyquokka/source/v1/*.hpp`
-totals about 1,550 lines, `graph.cpp` about 1,070, and the runtime modules
+totals about 1,550 lines, `src/compiler/` about 1,150, and the runtime modules
 under `src/runtime/` over 2,700. The
 proposals add evolution families, effect signatures, lifecycle typestates,
 and conservation ledgers. Abstractions designed before their real users exist

@@ -1,0 +1,342 @@
+// ABOUTME: Validates mesh, component, field, ownership, and task contracts.
+// ABOUTME: Resolves parameterized resources and checks initial-condition coverage.
+#include "compiler_internal.hpp"
+
+#include <pyquokka/generated/build_identity.hpp>
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pyquokka::compiler::detail {
+namespace {
+
+using common::value_matches_kind;
+
+bool contains(std::vector<std::string> const &values,
+              std::string const &candidate) {
+  return std::find(values.begin(), values.end(), candidate) != values.end();
+}
+
+bool contains_resolved(ComponentInstance const &instance,
+                       std::vector<std::string> const &values,
+                       std::string const &candidate) {
+  return std::any_of(values.begin(), values.end(), [&](auto const &value) {
+    return resolve_resource(instance, value) == candidate;
+  });
+}
+
+void validate_mesh(CompileInput const &input) {
+  if (input.dimension != PYQUOKKA_SPACEDIM ||
+      input.mesh.dimension != input.dimension) {
+    throw ContractFailure("simulation dimension does not match the compiled "
+                          "PyQuokka backend");
+  }
+  auto const dimensions = static_cast<std::size_t>(input.dimension);
+  if (input.mesh.lower.size() != dimensions ||
+      input.mesh.upper.size() != dimensions ||
+      input.mesh.base_cells.size() != dimensions ||
+      input.mesh.periodic.size() != dimensions ||
+      input.mesh.max_grid_size <= 0 || input.mesh.max_level < 0 ||
+      input.mesh.refinement_ratio <= 0 || input.mesh.regrid_interval == 0 ||
+      input.mesh.regrid_interval < -1) {
+    throw ContractFailure("compiled mesh configuration is invalid");
+  }
+  for (std::size_t axis = 0; axis < dimensions; ++axis) {
+    if (!(input.mesh.upper[axis] > input.mesh.lower[axis]) ||
+        input.mesh.base_cells[axis] <= 0 ||
+        (input.mesh.periodic[axis] != 0 && input.mesh.periodic[axis] != 1)) {
+      throw ContractFailure("compiled mesh configuration is invalid");
+    }
+  }
+}
+
+void validate_component_task(ComponentInstance const &instance,
+                             TaskContract const &task) {
+  if (instance.contract.kind == "operator" && task.scope != "level") {
+    throw ContractFailure("operator task " + task.id +
+                          " must have level scope");
+  }
+  if (instance.contract.kind == "operator" &&
+      task.integration_form != "method_of_lines") {
+    throw ContractFailure("operator task " + task.id +
+                          " must declare method-of-lines integration");
+  }
+  if (instance.contract.kind == "diagnostic" && task.scope != "hierarchy") {
+    throw ContractFailure("diagnostic task " + task.id +
+                          " must have hierarchy scope");
+  }
+  if (instance.contract.kind == "operator" && !task.creates.empty()) {
+    throw ContractFailure("operator task " + task.id +
+                          " cannot create next state; Advance owns the "
+                          "finite-volume stage update");
+  }
+  for (auto const &created : task.creates) {
+    if (!contains(instance.contract.create_authority, created)) {
+      throw ContractFailure("task " + task.id + " exceeds " +
+                            instance.instance_id + " authority: " + created);
+    }
+  }
+  std::set<std::string> flux_targets;
+  for (auto const &contributed : task.flux_contributions) {
+    auto const resolved = resolve_resource(instance, contributed);
+    if (!resolved.starts_with("flux:")) {
+      throw ContractFailure("task " + task.id +
+                            " declares a non-flux Resource as a transport "
+                            "flux: " +
+                            resolved);
+    }
+    if (!contains_resolved(instance,
+                           instance.contract.flux_contribute_authority,
+                           resolved) ||
+        !contains_resolved(instance, instance.contract.provides, resolved)) {
+      throw ContractFailure("task " + task.id +
+                            " lacks transport-flux "
+                            "authority: " +
+                            resolved);
+    }
+    flux_targets.insert(semantic_type_id_from_resource(resolved));
+  }
+  std::set<std::string> source_targets;
+  for (auto const &contributed : task.source_contributions) {
+    auto const resolved = resolve_resource(instance, contributed);
+    if (!resolved.starts_with("source:")) {
+      throw ContractFailure("task " + task.id +
+                            " declares a non-source Resource as a local "
+                            "source: " +
+                            resolved);
+    }
+    auto const target = semantic_type_id_from_resource(resolved);
+    auto const capability = "effect:physical_source:" + target;
+    if (!contains_resolved(instance,
+                           instance.contract.source_contribute_authority,
+                           resolved) ||
+        !contains_resolved(instance, instance.contract.provides, capability)) {
+      throw ContractFailure("task " + task.id +
+                            " lacks physical-source authority: " + target);
+    }
+    source_targets.insert(target);
+  }
+  if (!task.source_contributions.empty() &&
+      (task.footprint_lower != 0 || task.footprint_upper != 0)) {
+    throw ContractFailure("local-source task " + task.id +
+                          " must have zero-width spatial footprint");
+  }
+  for (auto const &target : source_targets) {
+    if (flux_targets.contains(target)) {
+      throw ContractFailure("task " + task.id +
+                            " contributes both a "
+                            "transport flux and local source for " +
+                            target);
+    }
+  }
+  if (instance.contract.kind == "diagnostic" &&
+      (!task.creates.empty() || !task.flux_contributions.empty() ||
+       !task.source_contributions.empty())) {
+    throw ContractFailure("diagnostic " + instance.instance_id +
+                          " requests state write access");
+  }
+}
+
+void validate_initial_conditions_and_refinement(
+    CompileInput const &input,
+    std::map<std::string, FieldSchema> const &fields) {
+  std::set<std::string> persistent;
+  for (auto const &[semantic_type_id, field] : fields) {
+    if (field.persistence == "checkpointed") {
+      persistent.insert(semantic_type_id);
+    }
+  }
+  std::vector<std::string> missing;
+  for (auto const &semantic_type_id : persistent) {
+    if (!input.initial_conditions.contains(semantic_type_id)) {
+      missing.push_back(semantic_type_id);
+    }
+  }
+  if (!missing.empty()) {
+    std::string joined;
+    for (auto const &value : missing) {
+      if (!joined.empty()) {
+        joined += ", ";
+      }
+      joined += value;
+    }
+    throw ContractFailure(
+        "missing Python initial condition for persistent fields: " + joined);
+  }
+  if (input.refinement_field && !persistent.contains(*input.refinement_field)) {
+    throw ContractFailure(
+        "refinement policy references unknown persistent field " +
+        *input.refinement_field);
+  }
+  if (input.refinement_field && !input.refinement_policy) {
+    throw ContractFailure("refinement field requires a refinement policy");
+  }
+}
+
+} // namespace
+
+Value parameter_value(ComponentInstance const &instance,
+                      std::string const &name) {
+  auto const supplied = instance.supplied_parameters.find(name);
+  if (supplied != instance.supplied_parameters.end()) {
+    return supplied->second;
+  }
+  auto const policy = instance.contract.parameters.find(name);
+  if (policy == instance.contract.parameters.end()) {
+    throw ContractFailure(instance.instance_id + " has no parameter " + name);
+  }
+  return policy->second.default_value;
+}
+
+std::string resolve_resource(ComponentInstance const &instance,
+                             std::string const &resource) {
+  std::size_t const marker = resource.find('$');
+  if (marker == std::string::npos) {
+    return resource;
+  }
+  std::string const prefix = resource.substr(0, marker);
+  std::string const parameter = resource.substr(marker + 1);
+  auto const value = parameter_value(instance, parameter);
+  auto const *semantic = std::get_if<std::string>(&value.storage);
+  if (semantic == nullptr || semantic->empty()) {
+    throw ContractFailure(instance.instance_id + "." + parameter +
+                          " must resolve to a semantic ID");
+  }
+  return prefix + *semantic;
+}
+
+std::string semantic_type_id_from_resource(std::string resource) {
+  for (std::string_view const prefix :
+       {std::string_view("next:"), std::string_view("flux:"),
+        std::string_view("source:")}) {
+    if (resource.starts_with(prefix)) {
+      resource.erase(0, prefix.size());
+      break;
+    }
+  }
+  return resource;
+}
+
+ValidatedContracts validate_contracts(CompileInput const &input) {
+  validate_mesh(input);
+
+  ValidatedContracts validated;
+  std::map<std::string, std::vector<std::string>> providers;
+  int integrators = 0;
+  int operators = 0;
+
+  for (auto const &instance : input.components) {
+    if (instance.contract.kind != instance.role) {
+      throw ContractFailure(instance.contract.component_id + " is a " +
+                            instance.contract.kind + ", not " + instance.role);
+    }
+    integrators += instance.role == "integrator" ? 1 : 0;
+    operators += instance.role == "operator" ? 1 : 0;
+    for (auto const &[name, value] : instance.supplied_parameters) {
+      auto const policy = instance.contract.parameters.find(name);
+      if (policy == instance.contract.parameters.end()) {
+        throw ContractFailure("unknown parameters for " +
+                              instance.contract.component_id + ": " + name);
+      }
+      if (!value_matches_kind(value, policy->second.kind)) {
+        throw ContractFailure(instance.instance_id + "." + name +
+                              " does not match declared kind " +
+                              policy->second.kind);
+      }
+    }
+    for (auto const &descriptor : instance.contract.semantic_types) {
+      auto const found = validated.semantic_types.find(descriptor.id);
+      if (found != validated.semantic_types.end() &&
+          found->second != descriptor) {
+        throw ContractFailure("incompatible descriptors registered for " +
+                              descriptor.id);
+      }
+      validated.semantic_types[descriptor.id] = descriptor;
+    }
+    for (auto const &field : instance.contract.fields) {
+      if (field.scalar_type != "float64" || field.centering != "cell" ||
+          field.persistence != "checkpointed") {
+        throw ContractFailure(
+            "the native runtime currently supports checkpointed float64 "
+            "cell fields only: " +
+            field.semantic_type_id);
+      }
+      if (field.checkpoint_policy != "always" ||
+          field.transfer_policy != "conservative_cell_average") {
+        throw ContractFailure(
+            "the native runtime does not implement field policy for " +
+            field.semantic_type_id);
+      }
+      auto const found = validated.fields.find(field.semantic_type_id);
+      if (found != validated.fields.end() && found->second != field) {
+        throw ContractFailure("incompatible field schemas registered for " +
+                              field.semantic_type_id);
+      }
+      validated.fields[field.semantic_type_id] = field;
+      if (!validated.semantic_types.contains(field.semantic_type_id)) {
+        throw ContractFailure("field " + field.semantic_type_id +
+                              " has no semantic descriptor");
+      }
+    }
+    for (auto const &owned : instance.contract.owns) {
+      validated.owners[owned].push_back(instance.instance_id);
+    }
+    for (auto const &provided : instance.contract.provides) {
+      providers[provided].push_back(instance.instance_id);
+    }
+  }
+  if (integrators != 1) {
+    throw ContractFailure(
+        "a simulation requires exactly one integrator; found " +
+        std::to_string(integrators));
+  }
+  if (operators == 0) {
+    throw ContractFailure("a simulation requires at least one operator");
+  }
+  for (auto const &[semantic_type_id, candidates] : validated.owners) {
+    if (candidates.size() != 1) {
+      std::string joined;
+      for (auto const &candidate : candidates) {
+        if (!joined.empty()) {
+          joined += ", ";
+        }
+        joined += candidate;
+      }
+      throw ContractFailure(semantic_type_id + " must have one owner; found " +
+                            joined);
+    }
+  }
+  for (auto const &instance : input.components) {
+    if (instance.contract.kind == "operator" &&
+        instance.contract.tasks.empty()) {
+      throw ContractFailure("operator " + instance.instance_id +
+                            " must declare at least one level task");
+    }
+    if (instance.contract.kind == "diagnostic" &&
+        instance.contract.tasks.size() != 1) {
+      throw ContractFailure("diagnostic " + instance.instance_id +
+                            " must declare exactly one hierarchy task");
+    }
+    for (auto const &required : instance.contract.requirements) {
+      auto const resolved_required = resolve_resource(instance, required);
+      auto const found = providers.find(resolved_required);
+      auto const count = found == providers.end() ? 0 : found->second.size();
+      if (count != 1) {
+        throw ContractFailure(instance.instance_id + " requires " +
+                              resolved_required + ", but found " +
+                              std::to_string(count) + " providers");
+      }
+    }
+    for (auto const &task : instance.contract.tasks) {
+      validate_component_task(instance, task);
+    }
+  }
+  validate_initial_conditions_and_refinement(input, validated.fields);
+  return validated;
+}
+
+} // namespace pyquokka::compiler::detail
