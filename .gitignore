@@ -6,6 +6,7 @@ build/
 *.py[cod]
 *.egg-info/
 pyquokka-output/
+pyquokka-*-output/
 mpi-smoke-output/
 book/
 .hypothesis/

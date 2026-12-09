@@ -102,7 +102,8 @@ evaluate_diagnostic(compiler::InvocationBinding const &invocation,
 
 class FluxRegister {
 public:
-  FluxRegister(amrex::MultiFab const &fine_state, int refinement_ratio);
+  FluxRegister(amrex::MultiFab const &fine_state, int refinement_ratio,
+               int fine_level);
 
   void reset();
   void add_coarse(amrex::MultiFab const &flux, int direction,

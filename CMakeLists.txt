@@ -89,25 +89,36 @@ foreach(_header IN LISTS PYQUOKKA_PUBLIC_HEADERS)
 endforeach()
 string(SHA256 PYQUOKKA_SOURCE_INTERFACE_SHA256 "${_header_material}")
 
-set(_plugin_source_material "")
-list(REMOVE_DUPLICATES PYQUOKKA_PLUGIN_PROVENANCE_FILES)
-list(SORT PYQUOKKA_PLUGIN_PROVENANCE_FILES)
+set(_plugin_source_abs_files "")
 foreach(_source IN LISTS PYQUOKKA_PLUGIN_PROVENANCE_FILES)
   get_filename_component(_source_abs "${_source}" ABSOLUTE
     BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
   if(NOT EXISTS "${_source_abs}")
     message(FATAL_ERROR "plugin provenance file does not exist: ${_source}")
   endif()
+  list(APPEND _plugin_source_abs_files "${_source_abs}")
+endforeach()
+list(REMOVE_DUPLICATES _plugin_source_abs_files)
+set(_plugin_source_shas "")
+foreach(_source_abs IN LISTS _plugin_source_abs_files)
   file(SHA256 "${_source_abs}" _source_sha)
+  list(APPEND _plugin_source_shas "${_source_sha}")
+endforeach()
+list(SORT _plugin_source_shas)
+set(_plugin_source_material "")
+foreach(_source_sha IN LISTS _plugin_source_shas)
   string(APPEND _plugin_source_material "${_source_sha}\n")
 endforeach()
 string(SHA256 PYQUOKKA_PLUGIN_SOURCE_SHA256 "${_plugin_source_material}")
 
+if(NOT AMReX_VERSION)
+  message(FATAL_ERROR "AMReX_VERSION was not populated by find_package(AMReX)")
+endif()
 set(PYQUOKKA_BUILD_IDENTITY_BASE_JSON
-  "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"plugin_source_sha256\":\"${PYQUOKKA_PLUGIN_SOURCE_SHA256}\",\"source_interface_sha256\":\"${PYQUOKKA_SOURCE_INTERFACE_SHA256}\",\"source_interface_version\":${PYQUOKKA_SOURCE_INTERFACE_VERSION},\"real_precision\":\"double\",\"pyquokka_version\":\"${PROJECT_VERSION}\"}")
+  "{\"amrex_version\":\"${AMReX_VERSION}\",\"backend\":\"CPU\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"plugin_source_sha256\":\"${PYQUOKKA_PLUGIN_SOURCE_SHA256}\",\"pyquokka_version\":\"${PROJECT_VERSION}\",\"real_precision\":\"double\",\"source_interface_sha256\":\"${PYQUOKKA_SOURCE_INTERFACE_SHA256}\",\"source_interface_version\":${PYQUOKKA_SOURCE_INTERFACE_VERSION}}")
 string(SHA256 PYQUOKKA_BUILD_ID "${PYQUOKKA_BUILD_IDENTITY_BASE_JSON}")
 set(PYQUOKKA_BUILD_IDENTITY_JSON
-  "{\"amrex_version\":\"26.08\",\"backend\":\"CPU\",\"build_id\":\"${PYQUOKKA_BUILD_ID}\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"plugin_source_sha256\":\"${PYQUOKKA_PLUGIN_SOURCE_SHA256}\",\"source_interface_sha256\":\"${PYQUOKKA_SOURCE_INTERFACE_SHA256}\",\"source_interface_version\":${PYQUOKKA_SOURCE_INTERFACE_VERSION},\"real_precision\":\"double\",\"pyquokka_version\":\"${PROJECT_VERSION}\"}")
+  "{\"amrex_version\":\"${AMReX_VERSION}\",\"backend\":\"CPU\",\"build_id\":\"${PYQUOKKA_BUILD_ID}\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}\",\"cxx_standard\":20,\"dimension\":${PYQUOKKA_SPACEDIM},\"plugin_source_sha256\":\"${PYQUOKKA_PLUGIN_SOURCE_SHA256}\",\"pyquokka_version\":\"${PROJECT_VERSION}\",\"real_precision\":\"double\",\"source_interface_sha256\":\"${PYQUOKKA_SOURCE_INTERFACE_SHA256}\",\"source_interface_version\":${PYQUOKKA_SOURCE_INTERFACE_VERSION}}")
 
 set(_generated_include "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
 file(MAKE_DIRECTORY "${_generated_include}/pyquokka/generated")
@@ -154,7 +165,7 @@ install(TARGETS _native LIBRARY DESTINATION pyquokka)
 # Test-only batched kernel entry points for property-based tests. It is kept
 # out of _native so test bindings never enter the runtime's build identity.
 option(PYQUOKKA_BUILD_TESTING_MODULE
-  "Build the pyquokka._testing module used by property-based tests" ON)
+  "Build the pyquokka._testing module used by property-based tests" OFF)
 if(PYQUOKKA_BUILD_TESTING_MODULE)
   pybind11_add_module(_testing MODULE src/python/testing_module.cpp)
   target_compile_features(_testing PRIVATE cxx_std_20)
@@ -210,7 +221,11 @@ add_test(NAME compiler-contracts-native
 
 # Native tests use assert for both checks and callback invocations, including
 # when the extension itself is built in Release mode.
-foreach(_test pyquokka_execution_runtime_test pyquokka_source_plugin_authoring_test)
+foreach(_test
+  pyquokka_execution_runtime_test
+  pyquokka_source_plugin_authoring_test
+  pyquokka_hydro_test
+  pyquokka_compiler_contracts_test)
   target_compile_options(${_test} PRIVATE
     $<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-UNDEBUG>)
 endforeach()
@@ -261,8 +276,8 @@ foreach(_scenario operator_status operator_exception timestep_nan borrowed_abort
   set_tests_properties(abort-mpi-${_scenario} PROPERTIES TIMEOUT 40)
 endforeach()
 
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build_identity.json"
-  "${PYQUOKKA_BUILD_IDENTITY_JSON}\n")
-
 pyquokka_abort_test(abort-unsynchronized-read pyquokka_execution_runtime_test
   unsynchronized_read "hierarchy read precedes AMR synchronization")
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build_identity.json"
+  "${PYQUOKKA_BUILD_IDENTITY_JSON}\n")

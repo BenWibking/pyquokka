@@ -136,7 +136,7 @@ void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
   for (int level = 1; level <= finestLevel(); ++level) {
     flux_registers_[static_cast<std::size_t>(level)] =
         std::make_unique<FluxRegister>(old_state(level),
-                                       config_.refinement_ratio);
+                                       config_.refinement_ratio, level);
   }
 } catch (std::exception const &error) {
   amrex::Abort(std::string("hierarchy initialization failed: ") + error.what());
@@ -337,7 +337,7 @@ void AmrHierarchy::MakeNewLevelFromCoarse(
   }
   flux_registers_[index] =
       std::make_unique<FluxRegister>(*state_old_[index],
-                                     config_.refinement_ratio);
+                                     config_.refinement_ratio, level);
 }
 
 void AmrHierarchy::RemakeLevel(int level, amrex::Real time,
@@ -363,7 +363,7 @@ void AmrHierarchy::RemakeLevel(int level, amrex::Real time,
   }
   flux_registers_[index] =
       std::make_unique<FluxRegister>(*state_old_[index],
-                                     config_.refinement_ratio);
+                                     config_.refinement_ratio, level);
 }
 
 void AmrHierarchy::ClearLevel(int level) {
