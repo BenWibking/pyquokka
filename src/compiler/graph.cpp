@@ -438,7 +438,7 @@ bind_invocations(std::string_view kind,
       InvocationBinding invocation;
       invocation.instance_id = instance.instance_id;
       invocation.task_id = task.id;
-      invocation.api_address = instance.api_address;
+      invocation.component = instance.component;
       for (auto const &resource : task.reads) {
         invocation.reads.push_back(
             bind_resource(instance, resource, storage, {}, task_ghost_cells));

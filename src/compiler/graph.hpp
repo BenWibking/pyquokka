@@ -14,6 +14,10 @@
 #include <string_view>
 #include <vector>
 
+namespace pyquokka::plugin {
+class Component;
+} // namespace pyquokka::plugin
+
 namespace pyquokka::compiler {
 
 using common::Value;
@@ -97,7 +101,7 @@ struct ComponentInstance {
   std::string role;
   ComponentContract contract;
   Value::Object supplied_parameters;
-  std::uintptr_t api_address = 0;
+  plugin::Component const *component = nullptr;
 };
 
 enum class NodeOp {
@@ -165,7 +169,7 @@ struct ResourceBinding {
 struct InvocationBinding {
   std::string instance_id;
   std::string task_id;
-  std::uintptr_t api_address = 0;
+  plugin::Component const *component = nullptr;
   std::vector<ResourceBinding> reads;
   std::vector<ResourceBinding> creates;
   std::vector<ResourceBinding> flux_contributions;

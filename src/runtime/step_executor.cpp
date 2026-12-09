@@ -13,9 +13,9 @@
 namespace pyquokka::runtime {
 namespace {
 
-pyquokka_task_context_v1 task_context(char const *task_id, int level,
-                                      amrex::Real time, amrex::Real dt,
-                                      amrex::Geometry const &geometry) {
+plugin::TaskContext task_context(std::string_view task_id, int level,
+                                 amrex::Real time, amrex::Real dt,
+                                 amrex::Geometry const &geometry) {
   amrex::GpuArray<int, AMREX_SPACEDIM> periodic{};
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
     periodic[axis] = geometry.isPeriodic(axis) ? 1 : 0;
@@ -114,8 +114,8 @@ double StepExecutor::select_timestep(compiler::ExecutionPlan const &plan,
     }
     auto const &geometry = hierarchy.geometry(node.level);
     for (auto const &invocation : node.invocations) {
-      auto const context = task_context(invocation.task_id.c_str(), node.level,
-                                        time, 0.0, geometry);
+      auto const context = task_context(invocation.task_id, node.level, time,
+                                        0.0, geometry);
       double const level_constraint =
           operator_timestep(invocation, hierarchy.old_state(node.level),
                             context, parameters.view(invocation.instance_id));
@@ -252,9 +252,8 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
           scratch_flux[direction] = scratch.flux_scratch[direction].get();
         }
         auto const &geometry = hierarchy.geometry(node.level);
-        auto const context =
-            task_context(invocation.task_id.c_str(), node.level, stage_time,
-                         level_dt, geometry);
+        auto const context = task_context(invocation.task_id, node.level,
+                                          stage_time, level_dt, geometry);
         invoke_operator(invocation, stage_input, scratch_flux,
                         *scratch.source_scratch, context,
                         parameters.view(invocation.instance_id));

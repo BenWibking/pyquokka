@@ -7,15 +7,12 @@ void expand(pyquokka::plugin::IntegratorContext const &,
   schedule.subcycled_amr(pyquokka::plugin::ExplicitMethod::forward_euler());
 }
 
-struct ForwardEulerComponent;
-
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
   Plugin plugin("org.pyquokka.integrator", "0.1.0");
-  auto &component =
-      plugin.add(Component::integrator_component<ForwardEulerComponent>(
-          "org.pyquokka.integrator:subcycled_forward_euler", expand));
+  auto &component = plugin.add(Component::integrator_component(
+      "org.pyquokka.integrator:subcycled_forward_euler", expand));
   component.provides({Capability::service("SynchronizedAMRHierarchy")});
   return plugin;
 }

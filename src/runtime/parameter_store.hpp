@@ -6,7 +6,7 @@
 #include "graph.hpp"
 #include "value.hpp"
 
-#include <pyquokka/source/v1/types.hpp>
+#include <pyquokka/source/v1/contracts.hpp>
 
 #include <map>
 #include <set>
@@ -57,7 +57,7 @@ public:
   [[nodiscard]] common::Value const &parameter(std::string const &component,
                                                std::string const &name) const;
   [[nodiscard]] int diagnostic_interval(std::string const &instance_id) const;
-  [[nodiscard]] pyquokka_runtime_parameters_v1
+  [[nodiscard]] plugin::RuntimeParameterSpan
   view(std::string const &instance_id) const;
 
   void apply_live_commands(std::vector<SteeringCommand> &commands, int step,
@@ -82,10 +82,10 @@ private:
     std::vector<std::string> names;
     std::vector<std::string> strings;
     std::vector<std::vector<amrex::Real>> vectors;
-    std::vector<pyquokka_runtime_parameter_value_v1> values;
+    std::vector<plugin::RuntimeParameterValue> values;
 
-    [[nodiscard]] pyquokka_runtime_parameters_v1 view() const noexcept {
-      return {values.size(), values.data()};
+    [[nodiscard]] plugin::RuntimeParameterSpan view() const noexcept {
+      return values;
     }
   };
 

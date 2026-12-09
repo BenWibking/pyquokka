@@ -52,8 +52,6 @@ evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
   return {{"mass", mass}, {"relative_mass_error", relative_error}};
 }
 
-struct ConservedMassComponent;
-
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -67,11 +65,10 @@ pyquokka::plugin::Plugin plugin_definition() {
   SemanticTypeParameter field("field");
 
   Plugin plugin("org.pyquokka.diagnostic", "0.1.0");
-  auto &component =
-      plugin.add(Component::diagnostic_component<ConservedMassComponent>(
-          "org.pyquokka.diagnostic:conserved_mass",
-          DiagnosticDefinition({"mass", "relative_mass_error"})
-              .state(ConservedMassState{})));
+  auto &component = plugin.add(Component::diagnostic_component(
+      "org.pyquokka.diagnostic:conserved_mass",
+      DiagnosticDefinition({"mass", "relative_mass_error"})
+          .state(ConservedMassState{})));
   component.semantic_type(mass)
       .provides({Capability::diagnostic(mass)})
       .requirements({Capability::field(field.resource()),

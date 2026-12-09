@@ -204,8 +204,6 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
   return 0;
 }
 
-struct EulerHllcComponent;
-
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -234,8 +232,7 @@ pyquokka::plugin::Plugin plugin_definition() {
 
   Plugin plugin("org.pyquokka.hydro", "0.1.0");
   auto &component =
-      plugin.add(Component::operator_component<EulerHllcComponent>(
-          "org.pyquokka.hydro:euler_hllc"));
+      plugin.add(Component::operator_component("org.pyquokka.hydro:euler_hllc"));
 
   component.field(density)
       .field(momentum)

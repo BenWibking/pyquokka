@@ -1,21 +1,23 @@
+// ABOUTME: Declares the immutable native compiled-component catalog.
+// ABOUTME: Owns registered source plugins directly without a C-ABI layer.
 #pragma once
 
 #include "graph.hpp"
 
-#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace pyquokka::plugin {
+class Component;
 class Plugin;
-}
+} // namespace pyquokka::plugin
 
 namespace pyquokka::runtime {
 
 struct LoadedComponent {
   compiler::ComponentContract contract;
-  std::uintptr_t api_pointer = 0;
+  plugin::Component const *component = nullptr;
 };
 
 struct CompiledPluginRecord {
@@ -24,11 +26,11 @@ struct CompiledPluginRecord {
   std::vector<std::string> components;
 };
 
-void register_compiled_plugin(plugin::Plugin const &plugin) noexcept;
+void register_compiled_plugin(plugin::Plugin (*factory)()) noexcept;
 std::map<std::string, LoadedComponent> const &compiled_components();
 std::vector<CompiledPluginRecord> const &compiled_plugin_records();
 std::vector<compiler::ResolvedNode>
-expand_integrator(std::uintptr_t api_pointer, int max_level,
+expand_integrator(plugin::Component const *component, int max_level,
                   int refinement_ratio, bool subcycling);
 
 } // namespace pyquokka::runtime

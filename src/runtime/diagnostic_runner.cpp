@@ -117,9 +117,9 @@ void DiagnosticRunner::initialize(ParameterStore const &parameters) {
   log_initialized_ = false;
   for (auto const &invocation : diagnostic_invocations_) {
     auto [found, inserted] = states_.try_emplace(
-        invocation.instance_id, diagnostic_state_size(invocation.api_address));
+        invocation.instance_id, diagnostic_state_size(invocation.component));
     (void)inserted;
-    initialize_diagnostic_state(invocation.api_address,
+    initialize_diagnostic_state(invocation.component,
                                 parameters.view(invocation.instance_id),
                                 found->second);
   }
@@ -135,7 +135,7 @@ DiagnosticRunner::stage_restore(RestartRecord const &record) const {
   std::map<std::string, std::size_t> state_sizes;
   for (auto const &invocation : diagnostic_invocations_) {
     state_sizes.try_emplace(invocation.instance_id,
-                            diagnostic_state_size(invocation.api_address));
+                            diagnostic_state_size(invocation.component));
   }
   for (auto const &diagnostic : staged.records) {
     if (!state_sizes.contains(diagnostic.instance_id)) {

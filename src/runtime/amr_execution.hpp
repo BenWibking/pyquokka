@@ -1,5 +1,5 @@
-// ABOUTME: Declares Python-agnostic AMReX execution primitives used by the
-// runtime. ABOUTME: Compiled-component dispatch and AMR data motion live here.
+// ABOUTME: Declares Python-agnostic AMReX execution primitives used by the runtime.
+// ABOUTME: Compiled-component dispatch and AMR data motion use typed C++ components.
 #pragma once
 
 #include <AMReX.H>
@@ -10,37 +10,32 @@
 #include <AMReX_Geometry.H>
 #include <AMReX_MultiFab.H>
 
-#include <pyquokka/source/v1/types.hpp>
+#include <pyquokka/source/v1/plugin.hpp>
 
 #include <cstddef>
-#include <cstdint>
 #include <map>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace pyquokka::runtime {
 
-template <typename Api> Api const &component_api(std::uintptr_t address) {
-  if (address == 0) {
-    amrex::Abort("compiled component has no invocation table");
-  }
-  auto const &api = *reinterpret_cast<Api const *>(address);
-  return api;
-}
-
-void validate_diagnostic_api(std::uintptr_t address);
-[[nodiscard]] std::size_t diagnostic_state_size(std::uintptr_t address);
-void initialize_diagnostic_state(std::uintptr_t address,
-                                 pyquokka_runtime_parameters_v1 parameters,
+void validate_operator_invocation(plugin::Component const *component,
+                                  std::string_view task_id);
+void validate_diagnostic_component(plugin::Component const *component);
+[[nodiscard]] std::size_t
+diagnostic_state_size(plugin::Component const *component);
+void initialize_diagnostic_state(plugin::Component const *component,
+                                 plugin::RuntimeParameterSpan parameters,
                                  std::span<std::byte> state);
 
 void invoke_operator(compiler::InvocationBinding const &invocation,
                      amrex::MultiFab const &old_state,
                      amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> face_flux,
                      amrex::MultiFab &cell_source,
-                     pyquokka_task_context_v1 context,
-                     pyquokka_runtime_parameters_v1 parameters);
+                     plugin::TaskContext context,
+                     plugin::RuntimeParameterSpan parameters);
 
 void apply_stage_update(
     amrex::MultiFab const &step_start, amrex::MultiFab const &stage_input,
@@ -61,8 +56,8 @@ inline void apply_stage_update(
 
 amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
                               amrex::MultiFab const &state,
-                              pyquokka_task_context_v1 context,
-                              pyquokka_runtime_parameters_v1 parameters);
+                              plugin::TaskContext context,
+                              plugin::RuntimeParameterSpan parameters);
 
 void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
                            amrex::MultiFab &coarse_old,
@@ -94,7 +89,7 @@ private:
 std::map<std::string, amrex::Real>
 evaluate_diagnostic(compiler::InvocationBinding const &invocation,
                     DiagnosticBatch const &batch,
-                    pyquokka_runtime_parameters_v1 parameters,
+                    plugin::RuntimeParameterSpan parameters,
                     std::span<std::byte> diagnostic_state);
 
 } // namespace pyquokka::runtime
