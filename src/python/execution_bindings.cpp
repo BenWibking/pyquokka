@@ -7,7 +7,8 @@
 #include "execution_runtime.hpp"
 #include "value_conversion.hpp"
 
-#include <pybind11/stl.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstdint>
 #include <memory>
@@ -16,14 +17,14 @@
 #include <utility>
 #include <vector>
 
-namespace py = pybind11;
+namespace nb = nanobind;
 
 namespace pyquokka::native {
 
 namespace {
 
-py::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
-  py::dict result;
+nb::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
+  nb::dict result;
   result["cells"] = summary.cells;
   result["local_cells"] = summary.local_cells;
   result["fingerprint"] = summary.fingerprint;
@@ -34,14 +35,14 @@ py::dict level_summary_to_python(runtime::LevelStateSummary const &summary) {
 
 class PythonRunSession {
 public:
-  PythonRunSession(compiler::ExecutionPlan const &plan, py::object amr_core,
-                   py::dict components, py::tuple steering_handlers,
-                   std::string output_directory, py::dict software_manifest,
-                   py::dict simulation_plan, std::string plan_hash,
+  PythonRunSession(compiler::ExecutionPlan const &plan, nb::object amr_core,
+                   nb::dict components, nb::tuple steering_handlers,
+                   std::string output_directory, nb::dict software_manifest,
+                   nb::dict simulation_plan, std::string plan_hash,
                    int plot_interval)
       : amr_core_(std::move(amr_core)), components_(std::move(components)),
         steering_handlers_(std::move(steering_handlers)) {
-    auto steering = py::module_::import("pyquokka.steering");
+    auto steering = nb::module_::import_("pyquokka.steering");
     safe_point_type_ = steering.attr("SafePoint");
     status_type_ = steering.attr("Status");
     set_parameter_type_ = steering.attr("SetParameter");
@@ -56,7 +57,7 @@ public:
     };
     session_ = std::make_unique<runtime::RunSession>(
         plan,
-        py::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
+        nb::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
         std::move(output_directory),
         object_from_python(software_manifest, "software manifest", "runtime"),
         object_from_python(simulation_plan, "simulation plan", "runtime"),
@@ -65,13 +66,13 @@ public:
 
   void initialize() { session_->initialize(); }
 
-  py::tuple restore(std::string const &path) {
+  nb::tuple restore(std::string const &path) {
     auto const [step, time] = session_->restore(path);
     sync_parameters();
-    return py::make_tuple(step, time);
+    return nb::make_tuple(step, time);
   }
 
-  py::dict run(double stop_time, int start_step, double start_time) {
+  nb::dict run(double stop_time, int start_step, double start_time) {
     auto const outcome = session_->run(stop_time, start_step, start_time);
     sync_parameters();
     return outcome_to_python(outcome);
@@ -87,47 +88,45 @@ public:
 private:
   std::vector<runtime::SteeringCommand>
   steering_commands(int step, double time, std::string_view safe_point_name) {
-    py::object safe_point = safe_point_type_(std::string(safe_point_name));
-    py::object status = status_type_(step, time, safe_point);
+    nb::object safe_point = safe_point_type_(std::string(safe_point_name));
+    nb::object status = status_type_(step, time, safe_point);
     std::vector<runtime::SteeringCommand> result;
-    for (py::handle registration_handle : steering_handlers_) {
-      py::object registration =
-          py::reinterpret_borrow<py::object>(registration_handle);
-      py::object registered_safe_point = registration.attr("safe_point");
+    for (nb::handle registration_handle : steering_handlers_) {
+      nb::object registration = nb::borrow<nb::object>(registration_handle);
+      nb::object registered_safe_point = registration.attr("safe_point");
       if (!registered_safe_point.equal(safe_point)) {
         continue;
       }
-      py::object returned = registration.attr("callback")(status);
+      nb::object returned = registration.attr("callback")(status);
       if (returned.is_none()) {
         continue;
       }
-      for (py::handle command :
-           py::reinterpret_borrow<py::sequence>(returned)) {
+      for (nb::handle command : nb::borrow<nb::sequence>(returned)) {
         result.push_back(command_from_python(command));
       }
     }
     return result;
   }
 
-  runtime::SteeringCommand command_from_python(py::handle handle) const {
-    py::object command = py::reinterpret_borrow<py::object>(handle);
-    if (py::isinstance(command, set_parameter_type_)) {
+  runtime::SteeringCommand command_from_python(nb::handle handle) const {
+    nb::object command = nb::borrow<nb::object>(handle);
+    if (nb::isinstance(command, set_parameter_type_)) {
       return {
           runtime::SteeringCommandKind::SetParameter,
-          py::cast<std::string>(command.attr("component").attr("instance_id")),
-          py::cast<std::string>(command.attr("name")),
+          nb::cast<std::string>(command.attr("component").attr("instance_id")),
+          nb::cast<std::string>(command.attr("name")),
           value_from_python(command.attr("value"), "runtime")};
     }
-    if (py::isinstance(command, set_diagnostic_interval_type_)) {
+    if (nb::isinstance(command, set_diagnostic_interval_type_)) {
       return {
           runtime::SteeringCommandKind::SetDiagnosticInterval,
-          py::cast<std::string>(command.attr("diagnostic").attr("instance_id")),
+          nb::cast<std::string>(command.attr("diagnostic").attr("instance_id")),
           "every", value_from_python(command.attr("every"), "runtime")};
     }
-    if (py::isinstance(command, request_checkpoint_type_)) {
+    if (nb::isinstance(command, request_checkpoint_type_)) {
       return {runtime::SteeringCommandKind::RequestCheckpoint};
     }
-    if (py::isinstance(command, request_stop_type_)) {
+    if (nb::isinstance(command, request_stop_type_)) {
       return {runtime::SteeringCommandKind::RequestStop};
     }
     amrex::Abort("unsupported steering command");
@@ -135,54 +134,54 @@ private:
   }
 
   void sync_parameters() {
-    for (auto const &[instance_key, instance_handle] : components_) {
-      std::string const instance_id = py::cast<std::string>(instance_key);
-      py::object instance = py::reinterpret_borrow<py::object>(instance_handle);
-      py::dict values = py::cast<py::dict>(instance.attr("parameters"));
-      for (auto const &[name_handle, ignored] : values) {
+    for (auto [instance_key, instance_handle] : components_) {
+      std::string const instance_id = nb::cast<std::string>(instance_key);
+      nb::object instance = nb::borrow<nb::object>(instance_handle);
+      nb::dict values = nb::cast<nb::dict>(instance.attr("parameters"));
+      for (auto [name_handle, ignored] : values) {
         (void)ignored;
-        std::string const name = py::cast<std::string>(name_handle);
-        values[py::str(name)] =
+        std::string const name = nb::cast<std::string>(name_handle);
+        values[nb::str(name.data(), name.size())] =
             value_to_python(session_->parameter(instance_id, name));
       }
     }
   }
 
-  static py::dict outcome_to_python(runtime::RunOutcome const &outcome) {
-    py::dict result;
+  static nb::dict outcome_to_python(runtime::RunOutcome const &outcome) {
+    nb::dict result;
     result["final_time"] = outcome.final_time;
     result["coarse_steps"] = outcome.coarse_steps;
     result["is_io_processor"] = outcome.is_io_processor;
-    py::dict state;
-    py::list levels;
+    nb::dict state;
+    nb::list levels;
     for (auto const &level : outcome.state.levels) {
       levels.append(level_summary_to_python(level));
     }
     state["levels"] = levels;
     state["fine_coarse_bounds"] =
         outcome.state.fine_coarse_bounds
-            ? py::object(
-                  py::make_tuple(outcome.state.fine_coarse_bounds->first,
+            ? nb::object(
+                  nb::make_tuple(outcome.state.fine_coarse_bounds->first,
                                  outcome.state.fine_coarse_bounds->second))
-            : py::none();
+            : nb::none();
     result["state"] = std::move(state);
-    py::list diagnostics;
+    nb::list diagnostics;
     for (auto const &record : outcome.diagnostics) {
       diagnostics.append(value_to_python(runtime::diagnostic_value(record)));
     }
     result["diagnostics"] = std::move(diagnostics);
     result["dt_history"] = outcome.dt_history;
-    py::list steering;
+    nb::list steering;
     for (auto const &event : outcome.steering_log) {
       steering.append(value_to_python(runtime::steering_value(event)));
     }
     result["steering_log"] = std::move(steering);
-    py::list checkpoints;
+    nb::list checkpoints;
     for (auto const &path : outcome.checkpoints) {
       checkpoints.append(path.string());
     }
     result["checkpoints"] = std::move(checkpoints);
-    py::list plotfiles;
+    nb::list plotfiles;
     for (auto const &path : outcome.plotfiles) {
       plotfiles.append(path.string());
     }
@@ -190,39 +189,39 @@ private:
     return result;
   }
 
-  py::object amr_core_;
-  py::dict components_;
-  py::tuple steering_handlers_;
-  py::object safe_point_type_;
-  py::object status_type_;
-  py::object set_parameter_type_;
-  py::object set_diagnostic_interval_type_;
-  py::object request_checkpoint_type_;
-  py::object request_stop_type_;
+  nb::object amr_core_;
+  nb::dict components_;
+  nb::tuple steering_handlers_;
+  nb::object safe_point_type_;
+  nb::object status_type_;
+  nb::object set_parameter_type_;
+  nb::object set_diagnostic_interval_type_;
+  nb::object request_checkpoint_type_;
+  nb::object request_stop_type_;
   std::unique_ptr<runtime::RunSession> session_;
 };
 
-void bind_native_execution(py::module_ &module) {
-  py::class_<PythonRunSession>(module, "RunSession")
-      .def(py::init<compiler::ExecutionPlan const &, py::object, py::dict,
-                    py::tuple, std::string, py::dict, py::dict, std::string,
+void bind_native_execution(nb::module_ &module) {
+  nb::class_<PythonRunSession>(module, "RunSession")
+      .def(nb::init<compiler::ExecutionPlan const &, nb::object, nb::dict,
+                    nb::tuple, std::string, nb::dict, nb::dict, std::string,
                     int>(),
-           py::arg("plan"), py::arg("amr_core"), py::arg("components"),
-           py::arg("steering_handlers"), py::arg("output_directory"),
-           py::arg("software_manifest"), py::arg("simulation_plan"),
-           py::arg("plan_hash"), py::arg("plot_interval") = -1,
-           // pybind11 3.x counts self as constructor argument 1, so the plan
+           nb::arg("plan"), nb::arg("amr_core"), nb::arg("components"),
+           nb::arg("steering_handlers"), nb::arg("output_directory"),
+           nb::arg("software_manifest"), nb::arg("simulation_plan"),
+           nb::arg("plan_hash"), nb::arg("plot_interval") = -1,
+           // nanobind counts self as constructor argument 1, so the plan
            // is argument 2; the session pins it for its lifetime.
-           py::keep_alive<1, 2>())
+           nb::keep_alive<1, 2>())
       .def("initialize", &PythonRunSession::initialize)
-      .def("restore", &PythonRunSession::restore, py::arg("path"))
-      .def("run", &PythonRunSession::run, py::arg("stop_time"),
-           py::arg("start_step"), py::arg("start_time"))
-      .def_property("checkpoint_requested",
-                    &PythonRunSession::checkpoint_requested,
-                    &PythonRunSession::set_checkpoint_requested)
-      .def_property("stop_requested", &PythonRunSession::stop_requested,
-                    &PythonRunSession::set_stop_requested);
+      .def("restore", &PythonRunSession::restore, nb::arg("path"))
+      .def("run", &PythonRunSession::run, nb::arg("stop_time"),
+           nb::arg("start_step"), nb::arg("start_time"))
+      .def_prop_rw("checkpoint_requested",
+                   &PythonRunSession::checkpoint_requested,
+                   &PythonRunSession::set_checkpoint_requested)
+      .def_prop_rw("stop_requested", &PythonRunSession::stop_requested,
+                   &PythonRunSession::set_stop_requested);
 }
 
 } // namespace pyquokka::native

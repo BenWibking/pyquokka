@@ -1,23 +1,25 @@
-// ABOUTME: Defines the test-only _testing pybind11 module for kernel and runtime tests.
+// ABOUTME: Defines the test-only _testing nanobind module for kernel and runtime tests.
 // ABOUTME: Exposes batched hydro kernels plus native AMReX helpers without pyamrex.
 #include <AMReX.H>
 #include <AMReX_BoxIterator.H>
 #include <AMReX_MFIter.H>
 #include <AMReX_PlotFileUtil.H>
 
-#include <pybind11/numpy.h>
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/string.h>
 
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-namespace py = pybind11;
+namespace nb = nanobind;
 
 namespace {
 
@@ -30,19 +32,25 @@ using pyquokka::hydro::SlopeLimiter;
 // (density, velocity_x, velocity_y, velocity_z, pressure); conserved rows are
 // (density, momentum_x, momentum_y, momentum_z, total_energy); flux rows are
 // (mass, momentum_x, momentum_y, momentum_z, total_energy).
-constexpr py::ssize_t state_width = 5;
+constexpr std::size_t state_width = 5;
 
-using RealArray = py::array_t<amrex::Real, py::array::c_style |
-                                               py::array::forcecast>;
+using InputRealArray =
+    nb::ndarray<amrex::Real const, nb::c_contig, nb::device::cpu>;
+using OutputRealArray = nb::ndarray<nb::numpy, amrex::Real>;
 
-void require_rows(RealArray const &array, char const *name) {
+void require_rows(InputRealArray const &array, char const *name) {
   if (array.ndim() != 2 || array.shape(1) != state_width) {
     throw std::invalid_argument(std::string(name) + " must have shape (N, 5)");
   }
 }
 
-RealArray new_rows(py::ssize_t count) {
-  return RealArray({count, state_width});
+OutputRealArray new_rows(std::size_t count) {
+  auto *data = new amrex::Real[count * state_width];
+  nb::capsule owner(data, [](void *ptr) noexcept {
+    delete[] static_cast<amrex::Real *>(ptr);
+  });
+  std::size_t const shape[2] = {count, state_width};
+  return OutputRealArray(data, 2, shape, owner);
 }
 
 // Builds the derived sound speed and total energy from primitive columns.
@@ -96,14 +104,14 @@ SlopeLimiter parse_limiter(std::string const &name) {
   throw std::invalid_argument("unknown slope limiter: " + name);
 }
 
-RealArray conserved_to_primitive(RealArray const &conserved,
-                                 amrex::Real gamma) {
+OutputRealArray conserved_to_primitive(InputRealArray const &conserved,
+                                       amrex::Real gamma) {
   require_rows(conserved, "conserved");
   auto const count = conserved.shape(0);
   auto result = new_rows(count);
   auto const *input = conserved.data();
-  auto *output = result.mutable_data();
-  for (py::ssize_t n = 0; n < count; ++n) {
+  auto *output = result.data();
+  for (std::size_t n = 0; n < count; ++n) {
     auto const *row = input + n * state_width;
     ConservedState state{};
     state.density = row[0];
@@ -117,14 +125,14 @@ RealArray conserved_to_primitive(RealArray const &conserved,
   return result;
 }
 
-RealArray primitive_to_conserved(RealArray const &primitive,
-                                 amrex::Real gamma) {
+OutputRealArray primitive_to_conserved(InputRealArray const &primitive,
+                                       amrex::Real gamma) {
   require_rows(primitive, "primitive");
   auto const count = primitive.shape(0);
   auto result = new_rows(count);
   auto const *input = primitive.data();
-  auto *output = result.mutable_data();
-  for (py::ssize_t n = 0; n < count; ++n) {
+  auto *output = result.data();
+  for (std::size_t n = 0; n < count; ++n) {
     auto const state = primitive_from_row(input + n * state_width, gamma);
     auto *row = output + n * state_width;
     row[0] = state.density;
@@ -136,8 +144,8 @@ RealArray primitive_to_conserved(RealArray const &primitive,
   return result;
 }
 
-RealArray reconstruct_plm(RealArray const &stencils, int side,
-                          amrex::Real gamma, std::string const &limiter) {
+OutputRealArray reconstruct_plm(InputRealArray const &stencils, int side,
+                                amrex::Real gamma, std::string const &limiter) {
   if (stencils.ndim() != 3 || stencils.shape(1) != 3 ||
       stencils.shape(2) != state_width) {
     throw std::invalid_argument("stencils must have shape (N, 3, 5)");
@@ -149,8 +157,8 @@ RealArray reconstruct_plm(RealArray const &stencils, int side,
   auto const count = stencils.shape(0);
   auto result = new_rows(count);
   auto const *input = stencils.data();
-  auto *output = result.mutable_data();
-  for (py::ssize_t n = 0; n < count; ++n) {
+  auto *output = result.data();
+  for (std::size_t n = 0; n < count; ++n) {
     auto const *stencil = input + n * 3 * state_width;
     auto const minus = primitive_from_row(stencil, gamma);
     auto const center = primitive_from_row(stencil + state_width, gamma);
@@ -162,8 +170,9 @@ RealArray reconstruct_plm(RealArray const &stencils, int side,
   return result;
 }
 
-RealArray hllc_flux(RealArray const &left, RealArray const &right,
-                    amrex::Real gamma, int normal) {
+OutputRealArray hllc_flux(InputRealArray const &left,
+                          InputRealArray const &right, amrex::Real gamma,
+                          int normal) {
   require_rows(left, "left");
   require_rows(right, "right");
   if (left.shape(0) != right.shape(0)) {
@@ -173,8 +182,8 @@ RealArray hllc_flux(RealArray const &left, RealArray const &right,
   auto result = new_rows(count);
   auto const *left_rows = left.data();
   auto const *right_rows = right.data();
-  auto *output = result.mutable_data();
-  for (py::ssize_t n = 0; n < count; ++n) {
+  auto *output = result.data();
+  for (std::size_t n = 0; n < count; ++n) {
     auto const left_state =
         primitive_from_row(left_rows + n * state_width, gamma);
     auto const right_state =
@@ -186,8 +195,8 @@ RealArray hllc_flux(RealArray const &left, RealArray const &right,
   return result;
 }
 
-RealArray physical_flux(RealArray const &primitive, amrex::Real gamma,
-                        int normal) {
+OutputRealArray physical_flux(InputRealArray const &primitive,
+                              amrex::Real gamma, int normal) {
   require_rows(primitive, "primitive");
   if (normal < 0 || normal >= 3) {
     throw std::invalid_argument("normal must be 0, 1, or 2");
@@ -195,8 +204,8 @@ RealArray physical_flux(RealArray const &primitive, amrex::Real gamma,
   auto const count = primitive.shape(0);
   auto result = new_rows(count);
   auto const *input = primitive.data();
-  auto *output = result.mutable_data();
-  for (py::ssize_t n = 0; n < count; ++n) {
+  auto *output = result.data();
+  for (std::size_t n = 0; n < count; ++n) {
     auto const state = primitive_from_row(input + n * state_width, gamma);
     write_flux(pyquokka::hydro::physical_flux(state, normal),
                output + n * state_width);
@@ -251,73 +260,79 @@ void initialize_amrex_with_exceptions() {
   amrex::system::throw_exception = true;
 }
 
-py::dict read_plotfile(std::string const &path) {
+nb::dict read_plotfile(std::string const &path) {
   ScopedTestAmrex scope;
   amrex::PlotFileData plotfile(path);
   if (plotfile.spaceDim() != AMREX_SPACEDIM) {
     throw std::invalid_argument(
         "plotfile dimension does not match compiled dimension");
   }
-  py::dict result;
+  nb::dict result;
   int const finest_level = plotfile.finestLevel();
   for (auto const &name : plotfile.varNames()) {
-    py::list levels;
+    nb::list levels;
     for (int level = 0; level <= finest_level; ++level) {
       amrex::Box const domain = plotfile.probDomain(level);
-      std::vector<py::ssize_t> shape;
+      std::vector<std::size_t> shape;
       shape.reserve(AMREX_SPACEDIM);
-      py::ssize_t total = 1;
+      std::size_t total = 1;
       for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-        auto const extent = static_cast<py::ssize_t>(domain.length(axis));
+        auto const extent = static_cast<std::size_t>(domain.length(axis));
         shape.push_back(extent);
         total *= extent;
       }
-      py::array_t<amrex::Real> values(shape);
-      auto *data = values.mutable_data();
+      auto *data = new amrex::Real[total];
       std::fill(data, data + total,
                 std::numeric_limits<amrex::Real>::quiet_NaN());
 
-      auto const info = values.request();
+      std::vector<std::size_t> strides(AMREX_SPACEDIM, 1);
+      for (int axis = AMREX_SPACEDIM - 2; axis >= 0; --axis) {
+        strides[axis] = strides[axis + 1] * shape[axis + 1];
+      }
+
       amrex::MultiFab mf = plotfile.get(level, name);
       for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
         amrex::Box const valid = mfi.validbox();
         auto const arr = mf.const_array(mfi);
         for (amrex::BoxIterator cell(valid); cell.ok(); ++cell) {
           auto const &idx = cell();
-          py::ssize_t byte_offset = 0;
+          std::size_t offset = 0;
           for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-            byte_offset +=
-                static_cast<py::ssize_t>(idx[axis] - domain.smallEnd(axis)) *
-                info.strides[axis];
+            offset +=
+                static_cast<std::size_t>(idx[axis] - domain.smallEnd(axis)) *
+                strides[axis];
           }
-          *reinterpret_cast<amrex::Real *>(static_cast<char *>(info.ptr) +
-                                           byte_offset) = arr(idx, 0);
+          data[offset] = arr(idx, 0);
         }
       }
-      levels.append(std::move(values));
+      nb::capsule owner(data, [](void *ptr) noexcept {
+        delete[] static_cast<amrex::Real *>(ptr);
+      });
+      levels.append(nb::cast(
+          OutputRealArray(data, shape.size(), shape.data(), owner)));
     }
-    result[py::str(name)] = std::move(levels);
+    result[nb::str(name.data(), name.size())] = std::move(levels);
   }
   return result;
 }
 
 } // namespace
 
-PYBIND11_MODULE(_testing, module) {
+NB_MODULE(_testing, module) {
   module.doc() =
       "Test-only entry points to PyQuokka device functions and AMReX helpers";
   module.attr("spacedim") = AMREX_SPACEDIM;
   module.def("conserved_to_primitive", &conserved_to_primitive,
-             py::arg("conserved"), py::arg("gamma"));
+             nb::arg("conserved"), nb::arg("gamma"));
   module.def("primitive_to_conserved", &primitive_to_conserved,
-             py::arg("primitive"), py::arg("gamma"));
-  module.def("reconstruct_plm", &reconstruct_plm, py::arg("stencils"),
-             py::arg("side"), py::arg("gamma"), py::arg("limiter") = "sweby");
-  module.def("hllc_flux", &hllc_flux, py::arg("left"), py::arg("right"),
-             py::arg("gamma"), py::arg("normal"));
-  module.def("physical_flux", &physical_flux, py::arg("primitive"),
-             py::arg("gamma"), py::arg("normal"));
+             nb::arg("primitive"), nb::arg("gamma"));
+  module.def("reconstruct_plm", &reconstruct_plm, nb::arg("stencils"),
+             nb::arg("side"), nb::arg("gamma"), nb::arg("limiter") = "sweby");
+  module.def("hllc_flux", &hllc_flux, nb::arg("left"), nb::arg("right"),
+             nb::arg("gamma"), nb::arg("normal"));
+  module.def("physical_flux", &physical_flux, nb::arg("primitive"),
+             nb::arg("gamma"), nb::arg("normal"));
   module.def("initialize_amrex_with_exceptions",
              &initialize_amrex_with_exceptions);
-  module.def("read_plotfile", &read_plotfile, py::arg("path"));
+  module.def("read_plotfile", &read_plotfile, nb::arg("path"));
 }

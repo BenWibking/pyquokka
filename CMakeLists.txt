@@ -22,7 +22,14 @@ if(DEFINED ENV{CONDA_PREFIX})
 endif()
 
 find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
-find_package(pybind11 CONFIG REQUIRED)
+execute_process(
+  COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+  OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE _nanobind_cmake_dir
+  RESULT_VARIABLE _nanobind_cmake_result)
+if(_nanobind_cmake_result EQUAL 0 AND _nanobind_cmake_dir)
+  list(PREPEND CMAKE_PREFIX_PATH "${_nanobind_cmake_dir}")
+endif()
+find_package(nanobind CONFIG REQUIRED)
 find_package(AMReX CONFIG REQUIRED
   COMPONENTS ${PYQUOKKA_AMREX_COMPONENT} MPI DOUBLE)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -158,7 +165,7 @@ target_include_directories(pyquokka_core PRIVATE
 target_link_libraries(pyquokka_core PRIVATE OpenSSL::Crypto
   ${PYQUOKKA_AMREX_TARGET})
 
-pybind11_add_module(_native MODULE
+nanobind_add_module(_native NB_STATIC
   ${PYQUOKKA_COMPILED_PLUGIN_SOURCES}
   src/python/amr_driver_bindings.cpp
   src/python/checkpoint_bindings.cpp
@@ -180,7 +187,7 @@ install(TARGETS _native LIBRARY DESTINATION pyquokka)
 option(PYQUOKKA_BUILD_TESTING_MODULE
   "Build the pyquokka._testing module used by property-based tests" OFF)
 if(PYQUOKKA_BUILD_TESTING_MODULE)
-  pybind11_add_module(_testing MODULE src/python/testing_module.cpp)
+  nanobind_add_module(_testing NB_STATIC src/python/testing_module.cpp)
   target_compile_features(_testing PRIVATE cxx_std_20)
   target_include_directories(_testing PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -245,6 +252,13 @@ foreach(_test
   target_compile_options(${_test} PRIVATE
     $<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-UNDEBUG>)
 endforeach()
+
+add_custom_target(pyquokka_cpp_tests
+  DEPENDS
+    pyquokka_execution_runtime_test
+    pyquokka_source_plugin_authoring_test
+    pyquokka_hydro_test
+    pyquokka_compiler_contracts_test)
 
 function(pyquokka_abort_test name target scenario expected)
   add_test(NAME ${name}

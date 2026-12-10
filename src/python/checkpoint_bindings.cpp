@@ -6,29 +6,29 @@
 #include "checkpoint.hpp"
 #include "value_conversion.hpp"
 
-#include <pybind11/stl.h>
+#include <nanobind/stl/string.h>
 
 #include <filesystem>
 #include <string>
 #include <utility>
 
-namespace py = pybind11;
+namespace nb = nanobind;
 
 namespace {
 
 using pyquokka::compiler::Value;
 using pyquokka::native::value_to_python;
 
-Value::Object object_from_python(py::handle value, std::string_view name) {
+Value::Object object_from_python(nb::handle value, std::string_view name) {
   return pyquokka::native::object_from_python(value, name, "checkpoint");
 }
 
-Value::Array array_from_python(py::handle value, std::string_view name) {
+Value::Array array_from_python(nb::handle value, std::string_view name) {
   return pyquokka::native::array_from_python(value, name, "checkpoint");
 }
 
-py::dict restart_record(pyquokka::runtime::RestartRecord const &record) {
-  py::dict result;
+nb::dict restart_record(pyquokka::runtime::RestartRecord const &record) {
+  nb::dict result;
   result["header"] = value_to_python(record.header.canonical());
   result["software_manifest"] = value_to_python(record.software_manifest);
   result["simulation_plan"] = value_to_python(record.simulation_plan);
@@ -38,7 +38,7 @@ py::dict restart_record(pyquokka::runtime::RestartRecord const &record) {
     states.emplace(instance_id, encoded);
   result["diagnostic_state"] = value_to_python(states);
   result["steering_log"] = value_to_python(record.steering_log);
-  py::list levels;
+  nb::list levels;
   for (auto const &level : record.levels)
     levels.append(value_to_python(level.metadata.canonical()));
   result["levels"] = std::move(levels);
@@ -47,25 +47,25 @@ py::dict restart_record(pyquokka::runtime::RestartRecord const &record) {
 
 } // namespace
 
-void bind_native_checkpoint(py::module_ &module) {
-  py::register_exception<pyquokka::runtime::CheckpointMismatch>(
+void bind_native_checkpoint(nb::module_ &module) {
+  nb::exception<pyquokka::runtime::CheckpointMismatch>(
       module, "NativeCheckpointMismatchError", PyExc_RuntimeError);
   module.def(
       "inspect_checkpoint",
-      [](std::string const &path, py::dict software_manifest,
-         py::dict simulation_plan) {
+      [](std::string const &path, nb::dict software_manifest,
+         nb::dict simulation_plan) {
         return restart_record(pyquokka::runtime::CheckpointManager::inspect(
             std::filesystem::path(path),
             object_from_python(software_manifest, "software manifest"),
             object_from_python(simulation_plan, "simulation plan")));
       },
-      py::arg("path"), py::arg("software_manifest"),
-      py::arg("simulation_plan"));
+      nb::arg("path"), nb::arg("software_manifest"),
+      nb::arg("simulation_plan"));
   module.def(
       "verify_checkpoint_identity",
       [](std::string const &path, std::string const &build_id,
          std::string const &native_extension_sha256,
-         py::sequence compiled_components) {
+         nb::sequence compiled_components) {
         return value_to_python(
             pyquokka::runtime::CheckpointManager::verify_identity(
                 std::filesystem::path(path),
@@ -73,6 +73,6 @@ void bind_native_checkpoint(py::module_ &module) {
                  array_from_python(compiled_components,
                                    "compiled components")}));
       },
-      py::arg("path"), py::arg("build_id"), py::arg("native_extension_sha256"),
-      py::arg("compiled_components"));
+      nb::arg("path"), nb::arg("build_id"), nb::arg("native_extension_sha256"),
+      nb::arg("compiled_components"));
 }

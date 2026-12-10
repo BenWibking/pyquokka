@@ -1,10 +1,10 @@
-// ABOUTME: Declares the native executor's pybind11 binding entry point.
+// ABOUTME: Declares the native executor's nanobind binding entry point.
 #pragma once
 
-#include <pybind11/pybind11.h>
+#include <nanobind/nanobind.h>
 
 namespace pyquokka::native {
 
-void bind_native_execution(pybind11::module_ &module);
+void bind_native_execution(nanobind::module_ &module);
 
 } // namespace pyquokka::native
