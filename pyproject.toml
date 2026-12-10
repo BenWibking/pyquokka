@@ -37,6 +37,6 @@ sdist.include = [
 testpaths = ["tests"]
 addopts = "--strict-markers"
 markers = [
-  "amrex: requires an initialized pyAMReX runtime",
+  "amrex: executes tests against the native AMReX runtime",
   "mpi: requires execution under MPI",
 ]

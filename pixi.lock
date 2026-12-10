@@ -2,7 +2,7 @@ version: 7
 platforms:
 - name: linux-aarch64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __linux=4.18
   - __glibc=2.28
   - __archspec=0=aarch64
@@ -10,12 +10,12 @@ platforms:
   subdir: linux-64
   virtual-packages:
   - __archspec=0=x86_64_v3
-  - __unix=0=0
+  - __unix=0
   - __linux=4.18
   - __glibc=2.28
 - name: osx-arm64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __osx=13.0
   - __archspec=0=m1
 environments:
@@ -86,7 +86,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/numpy-2.5.2-py312hfb93532_1.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/openssl-3.6.4-he6ad1d5_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pkg-config-0.29.2-hfbd14cd_1012.conda
-      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pyamrex-26.08-mpi_mpich_dp_py312h09ddfae_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.12.14-ha505bbe_1_cpython.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/rdma-core-63.1-h1f0f388_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/readline-8.3-ha7194a6_1.conda
@@ -112,9 +111,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/pip-26.2.1-pyh8b19718_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pluggy-1.6.0-pyhf9edf01_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-3.0.4-pyh293190f_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-abi-11-hc364b38_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-global-3.0.4-pyh648e204_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/pyelftools-0.33-pyh8f84b5b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pytest-9.1.1-pyhc364b38_2.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pytest-cov-7.1.0-pyhcf101f3_0.conda
@@ -193,7 +190,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/numpy-2.5.2-py312he827f4e_1.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/openssl-3.6.4-h781a0a9_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/pkg-config-0.29.2-h1114479_1012.conda
-      - conda: https://conda.anaconda.org/conda-forge/linux-64/pyamrex-26.08-mpi_mpich_dp_py312h13481c5_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.12.14-h5f976f7_3_cpython.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/rdma-core-64.0-h192683f_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
@@ -220,9 +216,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/pip-26.2.1-pyh8b19718_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pluggy-1.6.0-pyhf9edf01_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-3.0.4-pyh293190f_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-abi-11-hc364b38_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-global-3.0.4-pyh648e204_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/pyelftools-0.33-pyh8f84b5b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pytest-9.1.1-pyhc364b38_2.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pytest-cov-7.1.0-pyhcf101f3_0.conda
@@ -255,9 +249,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/pip-26.2.1-pyh8b19718_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pluggy-1.6.0-pyhf9edf01_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-3.0.4-pyh293190f_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-abi-11-hc364b38_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-global-3.0.4-pyh648e204_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/pyelftools-0.33-pyh8f84b5b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.20.0-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pytest-9.1.1-pyhc364b38_2.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pytest-cov-7.1.0-pyhcf101f3_0.conda
@@ -335,7 +327,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/numpy-2.5.2-py312ha003a3f_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/openssl-3.6.3-hd24854e_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pkg-config-0.29.2-hdc6e874_1011.conda
-      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyamrex-26.08-mpi_mpich_dp_py312h86db6d1_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.12.13-hd1323d7_1_cpython.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/readline-8.3-h46df422_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/rhash-1.4.6-h84a0fba_2.conda
@@ -1247,32 +1238,6 @@ packages:
   run_exports: {}
   size: 141241
   timestamp: 1787956226965
-- conda: https://conda.anaconda.org/conda-forge/linux-64/pyamrex-26.08-mpi_mpich_dp_py312h13481c5_0.conda
-  sha256: 96e54f4d7c2cab2fc030dee118daa3f946e3e2b31a41ff24365e002fe3f4b5ef
-  md5: b8d3e40aabac1c08e9cbe4fbb3fa04c0
-  depends:
-  - amrex >=26.8 mpi_mpich_dp_*
-  - mpich
-  - mpi4py
-  - python
-  - _openmp_mutex >=4.5
-  - libgcc >=14
-  - __glibc >=2.17,<3.0.a0
-  - libstdcxx >=14
-  - _x86_64-microarch-level >=3
-  - python_abi 3.12.* *_cp312
-  - numpy >=1.25,<3
-  - pybind11-abi ==11
-  - mpich >=5.0,<6.0a0
-  - amrex * mpi_mpich_dp_*
-  - amrex ==26.8
-  license: BSD-3-Clause-LBNL
-  run_exports:
-    weak:
-    - pyamrex * mpi_mpich_dp_*
-    - pyamrex ==26.8
-  size: 16148811
-  timestamp: 1785821335845
 - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.12.14-h5f976f7_3_cpython.conda
   build_number: 3
   sha256: 14c579b1016da04e4c9f1c5c857272d83ec447317d8c4074a07d59de3cef70ef
@@ -2249,30 +2214,6 @@ packages:
   run_exports: {}
   size: 338020
   timestamp: 1787956228046
-- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pyamrex-26.08-mpi_mpich_dp_py312h09ddfae_0.conda
-  sha256: d1ec5d9f1d5c078748a676f6d31578c026d12bf2090d8f07cad48a23a70d3a1d
-  md5: 8c3b23ee3396e93325326dc3f54bfd3e
-  depends:
-  - amrex >=26.8 mpi_mpich_dp_*
-  - mpich
-  - mpi4py
-  - python
-  - libstdcxx >=14
-  - libgcc >=14
-  - _openmp_mutex >=4.5
-  - amrex * mpi_mpich_dp_*
-  - amrex ==26.8
-  - mpich >=5.0,<6.0a0
-  - python_abi 3.12.* *_cp312
-  - numpy >=1.25,<3
-  - pybind11-abi ==11
-  license: BSD-3-Clause-LBNL
-  run_exports:
-    weak:
-    - pyamrex * mpi_mpich_dp_*
-    - pyamrex ==26.8
-  size: 14691900
-  timestamp: 1785821328244
 - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.12.14-ha505bbe_1_cpython.conda
   build_number: 1
   sha256: 23afa6e1856e48fac969bc79ffa7a1f4a67b4c5b0656b42340d08dc55ed3a32d
@@ -2657,16 +2598,6 @@ packages:
   run_exports: {}
   size: 251088
   timestamp: 1786199539429
-- conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-abi-11-hc364b38_1.conda
-  sha256: 9e7fe12f727acd2787fb5816b2049cef4604b7a00ad3e408c5e709c298ce8bf1
-  md5: f0599959a2447c1e544e216bddf393fa
-  license: BSD-3-Clause
-  license_family: BSD
-  run_exports:
-    weak:
-    - pybind11-abi ==11
-  size: 14671
-  timestamp: 1752769938071
 - conda: https://conda.anaconda.org/conda-forge/noarch/pybind11-global-3.0.4-pyh648e204_0.conda
   sha256: 25e887672e68188a5fa899efdc116acb01d689989493342aac05781ec1f09b81
   md5: e594cb485091100204e0b77cb5709896
@@ -2681,17 +2612,6 @@ packages:
   run_exports: {}
   size: 244363
   timestamp: 1786199539429
-- conda: https://conda.anaconda.org/conda-forge/noarch/pyelftools-0.33-pyh8f84b5b_0.conda
-  sha256: 6f18a3609c93321d37bd4059c255da736b95afdf6180382854a48c48c6a8b823
-  md5: b0e199724ac880c3593df23944b53e93
-  depends:
-  - python >=3.10
-  - __unix
-  - python
-  license: Unlicense
-  run_exports: {}
-  size: 164992
-  timestamp: 1780071154221
 - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.20.0-pyhd8ed1ab_0.conda
   sha256: cf70b2f5ad9ae472b71235e5c8a736c9316df3705746de419b59d442e8348e86
   md5: 16c18772b340887160c79a6acc022db0
@@ -3800,31 +3720,6 @@ packages:
   run_exports: {}
   size: 274286
   timestamp: 1786352332199
-- conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyamrex-26.08-mpi_mpich_dp_py312h86db6d1_0.conda
-  sha256: a4760225248af68c36d78313da150ad802ee88d46cc2698c2befef41fa0af99d
-  md5: 528566a78205fe5c4482b37807d93c46
-  depends:
-  - amrex >=26.8 mpi_mpich_dp_*
-  - mpich
-  - mpi4py
-  - python
-  - libcxx
-  - __osx >=11.0
-  - llvm-openmp >=19.1.7
-  - libcxx >=19
-  - pybind11-abi ==11
-  - numpy >=1.25,<3
-  - amrex * mpi_mpich_dp_*
-  - amrex ==26.8
-  - mpich >=5.0,<6.0a0
-  - python_abi 3.12.* *_cp312
-  license: BSD-3-Clause-LBNL
-  run_exports:
-    weak:
-    - pyamrex * mpi_mpich_dp_*
-    - pyamrex ==26.8
-  size: 11708469
-  timestamp: 1785821374972
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.12.13-hd1323d7_1_cpython.conda
   build_number: 1
   sha256: b375287c4fa8737c0a44af917d4c2b2cb9cd79e85d224733cd2b46165e9988b1

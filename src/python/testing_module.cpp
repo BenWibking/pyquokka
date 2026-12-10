@@ -1,13 +1,21 @@
-// ABOUTME: Defines the test-only _testing pybind11 module of batched hydro
-// kernels. ABOUTME: Each call evaluates a whole NumPy batch in one C++ loop so
-// property tests pay one Python round trip per batch, not per state.
+// ABOUTME: Defines the test-only _testing pybind11 module for kernel and runtime tests.
+// ABOUTME: Exposes batched hydro kernels plus native AMReX helpers without pyamrex.
+#include <AMReX.H>
+#include <AMReX_BoxIterator.H>
+#include <AMReX_MFIter.H>
+#include <AMReX_PlotFileUtil.H>
+
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
 
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace py = pybind11;
 
@@ -196,10 +204,108 @@ RealArray physical_flux(RealArray const &primitive, amrex::Real gamma,
   return result;
 }
 
+void initialize_amrex_with_args(std::vector<std::string> arguments) {
+  std::vector<char *> pointers;
+  pointers.reserve(arguments.size() + 1);
+  for (auto &argument : arguments) {
+    pointers.push_back(argument.data());
+  }
+  pointers.push_back(nullptr);
+  int argc = static_cast<int>(arguments.size());
+  char **argv = pointers.data();
+  amrex::Initialize(argc, argv);
+}
+
+struct ScopedTestAmrex {
+  bool owns = false;
+
+  ScopedTestAmrex() {
+    if (!amrex::Initialized()) {
+      initialize_amrex_with_args({
+          "pyquokka-testing",
+          "amrex.verbose=0",
+          "tiny_profiler.enabled=0",
+          "amrex.signal_handling=0",
+      });
+      owns = true;
+    }
+  }
+
+  ~ScopedTestAmrex() {
+    if (owns && amrex::Initialized()) {
+      amrex::Finalize();
+    }
+  }
+};
+
+void initialize_amrex_with_exceptions() {
+  if (!amrex::Initialized()) {
+    initialize_amrex_with_args({
+        "pyquokka-testing",
+        "amrex.verbose=0",
+        "tiny_profiler.enabled=0",
+        "amrex.throw_exception=1",
+        "amrex.signal_handling=0",
+    });
+  }
+  amrex::system::throw_exception = true;
+}
+
+py::dict read_plotfile(std::string const &path) {
+  ScopedTestAmrex scope;
+  amrex::PlotFileData plotfile(path);
+  if (plotfile.spaceDim() != AMREX_SPACEDIM) {
+    throw std::invalid_argument(
+        "plotfile dimension does not match compiled dimension");
+  }
+  py::dict result;
+  int const finest_level = plotfile.finestLevel();
+  for (auto const &name : plotfile.varNames()) {
+    py::list levels;
+    for (int level = 0; level <= finest_level; ++level) {
+      amrex::Box const domain = plotfile.probDomain(level);
+      std::vector<py::ssize_t> shape;
+      shape.reserve(AMREX_SPACEDIM);
+      py::ssize_t total = 1;
+      for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+        auto const extent = static_cast<py::ssize_t>(domain.length(axis));
+        shape.push_back(extent);
+        total *= extent;
+      }
+      py::array_t<amrex::Real> values(shape);
+      auto *data = values.mutable_data();
+      std::fill(data, data + total,
+                std::numeric_limits<amrex::Real>::quiet_NaN());
+
+      auto const info = values.request();
+      amrex::MultiFab mf = plotfile.get(level, name);
+      for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
+        amrex::Box const valid = mfi.validbox();
+        auto const arr = mf.const_array(mfi);
+        for (amrex::BoxIterator cell(valid); cell.ok(); ++cell) {
+          auto const &idx = cell();
+          py::ssize_t byte_offset = 0;
+          for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+            byte_offset +=
+                static_cast<py::ssize_t>(idx[axis] - domain.smallEnd(axis)) *
+                info.strides[axis];
+          }
+          *reinterpret_cast<amrex::Real *>(static_cast<char *>(info.ptr) +
+                                           byte_offset) = arr(idx, 0);
+        }
+      }
+      levels.append(std::move(values));
+    }
+    result[py::str(name)] = std::move(levels);
+  }
+  return result;
+}
+
 } // namespace
 
 PYBIND11_MODULE(_testing, module) {
-  module.doc() = "Test-only batched entry points to PyQuokka device functions";
+  module.doc() =
+      "Test-only entry points to PyQuokka device functions and AMReX helpers";
   module.attr("spacedim") = AMREX_SPACEDIM;
   module.def("conserved_to_primitive", &conserved_to_primitive,
              py::arg("conserved"), py::arg("gamma"));
@@ -211,4 +317,7 @@ PYBIND11_MODULE(_testing, module) {
              py::arg("gamma"), py::arg("normal"));
   module.def("physical_flux", &physical_flux, py::arg("primitive"),
              py::arg("gamma"), py::arg("normal"));
+  module.def("initialize_amrex_with_exceptions",
+             &initialize_amrex_with_exceptions);
+  module.def("read_plotfile", &read_plotfile, py::arg("path"));
 }

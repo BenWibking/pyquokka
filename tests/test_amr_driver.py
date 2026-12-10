@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from mpi4py import MPI  # Initialize MPI before AMReX so AMReX does not own it.
-import amrex.space1d as amr
 
+from pyquokka import _native
 from pyquokka.amr_driver import make_amr_core
 
 from .helpers import make_simulation
@@ -12,20 +12,11 @@ from .helpers import make_simulation
 
 @pytest.fixture(scope="module", autouse=True)
 def initialized_amrex():
-    already_initialized = amr.initialized()
-    if not already_initialized:
-        amr.initialize(
-            [
-                "amrex.verbose=0",
-                "tiny_profiler.enabled=0",
-                "amrex.throw_exception=1",
-                "amrex.signal_handling=0",
-                "amr.max_grid_size=32",
-            ]
-        )
-    yield
-    if not already_initialized and amr.initialized():
-        amr.finalize()
+    environment = _native.RuntimeEnvironment(32)
+    try:
+        yield
+    finally:
+        environment.close()
 
 
 @pytest.mark.amrex

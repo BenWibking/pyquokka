@@ -35,6 +35,8 @@ from hypothesis import strategies as st
 import pyquokka as qk
 from pyquokka.components import build_identity
 
+testing = pytest.importorskip("pyquokka._testing")
+
 pytestmark = [
     pytest.mark.amrex,
     pytest.mark.skipif(
@@ -98,27 +100,12 @@ def run_once(configure, *, max_level: int, max_grid_size: int, stop_time: float)
 
 
 def read_plotfile(path: Path, max_level: int) -> dict[str, list[np.ndarray]]:
-    import amrex.space2d as amr
-
-    amr.initialize([])
-    try:
-        plotfile = amr.PlotFileData(str(path))
-        data: dict[str, list[np.ndarray]] = {}
-        for name in plotfile.varNames():
-            arrays = []
-            for level in range(max_level + 1):
-                cells = CELLS * 2**level
-                values = np.full((cells, cells), np.nan)
-                multifab = plotfile.get(level, name)
-                for mfi in multifab:
-                    lo = mfi.validbox().small_end
-                    block = multifab.array(mfi).to_numpy()[:, :, 0, 0]
-                    values[lo[0] : lo[0] + block.shape[0], lo[1] : lo[1] + block.shape[1]] = block
-                arrays.append(values)
-            data[str(name)] = arrays
-        return data
-    finally:
-        amr.finalize()
+    data = testing.read_plotfile(str(path))
+    for name, arrays in data.items():
+        assert len(arrays) == max_level + 1, (
+            f"plotfile variable {name!r} has {len(arrays)} levels, expected {max_level + 1}"
+        )
+    return data
 
 
 # ---------------------------------------------------------------------------

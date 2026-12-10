@@ -62,8 +62,9 @@ def main():
         nonperiodic(root)
         return
     if case == "borrowed":
-        import amrex.space1d as amr
-        amr.initialize(["amrex.throw_exception=1", "amrex.signal_handling=0"])
+        from pyquokka import _testing
+
+        _testing.initialize_amrex_with_exceptions()
         case = "steering"
 
     simulation = make_simulation(root, steering=case in {
