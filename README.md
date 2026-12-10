@@ -15,38 +15,51 @@ prototype, not a production replacement for Quokka.
 
 ## Quick start
 
-The reproducible development environment is managed by
-[Pixi](https://pixi.sh/). From the repository root:
+The reproducible development and CI environment is managed by
+[Nix](https://nixos.org/) flakes (`flake.nix`), with standard C++ builds via
+`CMakePresets.json`. From the repository root:
 
 ```bash
-pixi install
-pixi run test
-pixi run inspect
-pixi run run-example
+# Enter the pinned development shell (or auto-load with direnv via .envrc)
+nix develop
+
+# Create a local Python virtual environment inheriting Nix packages and install editable 1D
+python -m venv --system-site-packages .venv
+source .venv/bin/activate
+CMAKE_ARGS="-DPYQUOKKA_SPACEDIM=1 -DPYQUOKKA_BUILD_TESTING_MODULE=ON" \
+  python -m pip install --no-build-isolation --no-deps -e .
+
+# Run the 1D test suite, inspect a compiled plan, and run an example
+python -m pytest -q
+pyquokka inspect examples/advection_amr.py --stage execution
+pyquokka run examples/advection_amr.py
 ```
 
-These commands build the default one-dimensional native extension, run the
-test suite, print the compiled Execution Plan for the AMR advection example,
-and run that example. The run writes diagnostics and checkpoints under
-`pyquokka-output/`; checkpoint directories are never silently overwritten.
+The run writes diagnostics and checkpoints under `pyquokka-output/`; checkpoint
+directories are never silently overwritten.
 
 The ideal-gas acoustic-wave example is another small one-dimensional case:
 
 ```bash
-pixi run run-hydro
+pyquokka run examples/hydro_acoustic.py
 ```
 
 PyQuokka's native extension is compiled for one spatial dimension at a time.
 To build and test the two-dimensional configuration:
 
 ```bash
-pixi run install-2d
-pixi run test-2d
-pixi run pyquokka inspect examples/hydro_richtmeyer_meshkov.py --stage execution
-pixi run pyquokka run examples/hydro_richtmeyer_meshkov.py
+CMAKE_ARGS="-DPYQUOKKA_SPACEDIM=2 -DPYQUOKKA_BUILD_TESTING_MODULE=ON" \
+  python -m pip install --no-build-isolation --no-deps -e .
+python -m pytest -q tests/test_components.py
+python -m pytest -q tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py
+pyquokka inspect examples/hydro_richtmeyer_meshkov.py --stage execution
+pyquokka run examples/hydro_richtmeyer_meshkov.py
 ```
 
-Re-run `pixi run install` before returning to one-dimensional cases or tests.
+Re-run the 1D editable install before returning to one-dimensional cases or
+tests. Alternatively, use `nix build .#pyquokka-1d` and `nix build .#pyquokka-2d`
+or the separate `CMakePresets.json` build directories (`build/1d-release`,
+`build/2d-release`) to keep 1D and 2D builds side by side.
 
 ## A simulation case
 
@@ -111,27 +124,27 @@ for a two-dimensional setup.
 
 ## Command-line interface
 
-After `pixi run install`, use the CLI through `pixi run pyquokka`:
+After installing PyQuokka into your active environment, use the `pyquokka` CLI:
 
 ```bash
 # Run a case, optionally overriding its stop time or restart path.
-pixi run pyquokka run examples/advection_amr.py
-pixi run pyquokka run examples/advection_amr.py --stop-time 0.5
-pixi run pyquokka run examples/advection_amr.py --restart pyquokka-output/chk00005
+pyquokka run examples/advection_amr.py
+pyquokka run examples/advection_amr.py --stop-time 0.5
+pyquokka run examples/advection_amr.py --restart pyquokka-output/chk00005
 
 # Inspect one native compiler stage.
-pixi run pyquokka inspect examples/advection_amr.py --stage semantic
-pixi run pyquokka inspect examples/advection_amr.py --stage resolved
-pixi run pyquokka inspect examples/advection_amr.py --stage execution
-pixi run pyquokka inspect examples/advection_amr.py --stage memory
+pyquokka inspect examples/advection_amr.py --stage semantic
+pyquokka inspect examples/advection_amr.py --stage resolved
+pyquokka inspect examples/advection_amr.py --stage execution
+pyquokka inspect examples/advection_amr.py --stage memory
 
 # Discover components compiled into this extension.
-pixi run pyquokka components list
-pixi run pyquokka components inspect org.pyquokka.hydro:euler_hllc
+pyquokka components list
+pyquokka components inspect org.pyquokka.hydro:euler_hllc
 
 # Verify checkpoint structure and provenance, optionally against a case.
-pixi run pyquokka checkpoint verify pyquokka-output/chk00005
-pixi run pyquokka checkpoint verify pyquokka-output/chk00005 --case examples/advection_amr.py
+pyquokka checkpoint verify pyquokka-output/chk00005
+pyquokka checkpoint verify pyquokka-output/chk00005 --case examples/advection_amr.py
 ```
 
 The stock extension contains:
@@ -216,20 +229,58 @@ current behavior.
 
 ## Development
 
+Inside `nix develop` (or any environment providing CMake, Ninja, AMReX, MPICH,
+OpenSSL, nanobind, and Python):
+
 ```bash
-# Default 1D build and Python test suite
-pixi run test
+# Native C++ build and CTest suite (separate 1D and 2D build directories)
+cmake --preset 1d-release
+cmake --build --preset 1d-tests
+ctest --preset 1d-release
 
-# Two-rank runtime, restart, and CLI smoke tests
-pixi run test-mpi
+cmake --preset 2d-release
+cmake --build --preset 2d-tests
+ctest --preset 2d-release
 
-# 2D component and hydro tests
-pixi run test-2d
+# Multi-rank MPI smoke tests (after editable 1D install)
+mpiexec -n 2 python tests/mpi_smoke.py
+python tests/mpi_cli_smoke.py
+
+# Hermetic Nix check suite matching CI (1D/2D C++, Python, and docs)
+nix flake check
 
 # Build or serve the mdBook documentation
-pixi run docs
-pixi run docs-serve
+mdbook build
+mdbook serve --open
 ```
+
+### HPC clusters (Apptainer / OCI)
+
+On Linux, Nix builds OCI container images directly from `flake.nix` without a
+Docker daemon, and CI publishes them to GHCR on pushes to `main`:
+
+```bash
+# On an HPC cluster (pull from GHCR)
+apptainer pull docker://ghcr.io/<owner>/pyquokka-1d:latest
+apptainer exec pyquokka-1d_latest.sif pyquokka run examples/advection_amr.py
+
+# Or convert a locally built Nix OCI image on Linux
+nix build .#oci-image-1d
+apptainer build pyquokka-1d.sif docker-archive://result
+```
+
+Binaries in the Linux images link MPICH (`libmpi.so.12`) via `DT_RUNPATH`, so
+clusters using MPICH-ABI-compatible host MPI (such as Cray MPICH) can override
+`libmpi.so.12` via `LD_LIBRARY_PATH` / bind mounts. On clusters where containers
+are not used, build natively with `CMakePresets.json` against cluster modules.
+
+### Binary caching (Cachix)
+
+Both `flake.nix` (`nixConfig`) and `.github/workflows/ci.yml` are wired to the
+public `pyquokka` Cachix cache (`https://pyquokka.cachix.org`), so developers
+pull prebuilt AMReX, MPICH, and toolchain artifacts directly from CI. To avoid
+Nix's interactive trust prompt, run `nix run nixpkgs#cachix -- use pyquokka`
+once per machine.
 
 The generated documentation is written to `book/`. Because build identity and
 native contracts are dimension-specific, rebuild the active editable

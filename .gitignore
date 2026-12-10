@@ -1,7 +1,10 @@
-.pixi/
+.direnv/
+.venv/
 .pytest_cache/
 build/
 **/build/
+result
+result-*
 **/__pycache__/
 *.py[cod]
 *.egg-info/

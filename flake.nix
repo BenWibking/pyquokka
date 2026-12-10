@@ -1,0 +1,417 @@
+{
+  description = "PyQuokka typed physics-graph compiler and native AMReX runtime";
+
+  nixConfig = {
+    extra-substituters = [ "https://pyquokka.cachix.org" ];
+    extra-trusted-public-keys = [
+      "pyquokka.cachix.org-1:ll9b9JtBhOSIJXjIV24ok1W02HlYjvFW1h4po/da4ew="
+    ];
+  };
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    amrex-src = {
+      url = "github:AMReX-Codes/amrex/26.08";
+      flake = false;
+    };
+  };
+
+  outputs = { self, nixpkgs, amrex-src }:
+    let
+      lib = nixpkgs.lib;
+      systems = [ "aarch64-darwin" "x86_64-linux" "aarch64-linux" ];
+      forAllSystems = f: lib.genAttrs systems (system: f system);
+
+      pyquokkaSrc = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./CMakeLists.txt
+          ./CMakePresets.json
+          ./README.md
+          ./pyproject.toml
+          ./cmake
+          ./include
+          ./LICENSES
+          ./plugins
+          ./src
+          ./python
+          ./tests
+          ./examples
+        ];
+      };
+
+      docsSrc = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./book.toml
+          ./docs
+          ./README.md
+          ./CONTEXT.md
+          ./RISKS.md
+        ];
+      };
+
+      perSystem = forAllSystems (system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          python = pkgs.python312;
+          pyPkgs = python.pkgs;
+
+          # Work around a nixpkgs Darwin bug where mpich's postFixup only
+          # matches `libmpi.dylib*` (missing versioned `libmpi.*.dylib` and
+          # other dylibs), causing output cycles and breaking ad-hoc Mach-O
+          # code signatures when run after signing. Running in preFixup strips
+          # stray configure-line references before Darwin code signing.
+          # Keep `pkgs.mpich` untouched on Linux so it pulls from cache.nixos.org.
+          mpi =
+            if pkgs.stdenv.hostPlatform.isDarwin then
+              pkgs.mpich.overrideAttrs (old: {
+                preFixup = (old.preFixup or "") + ''
+                  remove-references-to \
+                    -t "''${!outputBin}" \
+                    -t "''${!outputDev}" \
+                    -t "''${!outputDoc}" \
+                    -t "''${!outputMan}" \
+                    $(find "$out" -type f)
+                  remove-references-to \
+                    -t "''${!outputDev}" \
+                    -t "''${!outputDoc}" \
+                    -t "''${!outputMan}" \
+                    $(find "$bin" -type f)
+                '';
+                postFixup = "";
+              })
+            else
+              pkgs.mpich;
+
+          mpi4py = (pyPkgs.mpi4py.override { inherit mpi; }).overridePythonAttrs (_: {
+            # Work around nixpkgs pythonMetadataCheckPhase failing with mpich 5.0.2
+            dontCheckPythonMetadata = true;
+          });
+
+          amrex = pkgs.stdenv.mkDerivation {
+            pname = "amrex";
+            version = "26.08";
+            src = amrex-src;
+
+            nativeBuildInputs = [
+              pkgs.cmake
+              pkgs.ninja
+              pkgs.pkg-config
+            ];
+
+            propagatedBuildInputs = [ mpi ];
+
+            cmakeFlags = [
+              "-DAMReX_SPACEDIM=1;2"
+              "-DAMReX_MPI=ON"
+              "-DAMReX_OMP=OFF"
+              "-DAMReX_PRECISION=DOUBLE"
+              "-DAMReX_FORTRAN=OFF"
+              "-DAMReX_PIC=ON"
+              "-DBUILD_SHARED_LIBS=ON"
+              "-DAMReX_TINY_PROFILER=ON"
+              "-DAMReX_BUILD_TUTORIALS=OFF"
+              "-DAMReX_ENABLE_TESTS=OFF"
+            ];
+
+            meta = with lib; {
+              description = "AMReX 1D/2D MPI double-precision library for PyQuokka";
+              homepage = "https://amrex-codes.github.io/amrex/";
+              license = licenses.bsd3;
+              platforms = systems;
+            };
+          };
+
+          mkPyQuokka = { spacedim, withTestingModule ? false }:
+            pyPkgs.buildPythonPackage {
+              pname = "pyquokka";
+              version = "0.1.0";
+              pyproject = true;
+              src = pyquokkaSrc;
+
+              build-system = [
+                pyPkgs.scikit-build-core
+                pyPkgs.nanobind
+              ];
+
+              nativeBuildInputs = [
+                pkgs.cmake
+                pkgs.ninja
+                pkgs.pkg-config
+                mpi
+              ];
+
+              buildInputs = [
+                amrex
+                mpi
+                pkgs.openssl
+              ];
+
+              dependencies = [
+                pyPkgs.numpy
+              ];
+
+              dontUseCmakeConfigure = true;
+
+              pypaBuildFlags = [
+                "-Ccmake.define.PYQUOKKA_SPACEDIM=${toString spacedim}"
+                "-Ccmake.define.PYQUOKKA_BUILD_TESTING_MODULE=${if withTestingModule then "ON" else "OFF"}"
+              ];
+
+              doCheck = false;
+
+              pythonImportsCheck = [ "pyquokka" "pyquokka._native" ]
+                ++ lib.optional withTestingModule "pyquokka._testing";
+
+              postInstall = ''
+                PYTHONPATH="$out/${python.sitePackages}:$PYTHONPATH" \
+                  ${python.interpreter} -c "import pyquokka.components as c; dim = c.build_identity()['dimension']; assert dim == ${toString spacedim}, f'expected ${toString spacedim}D, got {dim}D'"
+              '';
+            };
+
+          pyquokka-1d = mkPyQuokka { spacedim = 1; };
+          pyquokka-2d = mkPyQuokka { spacedim = 2; };
+          pyquokka-1d-testing = mkPyQuokka { spacedim = 1; withTestingModule = true; };
+          pyquokka-2d-testing = mkPyQuokka { spacedim = 2; withTestingModule = true; };
+
+          docs = pkgs.stdenv.mkDerivation {
+            pname = "pyquokka-docs";
+            version = "0.1.0";
+            src = docsSrc;
+            nativeBuildInputs = [ pkgs.mdbook ];
+            buildPhase = ''
+              mdbook build --dest-dir "$out"
+            '';
+            dontInstall = true;
+          };
+
+          mkOciImage = { spacedim, pkg }:
+            let
+              pyEnv = python.withPackages (_: [ pkg mpi4py ]);
+            in
+            pkgs.dockerTools.buildLayeredImage {
+              name = "pyquokka-${toString spacedim}d";
+              tag = "latest";
+              contents = [
+                pyEnv
+                mpi
+                amrex
+                pkgs.bashInteractive
+                pkgs.coreutils
+                pkgs.cacert
+              ];
+              config = {
+                Env = [
+                  "PATH=/bin"
+                  "PYQUOKKA_SPACEDIM=${toString spacedim}"
+                  "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+                ];
+                Cmd = [ "/bin/pyquokka" "--help" ];
+              };
+            };
+
+          devPythonEnv = python.withPackages (ps: [
+            ps.numpy
+            mpi4py
+            ps.nanobind
+            ps.scikit-build-core
+            ps.pip
+            ps.pytest
+            ps.pytest-cov
+            ps.hypothesis
+          ]);
+
+          mkCppCheck = spacedim:
+            pkgs.stdenv.mkDerivation {
+              pname = "pyquokka-cpp-check-${toString spacedim}d";
+              version = "0.1.0";
+              src = pyquokkaSrc;
+
+              nativeBuildInputs = [
+                pkgs.cmake
+                pkgs.ninja
+                pkgs.pkg-config
+                pkgs.mpiCheckPhaseHook
+                mpi
+                devPythonEnv
+              ];
+
+              buildInputs = [
+                amrex
+                mpi
+                pkgs.openssl
+              ];
+
+              __darwinAllowLocalNetworking = true;
+
+              cmakeFlags = [
+                "-GNinja"
+                "-DCMAKE_BUILD_TYPE=Release"
+                "-DPYQUOKKA_SPACEDIM=${toString spacedim}"
+                "-DPYQUOKKA_BUILD_TESTING_MODULE=ON"
+              ];
+
+              buildPhase = ''
+                runHook preBuild
+                cmake --build . -j"$NIX_BUILD_CORES" --target pyquokka_cpp_tests
+                runHook postBuild
+              '';
+
+              doCheck = true;
+              checkPhase = ''
+                runHook preCheck
+                export HOME="$TMPDIR"
+                ctest --output-on-failure
+                runHook postCheck
+              '';
+
+              installPhase = ''
+                touch "$out"
+              '';
+            };
+
+          mkPythonCheck = { spacedim, pkg }:
+            let
+              testPythonEnv = python.withPackages (ps: [
+                pkg
+                ps.numpy
+                mpi4py
+                ps.nanobind
+                ps.scikit-build-core
+                ps.pytest
+                ps.pytest-cov
+                ps.hypothesis
+              ]);
+            in
+            pkgs.stdenv.mkDerivation {
+              pname = "pyquokka-python-check-${toString spacedim}d";
+              version = "0.1.0";
+              src = pyquokkaSrc;
+
+              nativeBuildInputs = [
+                pkgs.cmake
+                pkgs.ninja
+                pkgs.pkg-config
+                pkgs.mpiCheckPhaseHook
+                mpi
+                testPythonEnv
+              ];
+
+              buildInputs = [
+                amrex
+                mpi
+                pkgs.openssl
+              ];
+
+              __darwinAllowLocalNetworking = true;
+
+              dontConfigure = true;
+              dontBuild = true;
+              doCheck = true;
+
+              checkPhase = ''
+                runHook preCheck
+                export HOME="$TMPDIR"
+                export CMAKE_PREFIX_PATH="${amrex}:${mpi}:${pkgs.openssl}"
+                python -c "import pyquokka.components as c; assert c.build_identity()['dimension'] == ${toString spacedim}, c.build_identity()"
+                ${if spacedim == 1 then ''
+                  python -m pytest -q
+                  mpiexec -n 2 python tests/mpi_smoke.py
+                  python tests/mpi_cli_smoke.py
+                '' else ''
+                  python -m pytest -q tests/test_components.py
+                  python -m pytest -q tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py
+                ''}
+                runHook postCheck
+              '';
+
+              installPhase = ''
+                touch "$out"
+              '';
+            };
+        in
+        {
+          packages = {
+            inherit mpi amrex pyquokka-1d pyquokka-2d docs;
+            default = pyquokka-1d;
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            oci-image-1d = mkOciImage { spacedim = 1; pkg = pyquokka-1d; };
+            oci-image-2d = mkOciImage { spacedim = 2; pkg = pyquokka-2d; };
+          };
+
+          devShells.default = pkgs.mkShell {
+            packages = [
+              pkgs.cmake
+              pkgs.ninja
+              pkgs.pkg-config
+              pkgs.clang-tools
+              pkgs.ccache
+              pkgs.sccache
+              pkgs.openssl
+              mpi
+              amrex
+              devPythonEnv
+              pkgs.mdbook
+            ];
+
+            CMAKE_PREFIX_PATH = lib.makeSearchPath "" [
+              amrex
+              mpi
+              pkgs.openssl
+            ];
+
+            shellHook = ''
+              echo "PyQuokka dev shell (AMReX ${amrex.version}, MPICH ${mpi.version}, Python ${python.version})"
+              echo "  C++ build/test: cmake --preset 1d-release && cmake --build --preset 1d-tests && ctest --preset 1d-release"
+              echo "  Python venv:    python -m venv --system-site-packages .venv && source .venv/bin/activate"
+            '';
+          };
+
+          checks = {
+            inherit pyquokka-1d pyquokka-2d docs;
+            cpp-1d = mkCppCheck 1;
+            cpp-2d = mkCppCheck 2;
+            python-1d = mkPythonCheck { spacedim = 1; pkg = pyquokka-1d-testing; };
+            python-2d = mkPythonCheck { spacedim = 2; pkg = pyquokka-2d-testing; };
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            # Verify ELF DT_RUNPATH (not legacy DT_RPATH) and dynamic libmpi linkage
+            # so HPC clusters can swap in Cray MPICH via LD_LIBRARY_PATH at runtime.
+            hpc-mpi-abi = pkgs.runCommand "pyquokka-hpc-mpi-abi-check" {
+              nativeBuildInputs = [ pkgs.binutils ];
+            } ''
+              check_elf() {
+                local file="$1"
+                echo "Checking ELF dynamic section: $file"
+                local dyn
+                dyn="$(readelf -d "$file")"
+                if echo "$dyn" | grep -q "(RPATH)"; then
+                  echo "ERROR: legacy DT_RPATH found in $file; blocks HPC LD_LIBRARY_PATH MPI swap" >&2
+                  exit 1
+                fi
+                echo "$dyn" | grep -q "(RUNPATH)" || {
+                  echo "ERROR: expected DT_RUNPATH in $file" >&2
+                  exit 1
+                }
+                echo "$dyn" | grep -q "libmpi\.so" || {
+                  echo "ERROR: expected dynamic libmpi.so dependency in $file" >&2
+                  exit 1
+                }
+              }
+              check_elf "${amrex}/lib/libamrex_1d.so"
+              check_elf "${amrex}/lib/libamrex_2d.so"
+              native_so="$(find "${pyquokka-1d}" -name '_native*.so' | head -n 1)"
+              check_elf "$native_so"
+              touch "$out"
+            '';
+          };
+        });
+    in
+    {
+      packages = forAllSystems (system: perSystem.${system}.packages);
+      devShells = forAllSystems (system: perSystem.${system}.devShells);
+      checks = forAllSystems (system: perSystem.${system}.checks);
+    };
+}

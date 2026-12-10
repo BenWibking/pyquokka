@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -9,10 +10,17 @@ import pytest
 from .assert_abort import assert_aborts
 
 
+def _mpiexec() -> str:
+    sibling = Path(sys.executable).with_name("mpiexec")
+    if sibling.exists():
+        return str(sibling)
+    return shutil.which("mpiexec") or "mpiexec"
+
+
 def case_command(mode, case, ranks):
     command = [sys.executable, str(Path(__file__).with_name("steering_case.py")), mode, case]
     if ranks > 1:
-        command = [str(Path(sys.executable).with_name("mpiexec")), "-n", str(ranks), *command]
+        command = [_mpiexec(), "-n", str(ranks), *command]
     return command
 
 

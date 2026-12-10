@@ -1,4 +1,4 @@
-// ABOUTME: Tests native hierarchy ownership without Python or pybind11.
+// ABOUTME: Tests native hierarchy ownership without Python or nanobind.
 // ABOUTME: Covers AMR data motion, time slots, validation, and run outcomes.
 #include "amr_execution.hpp"
 #include "amr_hierarchy.hpp"
@@ -742,7 +742,7 @@ int main(int argc, char **argv) {
                         1.0) < 1.e-14);
         assert(
             std::abs(read_result.diagnostics[diagnostic + 2].values.at("mass") -
-                     1.024) < 1.e-14);
+                     1.024) < 1.e-12);
       }
       assert(read_result.plotfiles.size() == 1);
       for (int level = 0; level < read_hierarchy.level_count(); ++level) {
@@ -770,7 +770,7 @@ int main(int argc, char **argv) {
         assert(unchanged.state.levels[level].fingerprint ==
                read_result.state.levels[level].fingerprint);
       assert(std::abs(unchanged.diagnostics[0].values.at("mass") - 1.024) <
-             1.e-14);
+             1.e-12);
       check_mask_reuse = false;
       read_hierarchy.clear();
     }

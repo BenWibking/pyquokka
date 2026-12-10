@@ -14,13 +14,15 @@ limited prototype rather than a replacement for production Quokka.
 
 ## Suggested first steps
 
-1. **Install the development environment.** From the repository root, create
-   the pinned environment and build the default one-dimensional native
-   extension:
+1. **Install the development environment.** From the repository root, enter the
+   pinned Nix shell and build the default one-dimensional native extension:
 
    ```bash
-   pixi install
-   pixi run install
+   nix develop
+   python -m venv --system-site-packages .venv
+   source .venv/bin/activate
+   CMAKE_ARGS="-DPYQUOKKA_SPACEDIM=1 -DPYQUOKKA_BUILD_TESTING_MODULE=ON" \
+     python -m pip install --no-build-isolation --no-deps -e .
    ```
 
 2. **Inspect a compiled case before running it.** This prints the Execution
@@ -28,15 +30,15 @@ limited prototype rather than a replacement for production Quokka.
    Python case description and the native program that will execute:
 
    ```bash
-   pixi run inspect
+   pyquokka inspect examples/advection_amr.py --stage execution
    ```
 
 3. **Run the smallest examples.** Start with scalar advection, then try the
    ideal-gas Euler/HLLC acoustic-wave case:
 
    ```bash
-   pixi run run-example
-   pixi run run-hydro
+   pyquokka run examples/advection_amr.py
+   pyquokka run examples/hydro_acoustic.py
    ```
 
    Their case descriptions are
@@ -56,15 +58,17 @@ limited prototype rather than a replacement for production Quokka.
    understanding which responsibilities belong to a physics component and
    which belong to the compiler and runtime.
 
-6. **Run the test suite before changing contracts.** The default suite rebuilds
-   the editable extension and exercises the Python-facing behavior:
+6. **Run the test suite before changing contracts.** Run the Python tests in
+   your active environment or run the full hermetic Nix check suite:
 
    ```bash
-   pixi run test
+   python -m pytest -q
+   # or run all 1D/2D C++, Python, and docs checks via Nix:
+   nix flake check
    ```
 
-   PyQuokka's native extension is compiled for a particular dimension. Use
-   `pixi run install-2d` and `pixi run test-2d` when working on the two-dimensional
-   configuration; do not mix tests and extensions built for different
-   dimensions.
+   PyQuokka's native extension is compiled for a particular dimension. When
+   working on the two-dimensional configuration, reinstall with
+   `-DPYQUOKKA_SPACEDIM=2` or use `cmake --preset 2d-release`; do not mix tests
+   and extensions built for different dimensions.
 

@@ -1,0 +1,45 @@
+{
+  "nodes": {
+    "amrex-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1785695094,
+        "narHash": "sha256-6v49Vt8I1ALolJQR5C1GFQ4iinEnKnGqLP6HvTbN6yw=",
+        "owner": "AMReX-Codes",
+        "repo": "amrex",
+        "rev": "21cb5b49b49c7beeca22002535d79b3d8a609e95",
+        "type": "github"
+      },
+      "original": {
+        "owner": "AMReX-Codes",
+        "ref": "26.08",
+        "repo": "amrex",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796541329,
+        "narHash": "sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "f13cc2263db2091fb4650f8029eb334455cbde33",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "amrex-src": "amrex-src",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

@@ -1,0 +1,122 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "PYQUOKKA_BUILD_TESTING_MODULE": "ON"
+      }
+    },
+    {
+      "name": "1d-release",
+      "displayName": "1D Release",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PYQUOKKA_SPACEDIM": "1"
+      }
+    },
+    {
+      "name": "1d-debug",
+      "displayName": "1D Debug",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PYQUOKKA_SPACEDIM": "1"
+      }
+    },
+    {
+      "name": "2d-release",
+      "displayName": "2D Release",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PYQUOKKA_SPACEDIM": "2"
+      }
+    },
+    {
+      "name": "2d-debug",
+      "displayName": "2D Debug",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PYQUOKKA_SPACEDIM": "2"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "1d-release",
+      "configurePreset": "1d-release"
+    },
+    {
+      "name": "1d-debug",
+      "configurePreset": "1d-debug"
+    },
+    {
+      "name": "1d-tests",
+      "configurePreset": "1d-release",
+      "targets": [
+        "_native",
+        "_testing",
+        "pyquokka_cpp_tests"
+      ]
+    },
+    {
+      "name": "2d-release",
+      "configurePreset": "2d-release"
+    },
+    {
+      "name": "2d-debug",
+      "configurePreset": "2d-debug"
+    },
+    {
+      "name": "2d-tests",
+      "configurePreset": "2d-release",
+      "targets": [
+        "_native",
+        "_testing",
+        "pyquokka_cpp_tests"
+      ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "1d-release",
+      "configurePreset": "1d-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "1d-debug",
+      "configurePreset": "1d-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "2d-release",
+      "configurePreset": "2d-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "2d-debug",
+      "configurePreset": "2d-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

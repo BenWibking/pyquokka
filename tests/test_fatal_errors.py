@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -8,10 +9,17 @@ import pytest
 from .assert_abort import assert_aborts
 
 
+def _mpiexec() -> str:
+    sibling = Path(sys.executable).with_name("mpiexec")
+    if sibling.exists():
+        return str(sibling)
+    return shutil.which("mpiexec") or "mpiexec"
+
+
 def run_failure_case(tmp_path: Path, case: str, message: str, *, ranks: int = 1):
     command = [sys.executable, str(Path(__file__).with_name("fatal_case.py")), case]
     if ranks > 1:
-        command = [str(Path(sys.executable).with_name("mpiexec")), "-n", str(ranks), *command]
+        command = [_mpiexec(), "-n", str(ranks), *command]
     assert_aborts(command, message, cwd=tmp_path)
 
 

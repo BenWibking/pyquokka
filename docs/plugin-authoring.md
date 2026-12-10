@@ -163,8 +163,8 @@ example runs a pair of short 2D simulations that must agree, then compares
 their final plotfiles. Transposing the initial data must transpose the
 result, which catches per-direction stencil-offset errors. Changing
 `max_grid_size` must leave every bit of the result unchanged, which catches
-ghost-cell and footprint errors. These tests need the 2D build and run under
-`pixi run test-2d`.
+ghost-cell and footprint errors. These tests need the 2D build (`-DPYQUOKKA_SPACEDIM=2`)
+and run as part of `nix flake check` (`python-2d`).
 
 Inputs for these tests must be generated at physical scales. Sample
 quantities such as density and pressure log-uniformly across many decades,
