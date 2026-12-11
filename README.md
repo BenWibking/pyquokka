@@ -17,7 +17,17 @@ prototype, not a production replacement for Quokka.
 
 The reproducible development and CI environment is managed by
 [Nix](https://nixos.org/) flakes (`flake.nix`), with standard C++ builds via
-`CMakePresets.json`. From the repository root:
+`CMakePresets.json`.
+
+> **First-time Nix users (macOS & Linux):** Before running `nix develop`,
+> complete the one-time [Nix setup and binary caching](#nix-setup-and-binary-caching-macos-and-linux)
+> steps below (full guide: [`docs/nix-setup.md`](docs/nix-setup.md)) to enable
+> flakes and register the `pyquokka` Cachix binary cache with `nix-daemon`.
+> Without that setup, Nix either errors on disabled `nix-command`/`flakes` or
+> warns `ignoring untrusted substituter` and compiles MPICH and AMReX from
+> source.
+
+From the repository root:
 
 ```bash
 # Enter the pinned development shell (or auto-load with direnv via .envrc)
@@ -274,13 +284,65 @@ clusters using MPICH-ABI-compatible host MPI (such as Cray MPICH) can override
 `libmpi.so.12` via `LD_LIBRARY_PATH` / bind mounts. On clusters where containers
 are not used, build natively with `CMakePresets.json` against cluster modules.
 
-### Binary caching (Cachix)
+### Nix setup and binary caching (macOS and Linux)
 
 Both `flake.nix` (`nixConfig`) and `.github/workflows/ci.yml` are wired to the
 public `pyquokka` Cachix cache (`https://pyquokka.cachix.org`), so developers
-pull prebuilt AMReX, MPICH, and toolchain artifacts directly from CI. To avoid
-Nix's interactive trust prompt, run `nix run nixpkgs#cachix -- use pyquokka`
-once per machine.
+can pull prebuilt AMReX, MPICH, and toolchain artifacts directly from CI.
+
+On a standard multi-user Nix install, two defaults will bite you if skipped:
+`nix-command`/`flakes` are disabled by default, and `nix-daemon` ignores
+client-specified `extra-substituters` / `extra-trusted-public-keys` (even if
+you answer `y` at the `nix develop` prompt) unless they are configured in the
+system daemon config and `nix-daemon` is restarted.
+
+1. **Install Nix** (then open a new terminal so `nix` is on `PATH`):
+   ```bash
+   # macOS
+   sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install)
+
+   # Linux (multi-user daemon)
+   sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon
+   ```
+
+2. **Enable flakes and trust the PyQuokka binary cache** (use `extra-*` so
+   `https://cache.nixos.org` is preserved):
+   ```bash
+   sudo tee -a /etc/nix/nix.conf >/dev/null <<'EOF'
+
+   # PyQuokka: enable flakes and prebuilt Cachix binary cache
+   extra-experimental-features = nix-command flakes
+   extra-substituters = https://pyquokka.cachix.org
+   extra-trusted-public-keys = pyquokka.cachix.org-1:ll9b9JtBhOSIJXjIV24ok1W02HlYjvFW1h4po/da4ew=
+   EOF
+
+   # Optional on personal workstations (silences flake nixConfig warnings):
+   # macOS:
+   echo "extra-trusted-users = @admin" | sudo tee -a /etc/nix/nix.conf
+   # Linux:
+   # echo "extra-trusted-users = $USER" | sudo tee -a /etc/nix/nix.conf
+   ```
+
+3. **Restart `nix-daemon`** (required for changes to take effect):
+   ```bash
+   # macOS
+   sudo launchctl kickstart -k system/org.nixos.nix-daemon
+
+   # Linux (systemd)
+   sudo systemctl restart nix-daemon
+   ```
+
+4. **Verify** before running `nix develop` (should list `nix-command`,
+   `flakes`, `https://cache.nixos.org`, `https://pyquokka.cachix.org`, and
+   `pyquokka.cachix.org-1:...`):
+   ```bash
+   nix config show | grep -E '^(experimental-features|substituters|trusted-public-keys|trusted-users)'
+   ```
+
+See [`docs/nix-setup.md`](docs/nix-setup.md) for NixOS configuration, shared
+multi-user machines (without `extra-trusted-users`), `direnv`, and
+troubleshooting (including recovering from an interrupted source build or
+`SQLite database ... is busy` / store lock messages).
 
 The generated documentation is written to `book/`. Because build identity and
 native contracts are dimension-specific, rebuild the active editable

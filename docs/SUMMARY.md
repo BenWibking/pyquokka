@@ -1,6 +1,7 @@
 # Summary
 
 - [Introduction](introduction.md)
+- [Nix Setup (macOS and Linux)](nix-setup.md)
 - [Architecture](architecture.md)
 - [Comparison with Quokka, Uintah, and Parthenon](architecture-comparison.md)
 - [Proposed heterogeneous physics execution](physics-execution-design.md)
