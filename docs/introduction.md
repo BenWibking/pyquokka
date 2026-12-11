@@ -14,8 +14,15 @@ limited prototype rather than a replacement for production Quokka.
 
 ## Suggested first steps
 
-1. **Install the development environment.** From the repository root, enter the
-   pinned Nix shell and build the default one-dimensional native extension:
+1. **Install and configure Nix (one-time per machine).** Follow the
+   [Nix setup guide](nix-setup.md) to install Nix on macOS or Linux, enable
+   `nix-command` and `flakes`, configure the `pyquokka` Cachix binary cache in
+   `nix-daemon`, and restart the daemon. Skipping daemon cache setup causes Nix
+   to ignore `pyquokka.cachix.org` and compile MPICH and AMReX from source.
+
+2. **Enter the development environment and build the 1D extension.** From the
+   repository root, enter the pinned Nix shell and build the default
+   one-dimensional native extension:
 
    ```bash
    nix develop
@@ -25,7 +32,7 @@ limited prototype rather than a replacement for production Quokka.
      python -m pip install --no-build-isolation --no-deps -e .
    ```
 
-2. **Inspect a compiled case before running it.** This prints the Execution
+3. **Inspect a compiled case before running it.** This prints the Execution
    Plan for the AMR advection example and exposes the distinction between the
    Python case description and the native program that will execute:
 
@@ -33,7 +40,7 @@ limited prototype rather than a replacement for production Quokka.
    pyquokka inspect examples/advection_amr.py --stage execution
    ```
 
-3. **Run the smallest examples.** Start with scalar advection, then try the
+4. **Run the smallest examples.** Start with scalar advection, then try the
    ideal-gas Euler/HLLC acoustic-wave case:
 
    ```bash
@@ -46,19 +53,19 @@ limited prototype rather than a replacement for production Quokka.
    and
    [`examples/hydro_acoustic.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/hydro_acoustic.py).
 
-4. **Build the mental model.** Read [Architecture](architecture.md) for the
+5. **Build the mental model.** Read [Architecture](architecture.md) for the
    implemented ownership boundaries and runtime invariants. Then use
    [How PyQuokka differs from Quokka, Uintah, and Parthenon](architecture-comparison.md)
    to place those choices in context. The pages marked “proposal for review”
    describe possible future designs, not current behavior.
 
-5. **Trace one component end to end.** Read [Plugin authoring](plugin-authoring.md),
+6. **Trace one component end to end.** Read [Plugin authoring](plugin-authoring.md),
    find the component selected by an example, and follow its Field and Task
    declarations into the inspected plan. This is the most direct route to
    understanding which responsibilities belong to a physics component and
    which belong to the compiler and runtime.
 
-6. **Run the test suite before changing contracts.** Run the Python tests in
+7. **Run the test suite before changing contracts.** Run the Python tests in
    your active environment or run the full hermetic Nix check suite:
 
    ```bash
