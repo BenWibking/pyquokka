@@ -27,19 +27,20 @@ The reproducible development and CI environment is managed by
 > warns `ignoring untrusted substituter` and compiles MPICH and AMReX from
 > source.
 
-From the repository root:
+From the repository root, build the editable 1D package:
 
 ```bash
-# Enter the pinned development shell (or auto-load with direnv via .envrc)
 nix develop
+make
+```
 
-# Create a local Python virtual environment inheriting Nix packages and install editable 1D
-python -m venv --system-site-packages .venv
-source .venv/bin/activate
-CMAKE_ARGS="-DPYQUOKKA_SPACEDIM=1 -DPYQUOKKA_BUILD_TESTING_MODULE=ON" \
-  python -m pip install --no-build-isolation --no-deps -e .
+The shell sets up a local Python environment under `build/` using Nix's
+Python and dependencies. `make` builds the native extension and test bindings
+without downloading any Python packages. Python edits take effect on the next
+run; rerun `make` after changing C++ code or headers. With `direnv` enabled,
+just run `make`.
 
-# Run the 1D test suite, inspect a compiled plan, and run an example
+```bash
 python -m pytest -q
 pyquokka inspect examples/advection_amr.py --stage execution
 pyquokka run examples/advection_amr.py
@@ -58,18 +59,17 @@ PyQuokka's native extension is compiled for one spatial dimension at a time.
 To build and test the two-dimensional configuration:
 
 ```bash
-CMAKE_ARGS="-DPYQUOKKA_SPACEDIM=2 -DPYQUOKKA_BUILD_TESTING_MODULE=ON" \
-  python -m pip install --no-build-isolation --no-deps -e .
+make 2d
 python -m pytest -q tests/test_components.py
 python -m pytest -q tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py
 pyquokka inspect examples/hydro_richtmeyer_meshkov.py --stage execution
 pyquokka run examples/hydro_richtmeyer_meshkov.py
 ```
 
-Re-run the 1D editable install before returning to one-dimensional cases or
-tests. Alternatively, use `nix build .#pyquokka-1d` and `nix build .#pyquokka-2d`
-or the separate `CMakePresets.json` build directories (`build/1d-release`,
-`build/2d-release`) to keep 1D and 2D builds side by side.
+Run `make` (or `make 1d`) to switch back. The two builds use separate
+CMake preset directories (`build/1d-release` and `build/2d-release`), but only
+one is active in Python at a time. For non-editable Nix packages, use
+`nix build .#pyquokka-1d` or `nix build .#pyquokka-2d`.
 
 ## A simulation case
 
@@ -243,23 +243,23 @@ Inside `nix develop` (or any environment providing CMake, Ninja, AMReX, MPICH,
 OpenSSL, nanobind, and Python):
 
 ```bash
-# Native C++ build and CTest suite (separate 1D and 2D build directories)
-cmake --preset 1d-release
+# Native C++ build and CTest suite
+cmake --preset 1d-release  # skip if already configured by make
 cmake --build --preset 1d-tests
 ctest --preset 1d-release
 
-cmake --preset 2d-release
+cmake --preset 2d-release  # skip if already configured by make 2d
 cmake --build --preset 2d-tests
 ctest --preset 2d-release
 
-# Multi-rank MPI smoke tests (after editable 1D install)
+# Multi-rank MPI smoke tests (after make)
 mpiexec -n 2 python tests/mpi_smoke.py
 python tests/mpi_cli_smoke.py
 
 # Hermetic Nix check suite matching CI (1D/2D C++, Python, and docs)
 nix flake check
 
-# Build or serve the mdBook documentation
+# Build or serve the mdBook documentation in book/
 mdbook build
 mdbook serve --open
 ```
@@ -343,8 +343,3 @@ See [`docs/nix-setup.md`](docs/nix-setup.md) for NixOS configuration, shared
 multi-user machines (without `extra-trusted-users`), `direnv`, and
 troubleshooting (including recovering from an interrupted source build or
 `SQLite database ... is busy` / store lock messages).
-
-The generated documentation is written to `book/`. Because build identity and
-native contracts are dimension-specific, rebuild the active editable
-extension after changing C++ headers, component sources, or the configured
-dimension. Run one- and two-dimensional test subsets in separate processes.

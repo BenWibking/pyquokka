@@ -363,9 +363,17 @@
             ];
 
             shellHook = ''
+              # Only PyQuokka is installed locally. A new Nix Python environment
+              # gets its own writable prefix, without touching a user's .venv.
+              export VIRTUAL_ENV="$PWD/build/venv-${builtins.baseNameOf devPythonEnv}"
+              if [ ! -x "$VIRTUAL_ENV/bin/python" ]; then
+                ${devPythonEnv}/bin/python -m venv --system-site-packages --without-pip "$VIRTUAL_ENV"
+              fi
+              export PATH="$VIRTUAL_ENV/bin:$PATH"
+
               echo "PyQuokka dev shell (AMReX ${amrex.version}, MPICH ${mpi.version}, Python ${python.version})"
-              echo "  C++ build/test: cmake --preset 1d-release && cmake --build --preset 1d-tests && ctest --preset 1d-release"
-              echo "  Python venv:    python -m venv --system-site-packages .venv && source .venv/bin/activate"
+              echo "  Build or switch dimensions: make (1D) or make 2d"
+              echo "  Run 1D tests: python -m pytest -q"
             '';
           };
 

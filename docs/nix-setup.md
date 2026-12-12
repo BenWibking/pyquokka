@@ -156,15 +156,18 @@ You should see:
 - `trusted-public-keys` containing both `cache.nixos.org-1:...` and
   `pyquokka.cachix.org-1:ll9b9JtBhOSIJXjIV24ok1W02HlYjvFW1h4po/da4ew=`
 
-Once verified, enter the development shell from the repository root:
+Once verified, build PyQuokka from the repository root:
 
 ```bash
 nix develop
+make
 ```
 
-You should see Nix downloading store paths (`copying path ... from
+On first use, Nix should download store paths (`copying path ... from
 'https://pyquokka.cachix.org'`) rather than building `mpich` or `amrex` from
-source.
+source. The shell automatically selects a local virtual environment under
+`build/` that inherits the pinned Nix packages. No manual activation or pip
+commands are needed. Run `make` for the editable 1D build or `make 2d` for 2D.
 
 ---
 
@@ -172,7 +175,8 @@ source.
 
 The repository includes `.envrc` (`use flake`). If you have `direnv` and
 `nix-direnv` installed, run `direnv allow` once in the repository root after
-completing Steps 1–4. Do not run `direnv allow` while a manual `nix develop` is
+completing Steps 1–4. Then use `make` without entering `nix develop` first.
+Do not run `direnv allow` while a manual `nix develop` is
 actively building, as concurrent Nix evaluations can contend on the eval cache
 or store locks.
 

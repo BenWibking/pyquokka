@@ -55,14 +55,10 @@ jobs:
       - name: Run multi-rank MPI C++ and Python tests
         run: |
           nix develop --command bash -euo pipefail -c '
-            cmake --preset 1d-release
+            make
             cmake --build --preset 1d-tests
             ctest --preset 1d-release
 
-            python -m venv --system-site-packages .venv
-            source .venv/bin/activate
-            CMAKE_ARGS="-DPYQUOKKA_SPACEDIM=1 -DPYQUOKKA_BUILD_TESTING_MODULE=ON" \
-              python -m pip install --no-build-isolation --no-deps -e .
             python -m pytest -q tests/test_fatal_errors.py tests/test_steering_replay.py
             mpiexec -n 2 python tests/mpi_smoke.py
             python tests/mpi_cli_smoke.py
