@@ -56,8 +56,6 @@ def test_subcycling_reflux_steering_and_restart(tmp_path: Path, integrator: str,
 def test_checkpoint_metadata_is_strictly_typed_and_unicode_safe(
     tmp_path: Path,
 ) -> None:
-    from pyquokka import _native
-
     simulation = make_simulation(tmp_path / "run", steering=True)
     checkpoint = simulation.run(stop_time=0.06).checkpoints[0]
     compiled = simulation.compile()
@@ -66,7 +64,7 @@ def test_checkpoint_metadata_is_strictly_typed_and_unicode_safe(
     (checkpoint / "SoftwareManifest.json").write_text(
         json.dumps(manifest, ensure_ascii=True), encoding="utf-8"
     )
-    record = _native.inspect_checkpoint(str(checkpoint), manifest, plan)
+    record = compiled.backend.inspect_checkpoint(str(checkpoint), manifest, plan)
     assert record["software_manifest"]["note"] == "Δ🚀"
     assert isinstance(record["header"], dict)
     assert isinstance(record["diagnostic_state"], dict)
@@ -77,10 +75,10 @@ def test_checkpoint_metadata_is_strictly_typed_and_unicode_safe(
     header["schema"] = "5"
     header_path.write_text(json.dumps(header), encoding="utf-8")
     with pytest.raises(
-        _native.NativeCheckpointMismatchError,
+        compiled.backend.NativeCheckpointMismatchError,
         match="schema must be an integer.*field data were not read",
     ):
-        _native.inspect_checkpoint(str(checkpoint), manifest, plan)
+        compiled.backend.inspect_checkpoint(str(checkpoint), manifest, plan)
 
 
 def test_checkpoint_build_identity_mismatch_is_rejected_before_state_read(
@@ -136,11 +134,9 @@ def test_native_run_session_applies_stop_command(tmp_path: Path) -> None:
 
 
 def test_native_surface_exposes_run_session_not_execution_host(tmp_path: Path) -> None:
-    from pyquokka import _native
-
-    make_simulation(tmp_path, max_level=0).compile()
-    assert hasattr(_native, "RunSession")
-    assert not hasattr(_native, "ExecutionHost")
+    compiled = make_simulation(tmp_path, max_level=0).compile()
+    assert hasattr(compiled.backend, "RunSession")
+    assert not hasattr(compiled.backend, "ExecutionHost")
 
 
 def test_run_result_has_no_problem_specific_reference_error(tmp_path: Path) -> None:

@@ -34,8 +34,8 @@ def _load_case(path: str | Path) -> Simulation:
     return simulation
 
 
-def _component_rows() -> list[dict[str, Any]]:
-    catalog = ComponentCatalog()
+def _component_rows(dimension: int | None) -> list[dict[str, Any]]:
+    catalog = ComponentCatalog(dimension)
     return [
         {
             "component_id": component_id,
@@ -64,9 +64,11 @@ def _build_parser() -> argparse.ArgumentParser:
     component_commands = components.add_subparsers(
         dest="component_command", required=True
     )
-    component_commands.add_parser("list")
+    component_list = component_commands.add_parser("list")
     component_inspect = component_commands.add_parser("inspect")
     component_inspect.add_argument("component_id")
+    for command in (component_list, component_inspect):
+        command.add_argument("--dimension", type=int, choices=(1, 2))
 
     checkpoint = subcommands.add_parser("checkpoint")
     checkpoint_commands = checkpoint.add_subparsers(
@@ -110,12 +112,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "components":
         if args.component_command == "list":
-            print(json.dumps(_component_rows(), indent=2, sort_keys=True))
+            print(json.dumps(_component_rows(args.dimension), indent=2, sort_keys=True))
             return 0
         if args.component_command == "inspect":
             matches = [
                 row
-                for row in _component_rows()
+                for row in _component_rows(args.dimension)
                 if row["component_id"] == args.component_id
             ]
             if len(matches) != 1:
@@ -124,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"{args.component_id!r}; found {len(matches)}"
                 )
             record = matches[0]
-            record["build"] = build_identity()
+            record["build"] = build_identity(args.dimension)
             print(json.dumps(record, indent=2, sort_keys=True))
             return 0
     if args.command == "checkpoint" and args.checkpoint_command == "verify":

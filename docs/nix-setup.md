@@ -167,7 +167,8 @@ On first use, Nix should download store paths (`copying path ... from
 'https://pyquokka.cachix.org'`) rather than building `mpich` or `amrex` from
 source. The shell automatically selects a local virtual environment under
 `build/` that inherits the pinned Nix packages. No manual activation or pip
-commands are needed. Run `make` for the editable 1D build or `make 2d` for 2D.
+commands are needed. `make` installs both 1D and 2D backends in editable mode.
+Use `make 1d` or `make 2d` only if you want to install a single backend.
 
 ---
 

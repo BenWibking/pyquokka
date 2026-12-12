@@ -57,9 +57,7 @@ class ExecutionRuntime:
         self._environment = None
 
     def _start_amrex(self) -> None:
-        from . import _native
-
-        self._environment = _native.RuntimeEnvironment(
+        self._environment = self.compiled.backend.RuntimeEnvironment(
             self.compiled.execution_plan.mesh.max_grid_size
         )
 
@@ -71,12 +69,10 @@ class ExecutionRuntime:
             self._amr_core.init_from_scratch(0.0)
 
     def _make_session(self):
-        from . import _native
-
         manifest, plan = checkpoint_identity(
             self.simulation, self.compiled
         )
-        return _native.RunSession(
+        return self.compiled.backend.RunSession(
             plan=self.compiled.execution_plan,
             amr_core=self._amr_core,
             components=self.components,

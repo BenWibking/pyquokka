@@ -2,8 +2,8 @@
 
 Python is the case-description language, not the compiler or runtime. It
 collects component choices and leaf callbacks, then passes one typed compile
-request into `pyquokka._native`. C++ validates and lowers that request through
-three deterministic forms:
+request into `pyquokka._native_1d` or `pyquokka._native_2d`. C++ validates and
+lowers that request through three deterministic forms:
 
 1. The semantic graph contains component instances, stable semantic type IDs,
    ownership, capabilities, parameters, and callback registrations.
@@ -20,18 +20,17 @@ IR or Python compiler.
 ## Compiled component catalog
 
 Method-of-Lines physics operators, integrators, and diagnostics are source
-plugins compiled
-into the same `_native` extension as the runtime. The stock wheel includes the
-base source plugins in this repository. A customized build may include
+plugins compiled into each compatible native backend alongside the runtime.
+The stock wheel includes the base source plugins in this repository. A customized build may include
 additional source directories, but PyQuokka has no plugin binary ABI, dynamic
 loader, plugin entry-point discovery, binary manifests, or independently
 installable plugin wheels.
 
 The versioned source interface lives under `pyquokka/source/v1`. It provides
 typed contracts, resolved AMReX views, schedule construction, parameters, and
-diagnostic hierarchy views. Source definitions register into one immutable
-native component catalog during extension initialization. Python can inspect
-that catalog and select component IDs, but does not load executable code.
+diagnostic hierarchy views. Each backend has its own immutable native
+component catalog. Python selects the backend before resolving component IDs;
+it never loads plugin binaries or combines catalogs across dimensions.
 
 The source plugin owns its numerical kernels and domain calculations. The
 generic runtime owns data motion, scheduling, synchronization, persistence,
@@ -149,11 +148,15 @@ exception-based reporting because they do not execute distributed evolution.
 
 ## Build and provenance
 
-`pip install pyquokka` installs one native extension containing the runtime and
-the dimension-compatible base plugins. External source plugins require a
-rebuild of that wheel.
+The default wheel contains both dimension-specialized extensions. Each links
+only its matching AMReX library. Importing `pyquokka` does not load either
+extension. The first compilation, catalog or build-identity query, or standalone
+checkpoint verification selects one backend for the process. A different
+dimension requires a new process, not a new installation. Compiled plans keep
+their backend through execution and checkpointing. External source plugins
+require a rebuild of the wheel.
 
-The build identity covers the source-interface headers, compiled plugin source
+Each build identity covers the source-interface headers, compiled plugin source
 files, compiler, AMReX version, dimension, precision, and backend. Checkpoints
 record that identity, the installed native-extension hash, compiled component
 IDs, the canonical execution plan, the simulation script hash, diagnostic

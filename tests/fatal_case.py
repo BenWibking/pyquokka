@@ -62,9 +62,9 @@ def main():
         nonperiodic(root)
         return
     if case == "borrowed":
-        from pyquokka import _testing
+        from pyquokka import _testing_1d
 
-        _testing.initialize_amrex_with_exceptions()
+        _testing_1d.initialize_amrex_with_exceptions()
         case = "steering"
 
     simulation = make_simulation(root, steering=case in {

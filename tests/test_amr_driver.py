@@ -4,7 +4,7 @@ import pytest
 
 from mpi4py import MPI  # Initialize MPI before AMReX so AMReX does not own it.
 
-from pyquokka import _native
+from pyquokka._backend import native_backend
 from pyquokka.amr_driver import make_amr_core
 
 from .helpers import make_simulation
@@ -12,7 +12,7 @@ from .helpers import make_simulation
 
 @pytest.fixture(scope="module", autouse=True)
 def initialized_amrex():
-    environment = _native.RuntimeEnvironment(32)
+    environment = native_backend(1).RuntimeEnvironment(32)
     try:
         yield
     finally:
@@ -24,8 +24,8 @@ def test_native_amrcore_callbacks_allocate_and_initialize_both_levels(tmp_path) 
     simulation = make_simulation(tmp_path)
     compiled = simulation.compile()
     core = make_amr_core(compiled)
-    assert type(core).__module__ == "pyquokka._native"
-    assert type(core._native_hierarchy).__module__ == "pyquokka._native"
+    assert type(core).__module__ == compiled.backend.__name__
+    assert type(core._native_hierarchy).__module__ == compiled.backend.__name__
     assert not hasattr(core, "state_old")
     assert not hasattr(core, "state_new")
     core.init_from_scratch(0.0)

@@ -4,7 +4,7 @@
 
 Each Hypothesis example draws a base state and a seed. The seed expands, in
 NumPy, into a batch of ``BATCH`` states scattered around the base, and one call
-into ``pyquokka._testing`` evaluates the whole batch in C++. Hypothesis
+into the selected test module evaluates the whole batch in C++. Hypothesis
 therefore spends its per-example overhead choosing *where* to look, and the
 batch supplies volume. ``hypothesis.target`` steers generation toward the
 smallest margin by which each property holds.
@@ -20,7 +20,9 @@ import pytest
 from hypothesis import given, note, target
 from hypothesis import strategies as st
 
-testing = pytest.importorskip("pyquokka._testing")
+from pyquokka._backend import native_backend
+
+testing = pytest.importorskip(f"pyquokka._testing_{native_backend().spacedim}d")
 
 BATCH = 4096
 EPS = np.finfo(np.float64).eps

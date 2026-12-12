@@ -20,9 +20,7 @@ limited prototype rather than a replacement for production Quokka.
    `nix-daemon`, and restart the daemon. Skipping daemon cache setup causes Nix
    to ignore `pyquokka.cachix.org` and compile MPICH and AMReX from source.
 
-2. **Enter the development environment and build the 1D extension.** From the
-   repository root, enter the pinned Nix shell and build the default
-   one-dimensional native extension:
+2. **Build both native backends.** From the repository root:
 
    ```bash
    nix develop
@@ -75,5 +73,8 @@ limited prototype rather than a replacement for production Quokka.
    nix flake check
    ```
 
-   The native extension is built for one dimension at a time. Use `make 2d`
-   for two-dimensional cases and `make` to return to the 1D test suite.
+   Both dimensions are installed together. The first simulation you compile
+   selects the AMReX backend for that Python process. Use a new process to
+   change dimensions, not a new build. For example, run
+   `pyquokka inspect examples/hydro_richtmeyer_meshkov.py --stage execution`
+   to inspect a 2D case.

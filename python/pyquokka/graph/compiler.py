@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import enum
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from ..components import ComponentCatalog, NativeComponent
@@ -38,6 +39,10 @@ class CompiledSimulation:
     component_catalog: ComponentCatalog
 
     @property
+    def backend(self) -> ModuleType:
+        return self.component_catalog.backend
+
+    @property
     def plan_hash(self) -> str:
         return self.execution_plan.sha256
 
@@ -45,21 +50,19 @@ class CompiledSimulation:
 class GraphCompiler:
     """Deterministic semantic-to-execution compiler for the prototype graph."""
 
-    def __init__(self) -> None:
-        self.components = ComponentCatalog()
-
     def compile(self, simulation: "Simulation") -> CompiledSimulation:
-        instances = self._instantiate_components(simulation)
+        catalog = ComponentCatalog(simulation.dimension)
+        instances = self._instantiate_components(simulation, catalog)
         callbacks = self._callback_bindings(simulation, instances)
-        from .. import _native
+        backend = catalog.backend
 
         try:
-            native = _native.compile_graph(
+            native = backend.compile_graph(
                 self._native_compile_input(simulation, instances, callbacks)
             )
-        except _native.NativeContractError as exc:
+        except backend.NativeContractError as exc:
             raise ContractError(str(exc)) from None
-        except _native.NativeGraphValidationError as exc:
+        except backend.NativeGraphValidationError as exc:
             raise GraphValidationError(str(exc)) from None
         return CompiledSimulation(
             semantic_graph=native.semantic_graph,
@@ -79,7 +82,7 @@ class GraphCompiler:
                 else None
             ),
             steering_handlers=tuple(simulation._steering_handlers),
-            component_catalog=self.components,
+            component_catalog=catalog,
         )
 
     def _callback_bindings(
@@ -182,11 +185,11 @@ class GraphCompiler:
         }
 
     def _instantiate_components(
-        self, simulation: "Simulation"
+        self, simulation: "Simulation", catalog: ComponentCatalog
     ) -> list[ResolvedComponentInstance]:
         result: list[ResolvedComponentInstance] = []
         for spec in simulation._component_specs:
-            native = self.components.resolve(spec.component_id)
+            native = catalog.resolve(spec.component_id)
             parameters = {
                 name: policy.default for name, policy in native.contract.parameters.items()
             }

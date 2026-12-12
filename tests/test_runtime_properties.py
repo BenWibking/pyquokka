@@ -33,14 +33,14 @@ from hypothesis import given, note, settings
 from hypothesis import strategies as st
 
 import pyquokka as qk
-from pyquokka.components import build_identity
+from pyquokka._backend import native_backend
 
-testing = pytest.importorskip("pyquokka._testing")
+testing = pytest.importorskip(f"pyquokka._testing_{native_backend().spacedim}d")
 
 pytestmark = [
     pytest.mark.amrex,
     pytest.mark.skipif(
-        int(build_identity()["dimension"]) != 2,
+        testing.spacedim != 2,
         reason="transpose symmetry needs a 2D build",
     ),
 ]

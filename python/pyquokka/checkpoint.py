@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .components import ComponentCatalog, build_identity
-from .errors import CheckpointMismatchError
+from .errors import CheckpointMismatchError, ContractError
 
 if TYPE_CHECKING:
     from .graph.compiler import CompiledSimulation
@@ -49,10 +49,8 @@ def simulation_script_sha256(
 def software_manifest(
     simulation: "Simulation", compiled: "CompiledSimulation"
 ) -> dict[str, Any]:
-    identity = build_identity()
-    from . import _native
-
-    native_path = Path(_native.__file__).resolve()
+    identity = build_identity(simulation.dimension)
+    native_path = Path(compiled.backend.__file__).resolve()
     return {
         "build_id": identity["build_id"],
         "source_interface_version": identity["source_interface_version"],
@@ -84,29 +82,37 @@ def verify_checkpoint(
 ) -> dict[str, Any]:
     checkpoint = Path(path)
     if simulation is not None and compiled is not None:
-        from . import _native
-
         manifest, plan = checkpoint_identity(simulation, compiled)
         try:
-            record = _native.inspect_checkpoint(str(checkpoint), manifest, plan)
-        except _native.NativeCheckpointMismatchError as exc:
+            record = compiled.backend.inspect_checkpoint(str(checkpoint), manifest, plan)
+        except compiled.backend.NativeCheckpointMismatchError as exc:
             raise CheckpointMismatchError(str(exc)) from exc
         return dict(record["software_manifest"])
 
-    identity = build_identity()
-    components = component_catalog or (
-        compiled.component_catalog if compiled else ComponentCatalog()
-    )
-    from . import _native
-
+    # The dimension is only a routing hint. C++ independently validates it and
+    # the build ID, extension hash, and plugin records before accepting the file.
     try:
-        manifest = _native.verify_checkpoint_identity(
+        metadata = (checkpoint / "SoftwareManifest.json").read_text(encoding="utf-8")
+        dimension = json.loads(metadata)["dimension"]
+        if type(dimension) is not int or dimension not in (1, 2):
+            raise ValueError("invalid checkpoint dimension")
+        identity = build_identity(dimension)
+    except (OSError, ValueError, KeyError, TypeError, ContractError) as exc:
+        raise CheckpointMismatchError(
+            f"Cannot select checkpoint backend: {exc}; field data were not read"
+        ) from exc
+    components = component_catalog or (
+        compiled.component_catalog if compiled else ComponentCatalog(dimension)
+    )
+    backend = components.backend
+    try:
+        manifest = backend.verify_checkpoint_identity(
             str(checkpoint),
             identity["build_id"],
-            _sha256_file(Path(_native.__file__).resolve()),
+            _sha256_file(Path(backend.__file__).resolve()),
             components.provenance_records(),
         )
-    except _native.NativeCheckpointMismatchError as exc:
+    except backend.NativeCheckpointMismatchError as exc:
         raise CheckpointMismatchError(str(exc)) from exc
     return dict(manifest)
 
@@ -118,12 +124,10 @@ def load_checkpoint(
     compiled: "CompiledSimulation",
 ) -> dict[str, Any]:
     checkpoint = Path(path)
-    from . import _native
-
     manifest, plan = checkpoint_identity(simulation, compiled)
     try:
-        record = _native.inspect_checkpoint(str(checkpoint), manifest, plan)
-    except _native.NativeCheckpointMismatchError as exc:
+        record = compiled.backend.inspect_checkpoint(str(checkpoint), manifest, plan)
+    except compiled.backend.NativeCheckpointMismatchError as exc:
         raise CheckpointMismatchError(str(exc)) from exc
     levels = record["levels"]
     fine_bounds = levels[1].get("coarse_bounds") if len(levels) > 1 else None
