@@ -318,7 +318,7 @@ nb::dict read_plotfile(std::string const &path) {
 
 } // namespace
 
-NB_MODULE(_testing, module) {
+NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
   module.doc() =
       "Test-only entry points to PyQuokka device functions and AMReX helpers";
   module.attr("spacedim") = AMREX_SPACEDIM;

@@ -17,6 +17,15 @@
       }
     },
     {
+      "name": "all-release",
+      "displayName": "1D and 2D Release",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PYQUOKKA_SPACEDIM": "1;2"
+      }
+    },
+    {
       "name": "1d-release",
       "displayName": "1D Release",
       "inherits": "base",
@@ -55,6 +64,15 @@
   ],
   "buildPresets": [
     {
+      "name": "all-release",
+      "configurePreset": "all-release"
+    },
+    {
+      "name": "all-tests",
+      "configurePreset": "all-release",
+      "targets": ["all", "pyquokka_cpp_tests"]
+    },
+    {
       "name": "1d-release",
       "configurePreset": "1d-release"
     },
@@ -65,11 +83,7 @@
     {
       "name": "1d-tests",
       "configurePreset": "1d-release",
-      "targets": [
-        "_native",
-        "_testing",
-        "pyquokka_cpp_tests"
-      ]
+      "targets": ["all", "pyquokka_cpp_tests"]
     },
     {
       "name": "2d-release",
@@ -82,14 +96,15 @@
     {
       "name": "2d-tests",
       "configurePreset": "2d-release",
-      "targets": [
-        "_native",
-        "_testing",
-        "pyquokka_cpp_tests"
-      ]
+      "targets": ["all", "pyquokka_cpp_tests"]
     }
   ],
   "testPresets": [
+    {
+      "name": "all-release",
+      "configurePreset": "all-release",
+      "output": { "outputOnFailure": true }
+    },
     {
       "name": "1d-release",
       "configurePreset": "1d-release",

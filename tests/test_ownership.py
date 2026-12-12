@@ -16,16 +16,15 @@ class _SessionFixture:
     """Mirror the ExecutionRuntime setup with direct object references."""
 
     def __init__(self, tmp_path: Path, *, max_level: int = 0) -> None:
-        from pyquokka import _native
         from pyquokka.amr_driver import make_amr_core
         from pyquokka.checkpoint import checkpoint_identity
 
-        self._native = _native
         self.simulation = make_simulation(tmp_path, max_level=max_level)
         self.compiled = self.simulation.compile()
+        self._native = self.compiled.backend
         self.plan = self.compiled.execution_plan
         manifest, plan = checkpoint_identity(self.simulation, self.compiled)
-        self.environment = _native.RuntimeEnvironment(
+        self.environment = self._native.RuntimeEnvironment(
             self.compiled.execution_plan.mesh.max_grid_size
         )
         self.core = make_amr_core(self.compiled)
@@ -36,7 +35,7 @@ class _SessionFixture:
             instance_id: SimpleNamespace(parameters=dict(instance.parameters))
             for instance_id, instance in self.compiled.components.items()
         }
-        self.session = _native.RunSession(
+        self.session = self._native.RunSession(
             plan=self.plan,
             amr_core=self.core,
             components=self.components,

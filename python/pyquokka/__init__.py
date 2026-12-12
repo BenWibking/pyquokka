@@ -1,3 +1,4 @@
+from ._backend import available_dimensions
 from .checkpoint import verify_checkpoint
 from .components import build_identity
 from .simulation import AMR, Domain, FieldRef, Simulation
@@ -21,6 +22,7 @@ __all__ = [
     "SetDiagnosticInterval",
     "SetParameter",
     "Simulation",
+    "available_dimensions",
     "build_identity",
     "verify_checkpoint",
 ]

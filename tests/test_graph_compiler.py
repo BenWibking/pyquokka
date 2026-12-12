@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import pytest
 
+from pyquokka._backend import native_backend
 from pyquokka.errors import ContractError
 from pyquokka.graph.inspect import canonical_plan_json, inspect_compiled
 
@@ -12,7 +13,7 @@ from .helpers import make_simulation
 
 
 def capture_compile_request(tmp_path, monkeypatch):
-    from pyquokka import _native
+    _native = native_backend(1)
 
     requests = []
     compile_graph = _native.compile_graph
@@ -28,9 +29,9 @@ def capture_compile_request(tmp_path, monkeypatch):
 
 def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     compiled = make_simulation(tmp_path).compile()
-    assert type(compiled.semantic_graph).__module__ == "pyquokka._native"
-    assert type(compiled.resolved_plan).__module__ == "pyquokka._native"
-    assert type(compiled.execution_plan).__module__ == "pyquokka._native"
+    assert type(compiled.semantic_graph).__module__ == compiled.backend.__name__
+    assert type(compiled.resolved_plan).__module__ == compiled.backend.__name__
+    assert type(compiled.execution_plan).__module__ == compiled.backend.__name__
     assert compiled.plan_hash == make_simulation(tmp_path / "other").compile().plan_hash
     assert (
         hashlib.sha256(canonical_plan_json(compiled).encode("utf-8")).hexdigest()
@@ -214,7 +215,7 @@ def test_duplicate_field_owner_is_rejected(tmp_path) -> None:
 def test_compile_request_carries_only_component_identity_and_parameters(
     tmp_path, monkeypatch
 ) -> None:
-    from pyquokka import _native
+    _native = native_backend(1)
 
     request, _ = capture_compile_request(tmp_path, monkeypatch)
     assert "compiled_components" not in request
@@ -237,7 +238,7 @@ def test_compile_request_carries_only_component_identity_and_parameters(
 def test_native_catalog_rejects_forged_component_implementation(
     tmp_path, monkeypatch, forged_key
 ) -> None:
-    from pyquokka import _native
+    _native = native_backend(1)
 
     request, compile_graph = capture_compile_request(tmp_path, monkeypatch)
     request["components"][0][forged_key] = 0
@@ -252,7 +253,7 @@ def test_native_catalog_rejects_forged_component_implementation(
 def test_native_catalog_rejects_unknown_component_identity(
     tmp_path, monkeypatch
 ) -> None:
-    from pyquokka import _native
+    _native = native_backend(1)
 
     request, compile_graph = capture_compile_request(tmp_path, monkeypatch)
     request["components"][0]["component_id"] = "org.example:unknown"

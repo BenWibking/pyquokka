@@ -141,8 +141,9 @@ CompileInput compile_input_from_python(nb::dict raw) {
 
 } // namespace
 
-NB_MODULE(_native, module) {
+NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
   module.doc() = "PyQuokka native graph compiler and AMR runtime";
+  module.attr("spacedim") = PYQUOKKA_SPACEDIM;
   bind_native_amr_driver(module);
   bind_native_checkpoint(module);
   pyquokka::native::bind_native_execution(module);

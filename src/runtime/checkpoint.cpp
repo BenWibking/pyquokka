@@ -448,6 +448,8 @@ CheckpointManager::verify_identity(std::filesystem::path const &checkpoint,
   auto manifest_value = parse_json_file(checkpoint / "SoftwareManifest.json",
                                         "software manifest");
   auto const &manifest = object(manifest_value, "software manifest");
+  require_equal("dimension", AMREX_SPACEDIM,
+                member(manifest, "dimension", "software manifest"));
   require_equal("build_id", expected.build_id,
                 member(manifest, "build_id", "software manifest"));
   require_equal(

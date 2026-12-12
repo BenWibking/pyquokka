@@ -1,8 +1,9 @@
 # Authoring a source plugin
 
-PyQuokka plugins are C++ source extensions. They are compiled into the same
-native extension as the graph compiler and runtime; PyQuokka does not define or
-load a plugin binary ABI. Adding a plugin therefore rebuilds PyQuokka.
+PyQuokka plugins are C++ source extensions. The build compiles a plugin once
+per compatible backend, alongside that backend's graph compiler and runtime.
+PyQuokka does not define or load a plugin binary ABI. Adding a plugin therefore
+rebuilds PyQuokka.
 
 ## Source interface
 
@@ -148,7 +149,7 @@ cells, and per-direction offsets.
 
 Use Hypothesis for these tests, following the pattern in
 `tests/test_hydro_properties.py`. Expose pointwise functions in batched form
-in the test-only `pyquokka._testing` module (`src/python/testing_module.cpp`),
+in the backend’s test-only module (`src/python/testing_module.cpp`),
 so one Python call evaluates a whole NumPy batch in C++. In each example,
 Hypothesis draws a base state and a seed. NumPy scatters these into a few
 thousand nearby states, and `hypothesis.target` steers the search toward the
@@ -163,8 +164,13 @@ example runs a pair of short 2D simulations that must agree, then compares
 their final plotfiles. Transposing the initial data must transpose the
 result, which catches per-direction stencil-offset errors. Changing
 `max_grid_size` must leave every bit of the result unchanged, which catches
-ghost-cell and footprint errors. These tests need the 2D build (`-DPYQUOKKA_SPACEDIM=2`)
-and run as part of `nix flake check` (`python-2d`).
+ghost-cell and footprint errors. These tests need the 2D backend and run as
+part of `nix flake check` (`python-2d`). Test every supported dimension in a
+separate process. After `make`, select the 2D test bindings with:
+
+```bash
+PYQUOKKA_SPACEDIM=2 python -m pytest -q tests/test_hydro_properties.py tests/test_runtime_properties.py
+```
 
 Inputs for these tests must be generated at physical scales. Sample
 quantities such as density and pressure log-uniformly across many decades,
@@ -186,16 +192,37 @@ pyquokka_add_source_plugin(
   LINK_LIBRARIES MyDependency::MyDependency)
 ```
 
+By default, the registration applies to every enabled backend. To restrict a
+plugin, add `DIMENSIONS` to the registration, for example:
+
+```cmake
+pyquokka_add_source_plugin(
+  SOURCE_INTERFACE 1
+  DIMENSIONS 2
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/planar.cpp")
+```
+
+`DIMENSIONS 1 2` explicitly supports both current dimensions. Each selected
+target gets the corresponding `AMREX_SPACEDIM` definition, so C++ source and
+`PYQUOKKA_COMPILED_PLUGIN` registration need no runtime dispatch. Keep the
+same component IDs across dimensions; parameter shapes can specialize at
+compile time. Only matching targets receive the registered sources, include
+directories, link libraries, and provenance files. Any CMake commands outside
+registration (such as `find_package`) still execute at configuration time.
+
 Rebuild the PyQuokka wheel with that directory included:
 
 ```bash
 CMAKE_ARGS="-DPYQUOKKA_EXTRA_PLUGIN_DIRS=/absolute/path/to/my-plugin" \
-  python -m pip install . --no-build-isolation --force-reinstall
+  python -m pip install . --no-build-isolation --no-deps --force-reinstall
 ```
 
 Multiple directories are passed as a semicolon-separated CMake list. The
 result is one customized `pyquokka` wheel that replaces the stock build; it is
-not a separately installable plugin wheel.
+not a separately installable plugin wheel. Use `pyquokka components list
+--dimension 2` to inspect the 2D catalog, or `ComponentCatalog(2)` in Python.
+Resolving a component absent from the selected catalog fails at simulation
+compilation.
 
 The stock `pip install pyquokka` wheel compiles the base Method-of-Lines
 operators, integrators, and diagnostic sources from this repository.

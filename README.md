@@ -27,7 +27,7 @@ The reproducible development and CI environment is managed by
 > warns `ignoring untrusted substituter` and compiles MPICH and AMReX from
 > source.
 
-From the repository root, build the editable 1D package:
+From the repository root, build one editable package for both 1D and 2D:
 
 ```bash
 nix develop
@@ -35,7 +35,7 @@ make
 ```
 
 The shell sets up a local Python environment under `build/` using Nix's
-Python and dependencies. `make` builds the native extension and test bindings
+Python and dependencies. `make` builds both native backends and their test bindings
 without downloading any Python packages. Python edits take effect on the next
 run; rerun `make` after changing C++ code or headers. With `direnv` enabled,
 just run `make`.
@@ -55,21 +55,23 @@ The ideal-gas acoustic-wave example is another small one-dimensional case:
 pyquokka run examples/hydro_acoustic.py
 ```
 
-PyQuokka's native extension is compiled for one spatial dimension at a time.
-To build and test the two-dimensional configuration:
+Run a 2D case from the same installation, without rebuilding:
 
 ```bash
-make 2d
-python -m pytest -q tests/test_components.py
-python -m pytest -q tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py
 pyquokka inspect examples/hydro_richtmeyer_meshkov.py --stage execution
 pyquokka run examples/hydro_richtmeyer_meshkov.py
 ```
 
-Run `make` (or `make 1d`) to switch back. The two builds use separate
-CMake preset directories (`build/1d-release` and `build/2d-release`), but only
-one is active in Python at a time. For non-editable Nix packages, use
-`nix build .#pyquokka-1d` or `nix build .#pyquokka-2d`.
+`Simulation(dimension=...)` selects the matching backend at compile time.
+Each Python process uses **one** AMReX dimension; run different dimensions in
+separate processes. Each CLI invocation already does this. In Python,
+`pyquokka.available_dimensions()` lists the installed backends without loading
+one. `pyquokka.build_identity(2)` selects and describes the 2D backend.
+
+For a faster single-dimension development build, `make 1d` or `make 2d`
+installs **only** that backend. Use `make` to restore both. For non-editable
+packages, `nix build` builds both dimensions; `nix build .#pyquokka-1d` and
+`nix build .#pyquokka-2d` remain available.
 
 ## A simulation case
 
@@ -148,16 +150,20 @@ pyquokka inspect examples/advection_amr.py --stage resolved
 pyquokka inspect examples/advection_amr.py --stage execution
 pyquokka inspect examples/advection_amr.py --stage memory
 
-# Discover components compiled into this extension.
-pyquokka components list
-pyquokka components inspect org.pyquokka.hydro:euler_hllc
+# Discover components compiled into a particular backend.
+pyquokka components list --dimension 1
+pyquokka components inspect org.pyquokka.hydro:euler_hllc --dimension 2
 
 # Verify checkpoint structure and provenance, optionally against a case.
 pyquokka checkpoint verify pyquokka-output/chk00005
 pyquokka checkpoint verify pyquokka-output/chk00005 --case examples/advection_amr.py
 ```
 
-The stock extension contains:
+Without a case or explicit dimension, catalog and identity queries use the
+active backend, then `PYQUOKKA_SPACEDIM`, then the first installed dimension.
+Standalone checkpoint verification selects the dimension from the checkpoint.
+
+Both stock backends contain:
 
 | Kind | Component ID | Purpose |
 | --- | --- | --- |
@@ -200,16 +206,18 @@ execution model.
 ## Source plugins
 
 Physics operators, integrators, and diagnostics use the versioned C++ source
-interface under `pyquokka/source/v1`. They are compiled into the same native
-extension as the compiler and runtime. There is no plugin binary ABI, dynamic
-loader, entry-point discovery, or independently installable plugin wheel.
+interface under `pyquokka/source/v1`. Each compatible backend compiles them
+alongside its compiler and runtime. Use `DIMENSIONS 2` in
+`pyquokka_add_source_plugin` for a 2D-only plugin. There is no plugin binary
+ABI, dynamic loader, entry-point discovery, or independently installable
+plugin wheel.
 
 A custom build can add source directories with
 `PYQUOKKA_EXTRA_PLUGIN_DIRS`:
 
 ```bash
 CMAKE_ARGS="-DPYQUOKKA_EXTRA_PLUGIN_DIRS=/absolute/path/to/my-plugin" \
-  python -m pip install . --no-build-isolation --force-reinstall
+  python -m pip install . --no-build-isolation --no-deps --force-reinstall
 ```
 
 See [`docs/plugin-authoring.md`](docs/plugin-authoring.md) for the typed
@@ -243,14 +251,15 @@ Inside `nix develop` (or any environment providing CMake, Ninja, AMReX, MPICH,
 OpenSSL, nanobind, and Python):
 
 ```bash
-# Native C++ build and CTest suite
-cmake --preset 1d-release  # skip if already configured by make
-cmake --build --preset 1d-tests
-ctest --preset 1d-release
+# Native C++ build and CTest suite (both dimensions)
+cmake --preset all-release  # skip if already configured by make
+cmake --build --preset all-tests
+ctest --preset all-release
 
-cmake --preset 2d-release  # skip if already configured by make 2d
-cmake --build --preset 2d-tests
-ctest --preset 2d-release
+# Python tests: 1D suite plus cross-backend checks, then 2D-specific tests
+python -m pytest -q
+PYQUOKKA_SPACEDIM=2 python -m pytest -q tests/test_components.py tests/test_hydro.py \
+  tests/test_hydro_properties.py tests/test_runtime_properties.py
 
 # Multi-rank MPI smoke tests (after make)
 mpiexec -n 2 python tests/mpi_smoke.py

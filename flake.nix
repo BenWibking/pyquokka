@@ -123,7 +123,7 @@
             };
           };
 
-          mkPyQuokka = { spacedim, withTestingModule ? false }:
+          mkPyQuokka = { spacedim ? null, withTestingModule ? false }:
             pyPkgs.buildPythonPackage {
               pname = "pyquokka";
               version = "0.1.0";
@@ -155,25 +155,36 @@
               dontUseCmakeConfigure = true;
 
               pypaBuildFlags = [
-                "-Ccmake.define.PYQUOKKA_SPACEDIM=${toString spacedim}"
                 "-Ccmake.define.PYQUOKKA_BUILD_TESTING_MODULE=${if withTestingModule then "ON" else "OFF"}"
-              ];
+              ] ++ lib.optional (spacedim != null)
+                "-Ccmake.define.PYQUOKKA_SPACEDIM=${toString spacedim}";
 
               doCheck = false;
 
-              pythonImportsCheck = [ "pyquokka" "pyquokka._native" ]
-                ++ lib.optional withTestingModule "pyquokka._testing";
+              pythonImportsCheck = [ "pyquokka" ];
 
+              # AMReX state belongs to one backend per interpreter.
               postInstall = ''
-                PYTHONPATH="$out/${python.sitePackages}:$PYTHONPATH" \
-                  ${python.interpreter} -c "import pyquokka.components as c; dim = c.build_identity()['dimension']; assert dim == ${toString spacedim}, f'expected ${toString spacedim}D, got {dim}D'"
+                for dim in ${if spacedim == null then "1 2" else toString spacedim}; do
+                  PYTHONPATH="$out/${python.sitePackages}:$PYTHONPATH" \
+                    ${python.interpreter} - "$dim" <<'PY'
+                import importlib
+                import sys
+                import pyquokka as q
+
+                dim = int(sys.argv[1])
+                assert q.build_identity(dim)["dimension"] == dim
+                if ${if withTestingModule then "True" else "False"}:
+                    assert importlib.import_module(f"pyquokka._testing_{dim}d").spacedim == dim
+                PY
+                done
               '';
             };
 
+          pyquokka = mkPyQuokka {};
+          pyquokka-testing = mkPyQuokka { withTestingModule = true; };
           pyquokka-1d = mkPyQuokka { spacedim = 1; };
           pyquokka-2d = mkPyQuokka { spacedim = 2; };
-          pyquokka-1d-testing = mkPyQuokka { spacedim = 1; withTestingModule = true; };
-          pyquokka-2d-testing = mkPyQuokka { spacedim = 2; withTestingModule = true; };
 
           docs = pkgs.stdenv.mkDerivation {
             pname = "pyquokka-docs";
@@ -271,10 +282,10 @@
               '';
             };
 
-          mkPythonCheck = { spacedim, pkg }:
+          mkPythonCheck = spacedim:
             let
               testPythonEnv = python.withPackages (ps: [
-                pkg
+                pyquokka-testing
                 ps.numpy
                 mpi4py
                 ps.nanobind
@@ -314,7 +325,8 @@
                 runHook preCheck
                 export HOME="$TMPDIR"
                 export CMAKE_PREFIX_PATH="${amrex}:${mpi}:${pkgs.openssl}"
-                python -c "import pyquokka.components as c; assert c.build_identity()['dimension'] == ${toString spacedim}, c.build_identity()"
+                export PYQUOKKA_SPACEDIM=${toString spacedim}
+                python -c "import pyquokka as c; assert c.available_dimensions() == (1, 2); assert c.build_identity()['dimension'] == ${toString spacedim}, c.build_identity()"
                 ${if spacedim == 1 then ''
                   python -m pytest -q
                   mpiexec -n 2 python tests/mpi_smoke.py
@@ -333,8 +345,8 @@
         in
         {
           packages = {
-            inherit mpi amrex pyquokka-1d pyquokka-2d docs;
-            default = pyquokka-1d;
+            inherit mpi amrex pyquokka pyquokka-1d pyquokka-2d docs;
+            default = pyquokka;
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             oci-image-1d = mkOciImage { spacedim = 1; pkg = pyquokka-1d; };
@@ -372,17 +384,17 @@
               export PATH="$VIRTUAL_ENV/bin:$PATH"
 
               echo "PyQuokka dev shell (AMReX ${amrex.version}, MPICH ${mpi.version}, Python ${python.version})"
-              echo "  Build or switch dimensions: make (1D) or make 2d"
-              echo "  Run 1D tests: python -m pytest -q"
+              echo "  Build: make (1D + 2D), make 1d or make 2d"
+              echo "  Test:  python -m pytest -q"
             '';
           };
 
           checks = {
-            inherit pyquokka-1d pyquokka-2d docs;
+            inherit pyquokka pyquokka-1d pyquokka-2d docs;
             cpp-1d = mkCppCheck 1;
             cpp-2d = mkCppCheck 2;
-            python-1d = mkPythonCheck { spacedim = 1; pkg = pyquokka-1d-testing; };
-            python-2d = mkPythonCheck { spacedim = 2; pkg = pyquokka-2d-testing; };
+            python-1d = mkPythonCheck 1;
+            python-2d = mkPythonCheck 2;
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # Verify ELF DT_RUNPATH (not legacy DT_RPATH) and dynamic libmpi linkage
@@ -410,8 +422,8 @@
               }
               check_elf "${amrex}/lib/libamrex_1d.so"
               check_elf "${amrex}/lib/libamrex_2d.so"
-              native_so="$(find "${pyquokka-1d}" -name '_native*.so' | head -n 1)"
-              check_elf "$native_so"
+              check_elf "${pyquokka}/${python.sitePackages}/pyquokka/"_native_1d*.so
+              check_elf "${pyquokka}/${python.sitePackages}/pyquokka/"_native_2d*.so
               touch "$out"
             '';
           };

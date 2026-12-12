@@ -137,6 +137,4 @@ class _PolicyContext:
 
 def make_amr_core(compiled: Any):
     """Create the C++ AmrCore driver after RuntimeEnvironment initialization."""
-    from . import _native
-
-    return _native.NativeAmrCore(compiled)
+    return compiled.backend.NativeAmrCore(compiled)
