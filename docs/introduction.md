@@ -26,11 +26,12 @@ limited prototype rather than a replacement for production Quokka.
 
    ```bash
    nix develop
-   python -m venv --system-site-packages .venv
-   source .venv/bin/activate
-   CMAKE_ARGS="-DPYQUOKKA_SPACEDIM=1 -DPYQUOKKA_BUILD_TESTING_MODULE=ON" \
-     python -m pip install --no-build-isolation --no-deps -e .
+   make
    ```
+
+   The shell provides a local Python environment backed by Nix. `make`
+   installs PyQuokka in editable mode with its test bindings. Rerun it after
+   changing native code; Python-only edits need no rebuild.
 
 3. **Inspect a compiled case before running it.** This prints the Execution
    Plan for the AMR advection example and exposes the distinction between the
@@ -74,8 +75,5 @@ limited prototype rather than a replacement for production Quokka.
    nix flake check
    ```
 
-   PyQuokka's native extension is compiled for a particular dimension. When
-   working on the two-dimensional configuration, reinstall with
-   `-DPYQUOKKA_SPACEDIM=2` or use `cmake --preset 2d-release`; do not mix tests
-   and extensions built for different dimensions.
-
+   The native extension is built for one dimension at a time. Use `make 2d`
+   for two-dimensional cases and `make` to return to the 1D test suite.
