@@ -37,6 +37,26 @@ struct EulerFlux {
 
 enum class SlopeLimiter { minmod, sweby, mc };
 
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+squared_norm(amrex::GpuArray<amrex::Real, 3> const &vector) noexcept {
+  // Sort component squares before summing so the 3-way norm is invariant under
+  // any axis permutation and avoids asymmetric FMA contraction of a*a + b*b.
+  amrex::Real a = vector[0] * vector[0];
+  amrex::Real b = vector[1] * vector[1];
+  amrex::Real c = vector[2] * vector[2];
+  auto order = [](amrex::Real &first, amrex::Real &second) noexcept {
+    if (first > second) {
+      amrex::Real const tmp = first;
+      first = second;
+      second = tmp;
+    }
+  };
+  order(a, b);
+  order(b, c);
+  order(a, b);
+  return (a + b) + c;
+}
+
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool
 valid_gamma(amrex::Real gamma) noexcept {
   return std::isfinite(gamma) && gamma > 1.0;
@@ -53,11 +73,10 @@ conserved_to_primitive(ConservedState const &state,
     result.pressure = -1.0;
     return result;
   }
-  amrex::Real momentum_squared = 0.0;
   for (int component = 0; component < 3; ++component) {
     result.velocity[component] = state.momentum[component] / state.density;
-    momentum_squared += state.momentum[component] * state.momentum[component];
   }
+  amrex::Real const momentum_squared = squared_norm(state.momentum);
   amrex::Real const internal_energy =
       state.total_energy - 0.5 * momentum_squared / state.density;
   result.pressure = (gamma - 1.0) * internal_energy;
@@ -126,7 +145,6 @@ reconstruct_plm(PrimitiveState const &minus, PrimitiveState const &center,
       center.pressure +
       factor * plm_slope(plus.pressure - center.pressure,
                          center.pressure - minus.pressure, limiter);
-  amrex::Real velocity_squared = 0.0;
   for (int component = 0; component < 3; ++component) {
     result.velocity[component] =
         center.velocity[component] +
@@ -134,8 +152,8 @@ reconstruct_plm(PrimitiveState const &minus, PrimitiveState const &center,
             plm_slope(plus.velocity[component] - center.velocity[component],
                       center.velocity[component] - minus.velocity[component],
                       limiter);
-    velocity_squared += result.velocity[component] * result.velocity[component];
   }
+  amrex::Real const velocity_squared = squared_norm(result.velocity);
   if (!valid_gamma(gamma) || !(result.density > 0.0) ||
       !(result.pressure > 0.0)) {
     result.pressure = -1.0;
@@ -181,13 +199,12 @@ hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
   amrex::Real const weight_right = std::sqrt(right.density);
   amrex::Real const inverse_weight = 1.0 / (weight_left + weight_right);
   amrex::GpuArray<amrex::Real, 3> roe_velocity{};
-  amrex::Real roe_speed_squared = 0.0;
   for (int component = 0; component < 3; ++component) {
     roe_velocity[component] = (weight_left * left.velocity[component] +
                                weight_right * right.velocity[component]) *
                               inverse_weight;
-    roe_speed_squared += roe_velocity[component] * roe_velocity[component];
   }
+  amrex::Real const roe_speed_squared = squared_norm(roe_velocity);
   amrex::Real const enthalpy_left =
       (left.total_energy + left.pressure) / left.density;
   amrex::Real const enthalpy_right =
@@ -228,14 +245,8 @@ hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
 
   amrex::Real const maximum_sound_speed =
       amrex::max(left.sound_speed, right.sound_speed);
-  amrex::Real velocity_left_squared = 0.0;
-  amrex::Real velocity_right_squared = 0.0;
-  for (int component = 0; component < 3; ++component) {
-    velocity_left_squared +=
-        left.velocity[component] * left.velocity[component];
-    velocity_right_squared +=
-        right.velocity[component] * right.velocity[component];
-  }
+  amrex::Real const velocity_left_squared = squared_norm(left.velocity);
+  amrex::Real const velocity_right_squared = squared_norm(right.velocity);
   amrex::Real const mach =
       amrex::min(1.0, amrex::max(std::sqrt(velocity_left_squared),
                                  std::sqrt(velocity_right_squared)) /
@@ -291,11 +302,7 @@ hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
 
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
 signal_speed(PrimitiveState const &state) noexcept {
-  amrex::Real velocity_squared = 0.0;
-  for (amrex::Real velocity : state.velocity) {
-    velocity_squared += velocity * velocity;
-  }
-  return std::sqrt(velocity_squared) + state.sound_speed;
+  return std::sqrt(squared_norm(state.velocity)) + state.sound_speed;
 }
 
 } // namespace pyquokka::hydro

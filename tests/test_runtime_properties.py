@@ -178,7 +178,44 @@ def euler_variables(data):
     return [data[density], *(data[n] for n in momentum), data[energy]]
 
 
-def assert_transposed(original, transposed, swap: tuple[int, int] | None, rtol: float):
+def euler_scales(variables):
+    """Per-variable, per-level scales matching the acoustic momentum flux scale.
+
+    At low Mach number, momentum flux F = rho * v^2 + p is O(p), so a 1-ULP
+    pressure roundoff causes O(EPS * rho * c_s) momentum roundoff regardless of
+    how small |m| = Mach * rho * c_s is.
+    """
+    rho_levels, mx_levels, my_levels, mz_levels, energy_levels = variables
+    tiny = np.finfo(np.float64).tiny
+    density_scales = []
+    momentum_scales = []
+    energy_scales = []
+    for rho, mx, my, mz, energy in zip(
+        rho_levels, mx_levels, my_levels, mz_levels, energy_levels
+    ):
+        momentum_mag = np.sqrt(mx**2 + my**2 + mz**2)
+        internal_energy = np.maximum(energy - 0.5 * momentum_mag**2 / rho, 0.0)
+        pressure = (GAMMA - 1.0) * internal_energy
+        acoustic_momentum = np.sqrt(GAMMA * rho * pressure)
+        density_scales.append(float(np.nanmax(np.abs(rho))) + tiny)
+        momentum_scales.append(float(np.nanmax(momentum_mag + acoustic_momentum)) + tiny)
+        energy_scales.append(float(np.nanmax(np.abs(energy))) + tiny)
+    return [
+        density_scales,
+        momentum_scales,
+        momentum_scales,
+        momentum_scales,
+        energy_scales,
+    ]
+
+
+def assert_transposed(
+    original,
+    transposed,
+    swap: tuple[int, int] | None,
+    rtol: float,
+    scales: list[list[float]] | None = None,
+):
     """``transposed`` equals ``original`` with axes and ``swap`` components exchanged."""
     expected = list(original)
     if swap is not None:
@@ -191,7 +228,11 @@ def assert_transposed(original, transposed, swap: tuple[int, int] | None, rtol: 
             assert np.array_equal(np.isnan(got), np.isnan(want)), (
                 f"level {level} covers different cells after transposition"
             )
-            scale = np.nanmax(np.abs(want)) + np.finfo(np.float64).tiny
+            scale = (
+                scales[index][level]
+                if scales is not None
+                else np.nanmax(np.abs(want)) + np.finfo(np.float64).tiny
+            )
             error = np.nan_to_num(np.abs(got - want) / scale)
             worst = np.unravel_index(np.argmax(error), error.shape)
             assert error[worst] <= rtol, (
@@ -207,8 +248,33 @@ def test_euler_is_transpose_equivariant(state, max_grid_size, max_level) -> None
     options = dict(max_level=max_level, max_grid_size=max_grid_size, stop_time=stop_time)
     original = euler_variables(run_once(euler_case(state), **options))
     transposed = euler_variables(run_once(euler_case(transpose_euler(state)), **options))
-    # x and y fluxes are summed in the opposite order after transposition.
-    assert_transposed(original, transposed, swap=(1, 2), rtol=64.0 * EPS)
+    # Single-level 2D steps are bit-exact under transpose; AMR interpolation,
+    # refluxing, and averaging down introduce O(EPS) roundoff in x/y order.
+    rtol = 0.0 if max_level == 0 else 64.0 * EPS
+    assert_transposed(
+        original, transposed, swap=(1, 2), rtol=rtol, scales=euler_scales(original)
+    )
+
+
+def test_euler_low_mach_amr_is_transpose_equivariant() -> None:
+    """Regression test: low-Mach uniform pressure/density with AMR subcycling."""
+    rng = np.random.default_rng(12345)
+    shape = (CELLS, CELLS)
+    density = np.ones(shape)
+    pressure = np.ones(shape)
+    sound_speed = np.sqrt(GAMMA * pressure / density)
+    velocity = 1.0e-3 * sound_speed[..., None] * rng.uniform(-1.0, 1.0, (*shape, 3))
+    state = (density, velocity, pressure)
+    options = dict(max_level=1, max_grid_size=4, stop_time=euler_stop_time(state))
+    original = euler_variables(run_once(euler_case(state), **options))
+    transposed = euler_variables(run_once(euler_case(transpose_euler(state)), **options))
+    assert_transposed(
+        original,
+        transposed,
+        swap=(1, 2),
+        rtol=64.0 * EPS,
+        scales=euler_scales(original),
+    )
 
 
 @runtime_settings
