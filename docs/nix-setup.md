@@ -13,29 +13,51 @@ edits or daemon restarts), and includes a built-in uninstaller.
 
 ---
 
-## 1. Install Lix (macOS and Linux)
+## 1. Install Lix (Apple Silicon macOS and Linux)
 
-Run this single command on **macOS (Apple Silicon / Intel)** or **non-NixOS
-Linux**:
+PyQuokka supports **macOS on Apple Silicon (`aarch64-darwin`)** and **Linux
+(`x86_64-linux`, `aarch64-linux`)**. Intel Macs (`x86_64-darwin`) are not
+supported by PyQuokka or current Lix releases.
+
+From the repository root, run the verified installer script
+([`scripts/install-lix.sh`](https://github.com/BenWibking/pyquokka/blob/main/scripts/install-lix.sh)):
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf -L https://install.lix.systems/lix | sh -s -- install \
-  --extra-conf "extra-substituters = https://pyquokka.cachix.org" \
-  --extra-conf "extra-trusted-public-keys = pyquokka.cachix.org-1:ll9b9JtBhOSIJXjIV24ok1W02HlYjvFW1h4po/da4ew="
+./scripts/install-lix.sh
 ```
+
+What this script does (instead of an unverified `curl ... | sh` pipeline):
+
+- Rejects unsupported platforms (including Intel Macs and Rosetta 2 shells on
+  Apple Silicon).
+- Enforces **TLS 1.3** on every download (including redirects), using Homebrew
+  `curl` / OpenSSL `wget` when available or verifying the TLS 1.3 handshake on
+  stock macOS `/usr/bin/curl` (whose LibreSSL 3.3.6 build rejects `--tlsv1.3`).
+- Downloads both the version-pinned `lix-installer` binary and the
+  version-pinned Lix release tarball to a temporary directory and checks their
+  **pinned SHA-256 digests** before executing anything, so installer integrity
+  does not rely solely on ECC TLS certificates.
+- Installs Lix from the verified local tarball (`--nix-package-url file://...`)
+  with `https://pyquokka.cachix.org` and its signing key preconfigured.
 
 Close and reopen your terminal (or start a new login shell) so `nix` is on
 `PATH`.
 
 > **Personal workstation (optional):** If you also want your user account
 > trusted by `nix-daemon` for per-flake `nixConfig` settings and `cachix use`,
-> add one more flag to the command above:
-> - macOS: `--extra-conf "extra-trusted-users = @admin"`
-> - Linux: `--extra-conf "extra-trusted-users = $USER"`
+> pass `--trust-user`:
 >
-> Do **not** add unprivileged accounts to `extra-trusted-users` on shared
-> multi-user machines (trusted Nix users are effectively root-equivalent for
-> `nix-daemon`).
+> ```bash
+> ./scripts/install-lix.sh --trust-user
+> ```
+>
+> This adds `extra-trusted-users = @admin` on macOS or
+> `extra-trusted-users = $USER` on Linux. Do **not** use `--trust-user` on
+> shared multi-user machines (trusted Nix users are effectively root-equivalent
+> for `nix-daemon`). Any additional flags (such as `--no-confirm`) are forwarded
+> to `lix-installer install`. You can also run
+> `./scripts/install-lix.sh --verify-only` to verify TLS 1.3 downloads and
+> SHA-256 checksums without modifying the system.
 
 > **WSL2:** Make sure `systemd=true` is enabled under `[boot]` in
 > `/etc/wsl.conf` and restart WSL (`wsl --shutdown`) before running the
