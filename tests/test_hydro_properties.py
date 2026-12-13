@@ -290,3 +290,64 @@ def test_primitive_conserved_round_trip_is_admissible_and_accurate(
     )
     # An inadmissible result is reported as pressure -1 and fails both bounds.
     report_failure(margin, states, gamma=gamma)
+
+
+def permute_velocity(rows: np.ndarray, order: tuple[int, int, int]) -> np.ndarray:
+    permuted = rows.copy()
+    permuted[:, VELOCITY] = rows[:, [VX + i for i in order]]
+    return permuted
+
+
+@given(
+    cell(),
+    cell(),
+    seeds,
+    spreads,
+    gammas,
+    st.permutations((0, 1, 2)),
+)
+def test_hydro_kernels_are_permutation_invariant(
+    left, right, seed, spread, gamma, order
+) -> None:
+    """3-component velocity/momentum norms are bit-exact under axis permutations."""
+    pair = scatter(np.stack([left, right]), seed, spread)
+    left_states, right_states = pair[:, 0], pair[:, 1]
+
+    conserved = testing.primitive_to_conserved(left_states, gamma)
+    permuted_conserved = testing.primitive_to_conserved(
+        permute_velocity(left_states, order), gamma
+    )
+    assert np.array_equal(
+        permuted_conserved, permute_velocity(conserved, order), equal_nan=True
+    )
+
+    recovered = testing.conserved_to_primitive(conserved, gamma)
+    permuted_recovered = testing.conserved_to_primitive(permuted_conserved, gamma)
+    assert np.array_equal(
+        permuted_recovered, permute_velocity(recovered, order), equal_nan=True
+    )
+
+    # Swapping transverse velocity components (vy, vz) preserves normal=0 HLLC flux bit-for-bit.
+    transverse_swap = (0, 2, 1)
+    flux_x = testing.hllc_flux(left_states, right_states, gamma, 0)
+    flux_x_swapped = testing.hllc_flux(
+        permute_velocity(left_states, transverse_swap),
+        permute_velocity(right_states, transverse_swap),
+        gamma,
+        0,
+    )
+    assert np.array_equal(
+        flux_x_swapped, permute_velocity(flux_x, transverse_swap), equal_nan=True
+    )
+
+    if testing.spacedim >= 2:
+        xy_swap = (1, 0, 2)
+        flux_y = testing.hllc_flux(
+            permute_velocity(left_states, xy_swap),
+            permute_velocity(right_states, xy_swap),
+            gamma,
+            1,
+        )
+        assert np.array_equal(
+            flux_y, permute_velocity(flux_x, xy_swap), equal_nan=True
+        )

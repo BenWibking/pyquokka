@@ -58,11 +58,11 @@ OutputRealArray new_rows(std::size_t count) {
 PrimitiveState primitive_from_row(amrex::Real const *row, amrex::Real gamma) {
   PrimitiveState state{};
   state.density = row[0];
-  amrex::Real velocity_squared = 0.0;
   for (int component = 0; component < 3; ++component) {
     state.velocity[component] = row[1 + component];
-    velocity_squared += row[1 + component] * row[1 + component];
   }
+  amrex::Real const velocity_squared =
+      pyquokka::hydro::squared_norm(state.velocity);
   state.pressure = row[4];
   if (!pyquokka::hydro::valid_gamma(gamma) || !(state.density > 0.0) ||
       !(state.pressure > 0.0)) {
