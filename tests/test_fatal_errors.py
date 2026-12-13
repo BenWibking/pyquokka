@@ -8,8 +8,20 @@ import pytest
 from .assert_abort import assert_aborts, mpi_launcher
 
 
-def run_failure_case(tmp_path: Path, case: str, message: str, *, ranks: int = 1):
-    command = [sys.executable, str(Path(__file__).with_name("fatal_case.py")), case]
+def run_failure_case(
+    tmp_path: Path,
+    case: str,
+    message: str,
+    *,
+    ranks: int = 1,
+    extra_args: tuple[str, ...] = (),
+):
+    command = [
+        sys.executable,
+        str(Path(__file__).with_name("fatal_case.py")),
+        case,
+        *extra_args,
+    ]
     assert_aborts(command, message, cwd=tmp_path, launcher=mpi_launcher(ranks))
 
 

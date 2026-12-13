@@ -30,16 +30,19 @@ for Quokka.
 
 3. **Unified development, CI, and production environments** — One Nix flake
    ([`flake.nix`](flake.nix)) defines the local development shell (`nix
-   develop`), the hermetic CI suite (`nix flake check`), and HPC-ready
-   OCI/Apptainer container images (`nix build .#oci-image-1d` / `.#oci-image-2d`)
-   backed by prebuilt AMReX and MPICH binaries on Cachix. The same toolchain
-   and dependencies run on laptops, in GitHub Actions, and on clusters.
+   develop`), the hermetic CI suite (`nix flake check`), and an HPC-ready
+   OCI/Apptainer container image (`nix build .#oci-image`) with support for all
+   dimensions, backed by prebuilt AMReX and MPICH binaries on Cachix. The same
+   toolchain and dependencies run on laptops, in GitHub Actions, and on clusters.
 
-4. **Runtime selection of all physics options with a unified Python input file
-   and problem generator** — Instead of compiling a separate C++ executable per
-   problem or physics combination, a single Python script configures the mesh,
-   AMR hierarchy, physics operators, time integrator, diagnostics, initial
-   conditions, refinement criteria, and live steering at runtime. All
+4. **Runtime selection of dimensionality and all physics options with a unified
+   Python input file and problem generator** — Instead of compiling a separate
+   C++ executable per problem, dimensionality, or physics combination, a single
+   Python script configures the spatial dimension, mesh, AMR hierarchy, physics
+   operators, time integrator, diagnostics, initial conditions, refinement
+   criteria, and live steering at runtime. The only compile-time options are
+   floating-point precision and target hardware (with `make 1d` / `make 2d`
+   available locally to reduce development build times). All
    performance-critical kernels and distributed `MultiFab` state remain in
    compiled C++.
 
@@ -147,7 +150,7 @@ cmake --build --preset all-tests && ctest --preset all-release
 
 # Python + Hypothesis property-based tests (1D and 2D run in separate processes)
 python -m pytest -q
-PYQUOKKA_SPACEDIM=2 python -m pytest -q tests/test_components.py tests/test_hydro.py \
+python -m pytest -q --dimension 2 tests/test_components.py tests/test_hydro.py \
   tests/test_hydro_properties.py tests/test_runtime_properties.py
 
 # Multi-rank MPI smoke tests
@@ -158,13 +161,15 @@ python tests/mpi_cli_smoke.py
 nix flake check
 ```
 
-For HPC clusters, CI publishes Linux OCI images built from `flake.nix` to GHCR
-that can be run directly with Apptainer (with MPICH-ABI-compatible host MPI
-override via `LD_LIBRARY_PATH` / bind mounts):
+For HPC clusters, CI publishes a single Linux OCI image built from `flake.nix`
+to GHCR containing all supported dimensions, ready to run directly with
+Apptainer (with MPICH-ABI-compatible host MPI override via `LD_LIBRARY_PATH` /
+bind mounts). The Python case file selects the dimension at runtime:
 
 ```bash
-apptainer pull docker://ghcr.io/<owner>/pyquokka-1d:latest
-apptainer exec pyquokka-1d_latest.sif pyquokka run examples/advection_amr.py
+apptainer pull docker://ghcr.io/<owner>/pyquokka:latest
+apptainer exec pyquokka_latest.sif pyquokka run examples/advection_amr.py
+apptainer exec pyquokka_latest.sif pyquokka run examples/hydro_richtmeyer_meshkov.py
 ```
 
 ## Current scope

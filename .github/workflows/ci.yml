@@ -65,7 +65,7 @@ jobs:
           '
 
   oci:
-    name: Build & Push OCI/Apptainer Images
+    name: Build & Push OCI/Apptainer Image
     runs-on: ubuntu-latest
     needs: checks
 
@@ -85,22 +85,18 @@ jobs:
           name: ${{ env.CACHIX_NAME }}
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
 
-      - name: Build 1D and 2D OCI images
-        run: |
-          nix build -L -o result-oci-1d .#oci-image-1d
-          nix build -L -o result-oci-2d .#oci-image-2d
+      - name: Build OCI image
+        run: nix build -L -o result-oci .#oci-image
 
-      - name: Push OCI images to GHCR
+      - name: Push OCI image to GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           short_sha="${GITHUB_SHA::12}"
-          for dim in 1d 2d; do
-            for tag in latest "sha-${short_sha}"; do
-              nix shell nixpkgs#skopeo --command skopeo copy \
-                --insecure-policy \
-                --dest-creds "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
-                "docker-archive:result-oci-${dim}" \
-                "docker://ghcr.io/${owner}/pyquokka-${dim}:${tag}"
-            done
+          for tag in latest "sha-${short_sha}"; do
+            nix shell nixpkgs#skopeo --command skopeo copy \
+              --insecure-policy \
+              --dest-creds "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
+              "docker-archive:result-oci" \
+              "docker://ghcr.io/${owner}/pyquokka:${tag}"
           done
