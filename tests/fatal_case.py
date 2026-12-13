@@ -12,8 +12,7 @@ from pyquokka.components import build_identity
 from helpers import make_simulation
 
 
-def nonperiodic(tmp_path: Path):
-    dimension = int(build_identity()["dimension"])
+def nonperiodic(tmp_path: Path, dimension: int):
     simulation = qk.Simulation(
         dimension=dimension,
         domain=qk.Domain(
@@ -59,7 +58,12 @@ def main():
     comm = MPI.COMM_WORLD
     failing_rank = 1 if comm.size > 1 else 0
     if case == "nonperiodic":
-        nonperiodic(root)
+        dimension = (
+            int(sys.argv[2])
+            if len(sys.argv) > 2
+            else int(build_identity()["dimension"])
+        )
+        nonperiodic(root, dimension)
         return
     if case == "borrowed":
         from pyquokka import _testing_1d

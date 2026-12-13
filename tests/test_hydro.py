@@ -186,4 +186,7 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
 def test_euler_hllc_rejects_nonperiodic_domain(tmp_path: Path) -> None:
     from .test_fatal_errors import run_failure_case
 
-    run_failure_case(tmp_path, "nonperiodic", "periodic boundaries")
+    dimension = int(build_identity()["dimension"])
+    run_failure_case(
+        tmp_path, "nonperiodic", "periodic boundaries", extra_args=(str(dimension),)
+    )

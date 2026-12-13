@@ -148,10 +148,15 @@ exception-based reporting because they do not execute distributed evolution.
 
 ## Build and provenance
 
-The default wheel contains both dimension-specialized extensions. Each links
-only its matching AMReX library. Importing `pyquokka` does not load either
-extension. The first compilation, catalog or build-identity query, or standalone
-checkpoint verification selects one backend for the process. A different
+The only compile-time options are floating-point precision and target hardware
+(currently double precision on CPU; local `make 1d` / `make 2d` targets exist
+solely to shorten development build times). Every production wheel, Nix
+package, and OCI image contains all supported dimension-specialized extensions.
+Each links only its matching AMReX library. Importing `pyquokka` does not load
+either extension. The first compilation, catalog or build-identity query, or
+standalone checkpoint verification selects one backend for the process;
+dimensions are selected by the Python case file (or checkpoint metadata), not
+by environment variables or separate per-dimension images. A different
 dimension requires a new process, not a new installation. Compiled plans keep
 their backend through execution and checkpointing. External source plugins
 require a rebuild of the wheel.
