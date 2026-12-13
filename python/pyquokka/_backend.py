@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from importlib import import_module
 from importlib.util import find_spec
 from threading import Lock
@@ -40,10 +39,7 @@ def native_backend(dimension: int | None = None) -> ModuleType:
             )
         if dimension is None:
             # Catalog/identity queries with no simulation default to the first build.
-            default = os.environ.get("PYQUOKKA_SPACEDIM", str(installed[0]))
-            if default not in ("1", "2"):
-                raise ContractError("PYQUOKKA_SPACEDIM must be 1 or 2")
-            dimension = int(default)
+            dimension = installed[0]
         if dimension not in installed:
             choices = ", ".join(f"{dim}D" for dim in installed)
             raise ContractError(

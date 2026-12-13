@@ -169,7 +169,7 @@ part of `nix flake check` (`python-2d`). Test every supported dimension in a
 separate process. After `make`, select the 2D test bindings with:
 
 ```bash
-PYQUOKKA_SPACEDIM=2 python -m pytest -q tests/test_hydro_properties.py tests/test_runtime_properties.py
+python -m pytest -q --dimension 2 tests/test_hydro_properties.py tests/test_runtime_properties.py
 ```
 
 Inputs for these tests must be generated at physical scales. Sample
