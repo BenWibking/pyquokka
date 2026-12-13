@@ -40,8 +40,8 @@ usage() {
 Usage: scripts/install-lix.sh [OPTIONS] [-- LIX_INSTALLER_ARGS...]
 
 Download Lix 2.95.2 and its installer over enforced TLS 1.3, verify pinned
-SHA-256 checksums for both artifacts, and install Lix with the PyQuokka
-Cachix binary cache preconfigured.
+SHA-256 checksums for both artifacts, and install Lix with flakes enabled
+(without prompting) and the PyQuokka Cachix binary cache preconfigured.
 
 Supported platforms:
   - macOS on Apple Silicon (aarch64-darwin)
@@ -231,6 +231,69 @@ verify_sha256() {
   fi
 }
 
+args_has_flag() {
+  local flag="$1"
+  shift
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      "$flag"|"$flag"=*)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Select an explicit lix-installer planner subcommand matching lix-installer's
+# BuiltinPlanner::default() heuristics.
+#
+# Passing an explicit planner subcommand to `lix-installer install` skips the
+# interactive "Enable flakes?" prompt while keeping flakes enabled by default
+# (in lix-installer 3.95.0, `--enable-flakes` is an ArgAction::SetFalse flag
+# that disables flakes!) and preserving the final install-plan confirmation
+# prompt (unless --no-confirm is passed).
+select_planner() {
+  local os_id=""
+  PLANNER_EXTRA_ARGS=()
+
+  case "$PLATFORM" in
+    aarch64-darwin)
+      PLANNER="macos"
+      # When `install macos` is invoked explicitly, clap defaults --encrypt to
+      # false instead of None (auto-detect via FileVault). Mirror Macos::plan()'s
+      # fdesetup check so FileVault Macs still get an encrypted Nix Store volume.
+      if ! args_has_flag --encrypt "$@" \
+         && [ -x /usr/bin/fdesetup ] \
+         && [ "$(/usr/bin/fdesetup isactive 2>/dev/null || true)" = "true" ]; then
+        PLANNER_EXTRA_ARGS=(--encrypt true)
+      fi
+      ;;
+    x86_64-linux|aarch64-linux)
+      if [ -r /etc/os-release ]; then
+        os_id="$(awk -F= '$1 == "ID" { gsub(/["'\'']/, "", $2); print $2; exit }' /etc/os-release 2>/dev/null || true)"
+      fi
+      if [ "$PLATFORM" = "x86_64-linux" ] && [ "$os_id" = "steamos" ]; then
+        PLANNER="steam-deck"
+      elif command -v ostree >/dev/null 2>&1 && ostree remote list >/dev/null 2>&1; then
+        PLANNER="ostree"
+      else
+        PLANNER="linux"
+        # When `install linux` is invoked explicitly, clap defaults start_daemon
+        # to true instead of checking whether systemd is running. Mirror
+        # InitSettings::default()'s linux_detect_systemd_started() check.
+        if ! args_has_flag --no-start-daemon "$@" \
+           && ! { [ -d /run/systemd/system ] && systemctl status >/dev/null 2>&1; }; then
+          PLANNER_EXTRA_ARGS=(--no-start-daemon)
+        fi
+      fi
+      ;;
+    *)
+      die "Internal error: cannot determine planner for platform ${PLATFORM}"
+      ;;
+  esac
+}
+
 main() {
   local trust_user=0
   local verify_only=0
@@ -296,12 +359,36 @@ main() {
 
   chmod 700 "$installer_path"
 
+  PLANNER=""
+  PLANNER_EXTRA_ARGS=()
+  if [ "${#passthrough_args[@]}" -gt 0 ]; then
+    case "${passthrough_args[0]}" in
+      macos|linux|ostree|steam-deck)
+        PLANNER="${passthrough_args[0]}"
+        if [ "${#passthrough_args[@]}" -eq 1 ]; then
+          passthrough_args=()
+        else
+          passthrough_args=("${passthrough_args[@]:1}")
+        fi
+        ;;
+    esac
+  fi
+
+  if [ -z "$PLANNER" ]; then
+    select_planner "${passthrough_args[@]+"${passthrough_args[@]}"}"
+  fi
+
   local install_args=(
     install
+    "$PLANNER"
     --nix-package-url "file://${tarball_path}"
     --extra-conf "extra-substituters = ${PYQUOKKA_SUBSTITUTER}"
     --extra-conf "extra-trusted-public-keys = ${PYQUOKKA_PUBLIC_KEY}"
   )
+
+  if [ "${#PLANNER_EXTRA_ARGS[@]}" -gt 0 ]; then
+    install_args+=("${PLANNER_EXTRA_ARGS[@]}")
+  fi
 
   if [ "$trust_user" -eq 1 ]; then
     if [ "$PLATFORM" = "aarch64-darwin" ]; then

@@ -38,7 +38,8 @@ What this script does (instead of an unverified `curl ... | sh` pipeline):
   **pinned SHA-256 digests** before executing anything, so installer integrity
   does not rely solely on ECC TLS certificates.
 - Installs Lix from the verified local tarball (`--nix-package-url file://...`)
-  with `https://pyquokka.cachix.org` and its signing key preconfigured.
+  with flakes enabled (without prompting) and `https://pyquokka.cachix.org` plus
+  its signing key preconfigured.
 
 Close and reopen your terminal (or start a new login shell) so `nix` is on
 `PATH`.
