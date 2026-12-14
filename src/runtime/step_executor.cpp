@@ -7,11 +7,33 @@
 #include <AMReX.H>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
 namespace pyquokka::runtime {
 namespace {
+
+struct ScopedPhaseTimer {
+  PhaseTiming *target = nullptr;
+  std::chrono::steady_clock::time_point start{};
+
+  ScopedPhaseTimer(RunProfile *profile, PhaseTiming RunProfile::*member) {
+    if (profile != nullptr && profile->enabled) {
+      target = &(profile->*member);
+      start = std::chrono::steady_clock::now();
+    }
+  }
+  ~ScopedPhaseTimer() {
+    if (target != nullptr) {
+      target->seconds +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                        start)
+              .count();
+      ++target->calls;
+    }
+  }
+};
 
 plugin::TaskContext task_context(std::string_view task_id, int level,
                                  amrex::Real time, amrex::Real dt,
@@ -95,11 +117,12 @@ StepExecutor::scratch_for_level(int level, AmrHierarchy const &hierarchy) {
   return entry;
 }
 
-double StepExecutor::select_timestep(compiler::ExecutionPlan const &plan,
-                                     AmrHierarchy &hierarchy,
-                                     ParameterStore const &parameters,
-                                     double time, double stop_time) const {
+TimestepSelection StepExecutor::select_timestep(
+    compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
+    ParameterStore const &parameters, double time, double stop_time) const {
   double dt = std::numeric_limits<double>::infinity();
+  std::string limiting_instance;
+  int limiting_level = 0;
   for (int level = 0; level < hierarchy.level_count(); ++level) {
     hierarchy.old_state(level).FillBoundary(
         hierarchy.geometry(level).periodicity());
@@ -119,24 +142,31 @@ double StepExecutor::select_timestep(compiler::ExecutionPlan const &plan,
       double const level_constraint =
           operator_timestep(invocation, hierarchy.old_state(node.level),
                             context, parameters.view(invocation.instance_id));
-      dt = std::min(dt, level_constraint / *node.dt_scale);
+      double const candidate = level_constraint / *node.dt_scale;
+      if (candidate < dt) {
+        dt = candidate;
+        limiting_instance = invocation.instance_id;
+        limiting_level = node.level;
+      }
     }
   }
   if (!std::isfinite(dt) || dt <= 0.0) {
     amrex::Abort("operator produced an invalid timestep");
   }
-  return std::min(dt, stop_time - time);
+  double const remaining = stop_time - time;
+  if (remaining < dt) {
+    return {remaining, std::move(limiting_instance), limiting_level, true};
+  }
+  return {dt, std::move(limiting_instance), limiting_level, false};
 }
 
-void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
-                                       AmrHierarchy &hierarchy,
-                                       ParameterStore const &parameters,
-                                       std::vector<int> &level_steps,
-                                       std::vector<int> &last_regrid_steps,
-                                       double dt, int next_step,
-                                       double next_time,
-                                       StepCallbacks const &callbacks) {
+std::uint64_t StepExecutor::execute_coarse_step(
+    compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
+    ParameterStore const &parameters, std::vector<int> &level_steps,
+    std::vector<int> &last_regrid_steps, double dt, int next_step,
+    double next_time, StepCallbacks const &callbacks, RunProfile *profile) {
   using compiler::NodeOp;
+  std::uint64_t cell_updates = 0;
   std::vector<double> level_time(
       static_cast<std::size_t>(hierarchy.maximum_level() + 1), next_time - dt);
   std::vector<double> pending_dt(level_time.size(), 0.0);
@@ -174,9 +204,10 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
       if (interval > 0 && node.level < hierarchy.maximum_level() &&
           level_steps[index] > last_regrid_steps[index] &&
           level_steps[index] % interval == 0) {
+        ScopedPhaseTimer const timer(profile, &RunProfile::regrid);
         hierarchy.regrid_level(node.level, level_time[index]);
         if (callbacks.on_regrid) {
-          callbacks.on_regrid();
+          callbacks.on_regrid(node.level);
         }
         for (int level = node.level; level < hierarchy.level_count(); ++level) {
           auto const affected = static_cast<std::size_t>(level);
@@ -195,18 +226,21 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
         register_->reset();
       }
       break;
-    case NodeOp::FillGhosts:
+    case NodeOp::FillGhosts: {
       if (node.level < 0 || node.level >= hierarchy.level_count()) {
         break;
       }
+      ScopedPhaseTimer const timer(profile, &RunProfile::fill_ghosts);
       hierarchy.old_state(node.level)
           .FillBoundary(hierarchy.geometry(node.level).periodicity());
       ghosts_valid[static_cast<std::size_t>(node.level)] = true;
       break;
+    }
     case NodeOp::Advance: {
       if (node.level < 0 || node.level >= hierarchy.level_count()) {
         break;
       }
+      ScopedPhaseTimer const timer(profile, &RunProfile::advance);
       if (!node.dt_scale) {
         amrex::Abort("advance node has no bound timestep");
       }
@@ -278,6 +312,8 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
       ghosts_valid[level_index] = false;
       if (final_stage) {
         pending_dt.at(level_index) = level_dt;
+        cell_updates +=
+            static_cast<std::uint64_t>(hierarchy.box_array(node.level).numPts());
       }
       if (auto *child_register = final_stage
                                      ? hierarchy.flux_register(node.level + 1)
@@ -305,6 +341,7 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
       if (node.level <= 0 || node.level >= hierarchy.level_count()) {
         break;
       }
+      ScopedPhaseTimer const timer(profile, &RunProfile::fill_ghosts);
       auto const level_index = static_cast<std::size_t>(node.level);
       double const fill_time = level_time.at(level_index);
       fill_fine_state(hierarchy.old_state(node.level), node.level, fill_time,
@@ -316,6 +353,7 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
       if (node.level <= 0 || node.level >= hierarchy.level_count()) {
         break;
       }
+      ScopedPhaseTimer const timer(profile, &RunProfile::commit);
       auto const level_index = static_cast<std::size_t>(node.level);
       if (pending_dt[level_index] <= 0.0 || needs_average_down[level_index]) {
         amrex::Abort("fine commit precedes completed advance");
@@ -327,19 +365,24 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
       ++level_steps.at(level_index);
       break;
     }
-    case NodeOp::Reflux:
+    case NodeOp::Reflux: {
       if (node.level < 0 || node.level + 1 >= hierarchy.level_count()) {
         break;
       }
+      ScopedPhaseTimer const timer(profile,
+                                   &RunProfile::reflux_and_average_down);
       if (auto *register_ = hierarchy.flux_register(node.level + 1)) {
         register_->reflux(hierarchy.new_state(node.level),
                           hierarchy.geometry(node.level));
       }
       break;
-    case NodeOp::AverageDown:
+    }
+    case NodeOp::AverageDown: {
       if (node.level < 0 || node.level + 1 >= hierarchy.level_count()) {
         break;
       }
+      ScopedPhaseTimer const timer(profile,
+                                   &RunProfile::reflux_and_average_down);
       average_down(hierarchy.old_state(node.level + 1),
                    hierarchy.new_state(node.level),
                    hierarchy.geometry(node.level + 1),
@@ -348,37 +391,46 @@ void StepExecutor::execute_coarse_step(compiler::ExecutionPlan const &plan,
       needs_average_down[static_cast<std::size_t>(node.level)] = false;
       ghosts_valid[static_cast<std::size_t>(node.level)] = false;
       break;
+    }
     case NodeOp::Diagnostics: {
+      ScopedPhaseTimer const timer(profile, &RunProfile::diagnostics_and_io);
       auto const view = synchronized_view();
       if (callbacks.on_diagnostics) {
         callbacks.on_diagnostics(node.invocations, view);
       }
       break;
     }
-    case NodeOp::SteeringSafePoint:
+    case NodeOp::SteeringSafePoint: {
       if (!node.safe_point) {
         amrex::Abort("steering node has no safe point");
       }
+      ScopedPhaseTimer const timer(profile, &RunProfile::steering);
       if (callbacks.on_steering) {
         callbacks.on_steering(next_step, next_time,
                               compiler::safe_point_name(*node.safe_point));
       }
       break;
-    case NodeOp::OptionalCheckpoint:
+    }
+    case NodeOp::OptionalCheckpoint: {
       if (parameters.checkpoint_requested() && callbacks.on_checkpoint) {
+        ScopedPhaseTimer const timer(profile, &RunProfile::checkpoint);
         callbacks.on_checkpoint(synchronized_view());
       }
       break;
-    case NodeOp::CommitCoarseStep:
+    }
+    case NodeOp::CommitCoarseStep: {
       if (node.level < 0 || node.level >= hierarchy.level_count()) {
         break;
       }
+      ScopedPhaseTimer const timer(profile, &RunProfile::commit);
       hierarchy.swap_time_slots(node.level);
       ghosts_valid[static_cast<std::size_t>(node.level)] = false;
       ++level_steps.at(static_cast<std::size_t>(node.level));
       break;
     }
+    }
   }
+  return cell_updates;
 }
 
 } // namespace pyquokka::runtime
