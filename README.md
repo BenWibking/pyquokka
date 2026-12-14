@@ -134,6 +134,13 @@ pyquokka run examples/advection_amr.py --restart pyquokka-output/chk00005
 # Inspect compiler stages (semantic, resolved, execution, memory)
 pyquokka inspect examples/hydro_acoustic.py --stage execution
 
+# Compile without running and open the interactive Execution Plan in a browser.
+# The CLI prints the temporary HTML path. Use -o to choose a permanent location.
+pyquokka flowchart examples/advection_amr.py
+
+# Save the self-contained page without launching a browser (e.g. on a cluster)
+pyquokka flowchart examples/advection_amr.py --no-open -o plan.html
+
 # List or inspect compiled C++ components for a backend
 pyquokka components list --dimension 2
 pyquokka components inspect org.pyquokka.hydro:euler_hllc --dimension 2

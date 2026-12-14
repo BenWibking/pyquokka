@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; color: #192c41; background: #f2f5f8; font: 15px/1.45 system-ui, sans-serif }
+header { background: #162c43; color: white; padding: 16px 5% }
+.title-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px }
+.title-row small { margin: 0; font-variant-numeric: tabular-nums }
+h1, h2 { overflow-wrap: anywhere; margin: 0; font-size: 21px }
+h1 code { font-family: ui-monospace, Menlo, monospace; font-size: 0.95em }
+#summary { font-weight: 600; margin-top: 4px }
+header small { color: #c3daea; margin-top: 4px }
+main { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; max-width: 1280px;
+       margin: auto; padding: 24px; align-items: start }
+#flow { --shift: 42px; padding: 3px }
+button { color: inherit; background: white; font: inherit; cursor: pointer;
+         border: 1px solid #cbd6e1; border-radius: 9px; padding: 6px 12px }
+button:enabled:hover { background: #edf6ff }
+button:disabled { opacity: .45; cursor: default }
+.node { --ink: #245fa4; display: flex; align-items: center; text-align: left; gap: 12px;
+        min-height: 46px; width: calc(100% - var(--indent)); margin-left: var(--indent);
+        border-left: 4px solid var(--ink); overflow-wrap: anywhere }
+.node[data-level="1"] { --ink: #087663 }
+.node[data-level="2"] { --ink: #844bb3 }
+.node[aria-current] { outline: 2px solid var(--ink); background: white; box-shadow: 0 4px 12px #1939581a }
+.level { color: var(--ink); font-weight: bold }
+.index { margin-left: auto; color: #53657a; font-variant-numeric: tabular-nums }
+small { display: block; color: #425e76; font-size: 13px }
+svg { display: block; height: 22px; width: 100%; stroke: #647a90; stroke-width: 1.5; fill: none }
+aside { overflow-wrap: anywhere; min-width: 0; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto;
+        padding: 20px; border-radius: 12px; background: white; border: 1px solid #d5e0e9 }
+nav { display: flex; align-items: center; gap: 8px; margin-bottom: 16px }
+#position { margin-right: auto; color: #425e76 }
+.properties { margin: 10px 0 16px; font-size: 14px }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left }
+th, td { padding: 6px 9px; vertical-align: top; border-bottom: 1px solid #e3eaf1 }
+th { width: 40%; background: #f3f6fa; color: #425e76; font-weight: 500 }
+td { font-variant-numeric: tabular-nums; white-space: pre-wrap }
+.empty { color: #63758a; font-style: italic }
+.group { margin: 14px 0 6px; color: #245fa4; font-weight: 650 }
+ul { padding-left: 18px; margin: 0 }
+li::marker { color: #7496b7 }
+li + li { border-top: 2px solid #cbd6e1; padding-top: 4px }
+.vector { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 4px }
+.vector li { border: 0; border-radius: 4px; background: #eaf2fa; padding: 0 6px }
+.help { margin-left: 6px; padding: 0; border-radius: 50%; width: 20px; height: 20px;
+        background: #fff; color: #245fa4; cursor: help; font: 600 13px/1 system-ui }
+.help:hover, .help:focus-visible { border-color: #245fa4; outline: 2px solid #bddefd }
+[role="tooltip"] { position: fixed; z-index: 1; pointer-events: none; text-align: left;
+                   width: min(310px, 100vw - 24px); padding: 10px 12px; border-radius: 8px;
+                   background: #162c43; color: white; font: 400 14px/1.45 system-ui;
+                   box-shadow: 0 4px 14px #162c4333 }
+summary { cursor: pointer; padding: 8px 0; font-weight: 600 }
+details { border-top: 1px solid #d5e0e9 }
+@media (max-width: 800px) {
+  main { display: flex; flex-direction: column; padding: 12px; gap: 12px }
+  #flow, aside { width: 100%; --shift: 24px; max-height: 43vh; overflow: auto }
+  aside { padding: 12px }
+}
+</style>
+<header>
+  <div class="title-row">
+    <h1>__HEADING__</h1>
+    <small>__TIMESTAMP__</small>
+  </div>
+  <div id="summary"></div>
+  <small>Arrows show execution order. Select a node to inspect it.</small>
+</header>
+<main>
+  <section id="flow" aria-label="Execution order"></section>
+  <aside>
+    <nav><span id="position"></span><button id="prev">← Prev</button><button id="next">Next →</button></nav>
+    <h2 id="name" aria-live="polite"></h2>
+    <div id="node"></div>
+    <details id="params"><summary>Invoked component parameters</summary><div id="parameters"></div></details>
+    <details><summary>Mesh, storage &amp; all parameters</summary><div id="metadata"></div></details>
+  </aside>
+</main>
+<script type="application/json" id="plan">__PLAN__</script>
+<script>
+const byId = id => document.getElementById(id);
+const {bound_nodes: nodes, ...metadata} = JSON.parse(byId('plan').textContent);
+
+function element(tag, text) {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = text;
+    return el;
+}
+
+function label(key) {
+    const names = {op: 'Operation', dt_scale: 'Δt scale', rhs_weight: 'RHS weight',
+                   stage: 'Stage index (zero-based)', semantic_type_id: 'Semantic Type ID'};
+    return names[key] ?? (key[0].toUpperCase() + key.slice(1)).replaceAll('_', ' ').replace(/ id$/, ' ID');
+}
+
+const fieldHelp = {
+    op: 'The operation scheduled at this point in the coarse timestep.',
+    level: 'AMR level for this operation. Level 0 is the coarse grid; higher levels are finer.',
+    invocations: 'Component Tasks bound to this operation. A runtime operation can have no Tasks.',
+    stage: 'Position of this Runge–Kutta stage within the level step. Index 0 is the first stage.',
+    stage_count: 'Number of Runge–Kutta stages in one step on this level.',
+    dt_scale: 'Multiply the coarse timestep by this factor to get the level timestep. For example, 0.5 means half a coarse timestep.',
+    time_offset: 'When to evaluate this stage, measured from the start of the current level step in units of its timestep. 0 means the start and 1 means the end.',
+    start_weight: 'Weight of the state at the start of this level step in the stage update.',
+    input_weight: 'Weight of the state entering this stage, before adding the change from the right-hand side.',
+    rhs_weight: 'Multiplies the level timestep times the right-hand side (Local Sources minus the divergence of Transport Fluxes).',
+    flux_weight: 'Weight of this stage’s Transport Flux in the combined flux used for coarse–fine synchronization.',
+    coarse_temporal_interpolation: 'Use coarse-level states at different times to estimate values at the fine-level time.',
+    safe_point: 'A scheduled point where the runtime can accept steering commands, such as a parameter change.',
+    instance_id: 'Identifies a particular component in this case. The suffix distinguishes instances of the same component.',
+    task_id: 'Name of the Task this component invokes at this step.',
+    reads: 'Resources the Task uses as inputs.',
+    creates: 'Resources the Task creates directly. The stage update, not an operator Task, creates the next state.',
+    flux_contributions: 'Face-centered Transport Fluxes contributed by this Task. These participate in reflux at coarse–fine boundaries.',
+    source_contributions: 'Cell-centered Local Sources contributed by this Task. They affect the stage update but do not enter flux registers.',
+    semantic_type_id: 'Versioned identifier for what the quantity means, independent of its storage location.',
+    bundle: 'Storage group holding this quantity, such as cell state or face flux.',
+    component_offset: 'Zero-based index of the first component of this quantity in the storage bundle.',
+    components: 'Number of consecutive components used by this quantity. A scalar uses one.',
+    ghost_cells: 'Width of the ghost region in cells beyond the valid grid. For a read this is the Task’s required width; storage shows the allocated width.',
+    reason: 'Why the compiler chose this storage width, such as the range of neighboring cells a Task reads.',
+    mesh: 'Domain geometry, grid resolution and adaptive mesh refinement (AMR) settings.',
+    mesh_epoch: 'Initial mesh version in the plan. The runtime increments it when it regrids.',
+    base_cells: 'Number of cells along each axis on level 0, before refinement.',
+    dimension: 'Number of spatial dimensions in the simulation.',
+    lower: 'Physical coordinates of the lower domain boundary along each axis.',
+    upper: 'Physical coordinates of the upper domain boundary along each axis.',
+    periodic: 'Boundary setting for each axis. 1 connects opposite sides of the domain; 0 means nonperiodic.',
+    max_grid_size: 'Maximum number of cells along one side of an individual grid patch.',
+    max_level: 'Highest allowed AMR level. 0 means no refinement; 1 allows one finer level.',
+    refinement_ratio: 'Number of fine cells per parent cell along each spatial axis.',
+    regrid_interval: 'Number of steps on a level between checks for regridding. −1 disables periodic regridding.',
+    subcycling: 'Whether finer levels take multiple shorter steps during one parent-level step.',
+    storage: 'Where Fields are packed in memory and how many ghost cells the compiler allocates.',
+    parameters: 'Settings for all component instances in the compiled case, before runtime steering.',
+    kind: 'Data type of this parameter, such as an integer, a real number or a vector.',
+    mutable_at: 'Safe point where steering may change this parameter. Not set means no such change is declared.',
+    name: 'Name used by the component to identify this parameter.',
+    value: 'Value in the compiled plan, before any runtime steering changes.'
+};
+
+const operationHelp = {
+    BeginCoarseStep: 'Marks the start of one coarse timestep.',
+    MaybeRegrid: 'Checks whether it is time to rebuild finer grids on this level.',
+    ZeroFluxRegister: 'Clears the accumulated coarse–fine flux mismatch before the next advance.',
+    FillGhosts: 'Copies neighboring and periodic boundary values into ghost cells.',
+    Advance: 'Evaluates the operator Tasks and updates the state for one Runge–Kutta stage.',
+    FillPatch: 'Fills fine-level ghost cells using fine neighbors and coarse data at the fine-level time.',
+    CommitFineSubstep: 'Makes the updated fine state current and advances the fine-level clock.',
+    Reflux: 'Corrects coarse cells for the mismatch between coarse and fine fluxes at their shared boundary.',
+    AverageDown: 'Replaces covered coarse cells with averages of the corresponding fine cells.',
+    Diagnostics: 'Runs diagnostics that are due, using the synchronized AMR hierarchy.',
+    SteeringSafePoint: 'Checks for steering commands after the levels have synchronized.',
+    OptionalCheckpoint: 'Writes a restart checkpoint if requested.',
+    CommitCoarseStep: 'Makes the updated coarse state current and records the completed step.'
+};
+
+const cflHelp = 'Courant number used to limit the timestep from cell spacing and propagation speeds. A smaller number gives a tighter timestep limit.';
+const parameterHelp = {
+    'org.pyquokka.advection:upwind': {
+        cfl: cflHelp,
+        velocity: 'Constant velocity that transports the scalar, with one component per spatial axis.'
+    },
+    'org.pyquokka.hydro:euler_hllc': {
+        cfl: cflHelp,
+        gamma: 'Ratio of specific heats for the ideal gas. It relates pressure to internal energy.'
+    },
+    'org.pyquokka.diagnostic:conserved_mass': {
+        every: 'Interval in coarse timesteps between diagnostic evaluations. 1 means every coarse step.',
+        field: 'Semantic Type of the scalar Field to integrate over the domain, counting refined regions only once.'
+    }
+};
+
+function explanation(key, record) {
+    if (key === 'op') return operationHelp[record.op] ?? fieldHelp.op;
+    if (key === 'name' || key === 'value') {
+        const component = record.instance_id.split('#')[0];
+        const meaning = parameterHelp[component]?.[record.name];
+        if (meaning) return `${record.name}: ${meaning} ${fieldHelp[key]}`;
+    }
+    return fieldHelp[key] ?? `Additional Execution Plan property: ${key}.`;
+}
+
+let tipId = 0;
+let activeTip;
+function hideTip() {
+    if (activeTip) activeTip.hidden = true;
+    activeTip = null;
+}
+
+// Position against the viewport so the scrolling inspector never clips the text.
+function addHelp(container, key, record) {
+    const button = element('button', '?');
+    button.className = 'help';
+    button.title = '';  // Do not inherit the JSON key tooltip from the label.
+    button.setAttribute('aria-label', `Explain ${label(key)}`);
+    const tip = element('span', explanation(key, record));
+    tip.id = `tip-${++tipId}`;
+    tip.hidden = true;
+    tip.setAttribute('role', 'tooltip');
+    button.setAttribute('aria-describedby', tip.id);
+    container.append(button, tip);
+    function show() {
+        hideTip();
+        activeTip = tip;
+        tip.hidden = false;
+        const box = button.getBoundingClientRect();
+        const x = Math.min(box.left, document.documentElement.clientWidth - tip.offsetWidth - 12);
+        const y = box.bottom + 8 + tip.offsetHeight < innerHeight
+            ? box.bottom + 8 : box.top - tip.offsetHeight - 8;
+        tip.style.left = `${Math.max(12, x)}px`;
+        tip.style.top = `${Math.max(8, y)}px`;
+    }
+    function hide() {
+        if (activeTip === tip) hideTip();
+    }
+    button.onmouseenter = button.onfocus = button.onclick = show;
+    button.onmouseleave = button.onblur = hide;
+}
+
+document.addEventListener('keydown', event => { if (event.key === 'Escape') hideTip(); });
+document.addEventListener('pointerdown', event => { if (!event.target.closest('.help')) hideTip(); });
+document.addEventListener('scroll', hideTip, true);
+window.addEventListener('resize', hideTip);
+
+// Keep scalar properties together and give nested records the full panel width.
+function properties(record) {
+    const panel = element('div');
+    panel.className = 'properties';
+    const table = element('table');
+    const isRecord = value => value !== null && typeof value === 'object';
+    for (const [key, value] of Object.entries(record)) {
+        const array = Array.isArray(value);
+        if (isRecord(value) && (!array || value.some(isRecord))) {
+            const heading = element('div', label(key) + (array ? ` (${value.length})` : ''));
+            heading.className = 'group';
+            heading.title = key;
+            addHelp(heading, key, record);
+            panel.append(heading, array ? records(value) : properties(value));
+            continue;
+        }
+        const row = table.insertRow();
+        const name = element('th', label(key));
+        name.scope = 'row';
+        name.title = key;
+        addHelp(name, key, record);
+        const cell = element('td');
+        if (value === null || (array && !value.length)) {
+            cell.className = 'empty';
+            cell.textContent = value === null ? 'Not set' : 'None';
+        } else if (array) {
+            const list = element('ul');
+            list.className = 'vector';
+            for (const item of value) list.append(element('li', String(item)));
+            cell.append(list);
+        } else {
+            cell.textContent = String(value);
+        }
+        row.append(name, cell);
+    }
+    if (table.rows.length) panel.prepend(table);
+    return panel;
+}
+
+function records(items) {
+    const list = element('ul');
+    for (const item of items) {
+        const entry = element('li');
+        entry.append(properties(item));
+        list.append(entry);
+    }
+    return list;
+}
+
+const mesh = metadata.mesh;
+byId('summary').textContent = `${mesh.dimension}D · ${mesh.base_cells.join(' × ')} coarse-level cells · ` +
+    `${nodes.length} scheduled operations per coarse timestep`;
+byId('metadata').append(properties(metadata));
+
+// Connect consecutive occurrences, not unique operation names or inferred dependencies.
+const flow = byId('flow');
+const buttons = nodes.map((node, i) => {
+    const button = document.createElement('button');
+    button.className = 'node';
+    button.dataset.level = node.level;
+    button.style.setProperty('--indent', `calc(${node.level} * var(--shift))`);
+    button.innerHTML = '<span class="level"></span><span><strong></strong><small></small></span><span class="index"></span>';
+    button.querySelector('.level').textContent = `L${node.level}`;
+    button.querySelector('strong').textContent = node.op;
+    button.querySelector('.index').textContent = `#${i + 1}`;
+    const labels = node.invocations.map(task => task.task_id);
+    if (node.stage != null) labels.push(`stage ${node.stage + 1}/${node.stage_count}`);
+    if (node.dt_scale != null) labels.push(`Δt × ${node.dt_scale}`);
+    button.querySelector('small').textContent = labels.join(' · ');
+    button.onclick = () => select(i);
+    flow.append(button);
+    if (i + 1 < nodes.length) {
+        flow.insertAdjacentHTML('beforeend', '<svg aria-hidden="true"><path/></svg>');
+    }
+    return button;
+});
+
+// Measure the rendered positions so the connectors follow level changes on resize.
+function drawArrows() {
+    const origin = flow.querySelector('svg')?.getBoundingClientRect().left;
+    const left = buttons.map(b => b.getBoundingClientRect().left - origin + 24);
+    flow.querySelectorAll('path').forEach((path, i) => {
+        path.setAttribute('d', `M${left[i]} 0 V10 H${left[i+1]} V20 m-4 -5 l4 5 4 -5`);
+    });
+}
+drawArrows();
+window.addEventListener('resize', drawArrows);
+
+let current;
+function select(i) {
+    hideTip();
+    if (current != null) buttons[current].removeAttribute('aria-current');
+    current = i;
+    buttons[i].setAttribute('aria-current', 'step');
+    buttons[i].scrollIntoView({block: 'nearest'});
+    const node = nodes[i];
+    byId('prev').disabled = i === 0;
+    byId('next').disabled = i === nodes.length - 1;
+    byId('position').textContent = `Node ${i + 1} of ${nodes.length}`;
+    byId('name').textContent = `${node.op} · Level ${node.level}`;
+    byId('node').replaceChildren(properties(node));
+    const ids = new Set(node.invocations.map(task => task.instance_id));
+    const parameters = metadata.parameters.filter(p => ids.has(p.instance_id));
+    byId('params').hidden = !parameters.length;
+    byId('parameters').replaceChildren(records(parameters));
+    document.querySelector('aside').scrollTop = 0;
+}
+byId('prev').onclick = () => select(current - 1);
+byId('next').onclick = () => select(current + 1);
+select(0);
+</script>
+</html>
