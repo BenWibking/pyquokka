@@ -111,7 +111,7 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
   pending_initial_plotfile_log_ = false;
   checkpoint_manager_.clear_written_paths();
   mesh_epoch_ = record.header.mesh_epoch;
-  int multiplier = 1;
+  std::int64_t multiplier = 1;
   for (std::size_t level = 0; level < level_steps_.size(); ++level) {
     level_steps_[level] = record.header.coarse_step * multiplier;
     last_regrid_steps_[level] = 0;
@@ -237,7 +237,10 @@ void RunSession::write_plotfile(SynchronizedHierarchyView const &view) {
   }
   amrex::Vector<int> steps;
   for (int level = 0; level < view.level_count(); ++level) {
-    steps.push_back(view.level_step(level));
+    if (view.level_step(level) > std::numeric_limits<int>::max()) {
+      amrex::Abort("level step exceeds the AMReX plotfile integer range");
+    }
+    steps.push_back(static_cast<int>(view.level_step(level)));
   }
   amrex::Vector<amrex::IntVect> ratios(
       static_cast<std::size_t>(std::max(0, view.level_count() - 1)),

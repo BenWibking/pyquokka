@@ -81,8 +81,8 @@ private:
   RunCallbacks callbacks_;
   std::vector<double> dt_history_;
   std::vector<std::filesystem::path> plotfiles_;
-  std::vector<int> level_steps_;
-  std::vector<int> last_regrid_steps_;
+  std::vector<std::int64_t> level_steps_;
+  std::vector<std::int64_t> last_regrid_steps_;
   int mesh_epoch_ = 0;
   int plot_interval_ = -1;
   bool pending_initial_plotfile_log_ = false;

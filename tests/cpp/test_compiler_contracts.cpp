@@ -223,6 +223,38 @@ int main() {
   };
   static_cast<void>(compile(two_level_flux_input()));
 
+  auto nested = two_level_flux_input();
+  auto &body = nested.integrator_nodes;
+  body[8].dt_divisor = 4;
+  body.insert(body.begin() + 13, node(0, NodeOp::EndSubcycle, 1));
+  body.insert(body.begin() + 10, node(0, NodeOp::EndSubcycle, 2));
+  body.insert(body.begin() + 7, node(0, NodeOp::BeginSubcycle, 2))->repeat_count = 2;
+  body.insert(body.begin() + 4, node(0, NodeOp::MaybeRegrid, 1));
+  body.insert(body.begin() + 4, node(0, NodeOp::BeginSubcycle, 1))->repeat_count = 2;
+  body.insert(body.begin() + 1, node(0, NodeOp::MaybeRegrid));
+  for (std::size_t i = 0; i < body.size(); ++i) {
+    body[i].index = static_cast<std::int64_t>(i);
+  }
+  auto structured = compile(nested);
+  assert(structured.execution_plan.bound_nodes[5].repeat_count == 2);
+  auto changed = structured.execution_plan;
+  changed.bound_nodes[5].repeat_count = 3;
+  assert(changed.sha256() != structured.plan_hash());
+  for (int count : {-1, 0, 1, 3, 1000000}) {
+    auto invalid = nested;
+    invalid.integrator_nodes[5].repeat_count = count;
+    expect_graph_failure(std::move(invalid), "repeat count");
+  }
+  auto crossed = nested;
+  crossed.integrator_nodes[14].level = 1;
+  expect_graph_failure(std::move(crossed), "expected EndSubcycle");
+  auto bad_scale = nested;
+  bad_scale.integrator_nodes[12].dt_divisor = 2;
+  expect_graph_failure(std::move(bad_scale), "subcycle depth");
+  auto control_in_loop = nested;
+  control_in_loop.integrator_nodes[13] = node(13, NodeOp::Diagnostics);
+  expect_graph_failure(std::move(control_in_loop), "expected CommitFineSubstep");
+
   auto late_coarse_average_down = two_level_flux_input();
   std::swap(late_coarse_average_down.integrator_nodes[14],
             late_coarse_average_down.integrator_nodes[15]);

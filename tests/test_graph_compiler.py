@@ -50,12 +50,11 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
         "ZeroFluxRegister",
         "FillGhosts",
         "Advance",
+        "BeginSubcycle",
         "FillPatch",
         "Advance",
         "CommitFineSubstep",
-        "FillPatch",
-        "Advance",
-        "CommitFineSubstep",
+        "EndSubcycle",
         "Reflux",
         "AverageDown",
         "Diagnostics",
@@ -69,7 +68,6 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     assert [(node.time, node.dt) for node in advances] == [
         (0.0, "dt"),
         (0.0, "dt/2"),
-        (0.0, "dt/2"),
     ]
     steering = next(
         node
@@ -80,7 +78,7 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     assert steering.canonical() == {
         "contributes": [],
         "creates": [],
-        "index": 14,
+        "index": 13,
         "kind": "SteeringSafePoint",
         "level": None,
         "metadata": {"safe_point": "AFTER_COARSE_STEP"},
@@ -103,12 +101,11 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
         "ZeroFluxRegister",
         "FillGhosts",
         "Advance",
+        "BeginSubcycle",
         "FillPatch",
         "Advance",
         "CommitFineSubstep",
-        "FillPatch",
-        "Advance",
-        "CommitFineSubstep",
+        "EndSubcycle",
         "Reflux",
         "AverageDown",
         "Diagnostics",
@@ -120,15 +117,14 @@ def test_execution_plan_binds_node_opcodes_and_time_scales(tmp_path) -> None:
     assert fill_patches[0].level == 1
     assert fill_patches[0].time_offset is None
     assert fill_patches[0].coarse_temporal_interpolation is False
-    assert fill_patches[1].time_offset is None
-    assert fill_patches[1].coarse_temporal_interpolation is False
+    assert len(fill_patches) == 1
+    assert bound[5].repeat_count == 2
     advances = [node for node in bound if node.op == "Advance"]
     assert [(node.level, node.dt_scale) for node in advances] == [
         (0, 1.0),
         (1, 0.5),
-        (1, 0.5),
     ]
-    assert [node.time_offset for node in advances] == [0.0, 0.0, 0.0]
+    assert [node.time_offset for node in advances] == [0.0, 0.0]
     assert all(node.stage_index == 0 for node in advances)
     assert all(node.stage_count == 1 for node in advances)
     assert all(node.flux_weight == 1.0 for node in advances)
@@ -276,7 +272,20 @@ def test_integrators_preserve_subcycling_and_synchronization(tmp_path, method, s
     plan = make_simulation(
         tmp_path, max_level=max_level, integrator=f"org.pyquokka.integrator:{method}"
     ).compile().execution_plan
-    nodes = plan.bound_nodes
+    # Independently expand only these small plans to compare with the original
+    # unrolled traces, including nested commits and coarse/fine synchronization.
+    nodes = []
+    loops = []
+    for node in plan.bound_nodes:
+        if node.op == "BeginSubcycle":
+            loops.append((node, len(nodes)))
+        elif node.op == "EndSubcycle":
+            begin, index = loops.pop()
+            assert begin.level == node.level and begin.repeat_count == 2
+            nodes.extend(nodes[index:])
+        else:
+            nodes.append(node)
+    assert not loops
     symbols = {"Advance": "A", "CommitFineSubstep": "C", "Reflux": "R", "AverageDown": "D"}
     actual = [f"{symbols[node.op]}{node.level}" for node in nodes
               if node.op in symbols and (node.op != "Advance" or node.stage_index == 0)]
@@ -295,7 +304,7 @@ def test_integrators_preserve_subcycling_and_synchronization(tmp_path, method, s
 
 
 @pytest.mark.parametrize("method", ["subcycled_forward_euler", "ssprk2"])
-@pytest.mark.parametrize("key,value", [("max_level", 3), ("refinement_ratio", 4),
+@pytest.mark.parametrize("key,value", [("max_level", 21), ("refinement_ratio", 4),
                                        ("subcycling", False)])
 def test_shared_amr_schedule_rejects_unsupported_hierarchies(tmp_path, monkeypatch,
                                                            method, key, value):
@@ -304,3 +313,29 @@ def test_shared_amr_schedule_rejects_unsupported_hierarchies(tmp_path, monkeypat
     request["mesh"][key] = value
     with pytest.raises(RuntimeError, match="native integrator rejected the requested hierarchy"):
         compile_graph(request)
+
+
+@pytest.mark.parametrize("method,stages", [("subcycled_forward_euler", 1), ("ssprk2", 2)])
+@pytest.mark.parametrize("depth", [3, 10, 19, 20])
+def test_deep_subcycles_have_linear_static_size(tmp_path, method, stages, depth):
+    compiled = make_simulation(
+        tmp_path, max_level=depth, integrator=f"org.pyquokka.integrator:{method}"
+    ).compile()
+    resolved = compiled.resolved_plan.nodes
+    bound = compiled.execution_plan.bound_nodes
+    assert len(resolved) == len(bound) == 6 + stages + (8 + stages) * depth
+    assert [n.kind for n in resolved] == [n.op for n in bound]
+    assert [n.repeat_count for n in resolved] == [n.repeat_count for n in bound]
+    assert [n.level for n in bound if n.op == "BeginSubcycle"] == list(range(1, depth + 1))
+    assert [n.level for n in bound if n.op == "EndSubcycle"] == list(range(depth, 0, -1))
+    assert [n.dt_scale for n in bound if n.op == "Advance"] == [
+        2.0 ** -level for level in range(depth + 1) for _ in range(stages)
+    ]
+    canonical = compiled.execution_plan.canonical()["bound_nodes"]
+    assert [n["repeat_count"] for n in canonical if n["op"] == "BeginSubcycle"] == [2] * depth
+    assert hashlib.sha256(canonical_plan_json(compiled).encode()).hexdigest() == compiled.plan_hash
+
+
+def test_refined_index_overflow_rejected_before_mesh_allocation(tmp_path):
+    with pytest.raises(ContractError, match="integer index range"):
+        make_simulation(tmp_path, max_level=20, cells=2048).compile()

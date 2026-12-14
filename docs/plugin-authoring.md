@@ -264,6 +264,8 @@ Use `schedule.subcycled_amr(ExplicitMethod::forward_euler())` or
 callback to select stage algebra while sharing the supported AMR schedule.
 Custom `ExplicitMethod` stages use the same entry point. The builder takes its
 hierarchy configuration from the callback's `IntegratorContext` and supports
-zero to two fine levels with ratio-two subcycling. It emits the complete coarse
-step, including synchronization, diagnostics, steering, and checkpoint ordering;
+zero to twenty fine levels with ratio-two subcycling. Each nested child step
+is stored once between `BeginSubcycle` and `EndSubcycle` with a fixed repeat
+count of two. The builder emits the complete coarse step, including
+synchronization, diagnostics, steering, and checkpoint ordering;
 do not append another coarse-step wrapper around this call.

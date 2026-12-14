@@ -16,7 +16,7 @@ from .helpers import make_simulation
 
 @pytest.mark.parametrize("integrator", ["org.pyquokka.integrator:subcycled_forward_euler",
                                         "org.pyquokka.integrator:ssprk2"])
-@pytest.mark.parametrize("max_level", [1, 2])
+@pytest.mark.parametrize("max_level", [1, 2, 3])
 def test_subcycling_reflux_steering_and_restart(tmp_path: Path, integrator: str,
                                               max_level: int) -> None:
     options = {"steering": True, "integrator": integrator, "max_level": max_level}

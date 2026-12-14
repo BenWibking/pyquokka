@@ -26,6 +26,8 @@ enum class ScheduleNodeKind : std::uint8_t {
   steering_safe_point,
   optional_checkpoint,
   commit_coarse_step,
+  begin_subcycle,
+  end_subcycle,
 };
 
 enum class TimePoint : std::uint8_t { none, start, midpoint, end };
@@ -43,6 +45,7 @@ struct ScheduleNode {
   amrex::Real input_weight = 1.0;
   amrex::Real rhs_weight = 1.0;
   amrex::Real flux_weight = 1.0;
+  int repeat_count = 0;
 };
 
 class Timestep {
@@ -114,10 +117,10 @@ public:
   ScheduleBuilder(ScheduleBuilder const &) = delete;
   ScheduleBuilder &operator=(ScheduleBuilder const &) = delete;
 
-  // Expand one synchronized, ratio-two AMR coarse step. The method supplies
+  // Describe one synchronized, ratio-two AMR coarse step. The method supplies
   // only level-local stage algebra; this builder owns the AMR lifecycle.
   ScheduleBuilder &subcycled_amr(ExplicitMethod const &method) {
-    if (context_.max_level() < 0 || context_.max_level() > 2 ||
+    if (context_.max_level() < 0 || context_.max_level() > 20 ||
         context_.refinement_ratio() != 2 || !context_.subcycling()) {
       throw std::invalid_argument("unsupported AMR hierarchy");
     }
@@ -134,10 +137,11 @@ public:
       }
       integrate(level, timestep, method);
       if (level < context_.max_level()) {
-        for (int substep = 0; substep < context_.refinement_ratio(); ++substep) {
-          self(self, level + 1,
-               timestep.refined_by(context_.refinement_ratio()));
-        }
+        // Store one child step, not one copy per dynamic invocation.
+        append(ScheduleNodeKind::begin_subcycle, level + 1);
+        nodes_.back().repeat_count = context_.refinement_ratio();
+        self(self, level + 1, timestep.refined_by(context_.refinement_ratio()));
+        append(ScheduleNodeKind::end_subcycle, level + 1);
         reflux(level).average_down(level);
       }
       if (level > 0) {

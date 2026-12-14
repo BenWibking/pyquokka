@@ -127,6 +127,8 @@ TimestepSelection StepExecutor::select_timestep(
     hierarchy.old_state(level).FillBoundary(
         hierarchy.geometry(level).periodicity());
   }
+  // Selection samples synchronized input once per static level step. Repeating
+  // a loop here would only reevaluate identical constraints before evolution.
   for (auto const &node : plan.bound_nodes) {
     if (node.op != compiler::NodeOp::Advance || node.stage_index != 0 ||
         !node.dt_scale) {
@@ -162,8 +164,8 @@ TimestepSelection StepExecutor::select_timestep(
 
 std::uint64_t StepExecutor::execute_coarse_step(
     compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
-    ParameterStore const &parameters, std::vector<int> &level_steps,
-    std::vector<int> &last_regrid_steps, double dt, int next_step,
+    ParameterStore const &parameters, std::vector<std::int64_t> &level_steps,
+    std::vector<std::int64_t> &last_regrid_steps, double dt, int next_step,
     double next_time, StepCallbacks const &callbacks, RunProfile *profile) {
   using compiler::NodeOp;
   std::uint64_t cell_updates = 0;
@@ -191,8 +193,48 @@ std::uint64_t StepExecutor::execute_coarse_step(
                                      level_steps, true);
   };
 
-  for (auto const &node : plan.bound_nodes) {
+  struct Subcycle {
+    std::size_t begin;
+    int remaining;
+  };
+  std::vector<Subcycle> loops;
+  loops.reserve(hierarchy.maximum_level());
+  auto const &nodes = plan.bound_nodes;
+  for (std::size_t pc = 0; pc < nodes.size(); ++pc) {
+    auto const &node = nodes[pc];
     switch (node.op) {
+    case NodeOp::BeginSubcycle: {
+      if (node.level != static_cast<int>(loops.size()) + 1 ||
+          node.level > hierarchy.maximum_level() || node.repeat_count != 2) {
+        amrex::Abort("invalid subcycle level or repeat count");
+      }
+      // Regridding may have changed the active depth since the last iteration.
+      // Bypass the whole inactive subtree, not just its individual operations.
+      if (node.level >= hierarchy.level_count()) {
+        while (++pc < nodes.size() && !(nodes[pc].op == NodeOp::EndSubcycle &&
+                                        nodes[pc].level == node.level)) {
+        }
+        if (pc == nodes.size()) {
+          amrex::Abort("missing end of inactive subcycle");
+        }
+        break;
+      }
+      // Start each pair on its parent's clock rather than accumulating up to
+      // 2^20 floating-point additions across the entire coarse step.
+      level_time[node.level] = level_time[node.level - 1];
+      loops.push_back({pc, node.repeat_count});
+      break;
+    }
+    case NodeOp::EndSubcycle:
+      if (loops.empty() || nodes[loops.back().begin].level != node.level) {
+        amrex::Abort("unmatched end of subcycle");
+      }
+      if (--loops.back().remaining > 0) {
+        pc = loops.back().begin; // The for-loop increment enters the body.
+      } else {
+        loops.pop_back();
+      }
+      break;
     case NodeOp::BeginCoarseStep:
       break;
     case NodeOp::MaybeRegrid: {
@@ -429,6 +471,9 @@ std::uint64_t StepExecutor::execute_coarse_step(
       break;
     }
     }
+  }
+  if (!loops.empty()) {
+    amrex::Abort("unterminated subcycle");
   }
   return cell_updates;
 }

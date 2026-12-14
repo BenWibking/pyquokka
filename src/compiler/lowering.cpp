@@ -129,6 +129,7 @@ bind_nodes(std::vector<ResolvedNode> const &nodes,
   for (auto const &node : nodes) {
     BoundNode bound;
     bound.op = node.op;
+    bound.repeat_count = node.repeat_count;
     if (node.op == NodeOp::Advance) {
       bound.invocations = bind_invocations("operator", instances, storage);
       bound.stage_index = node.stage_index;

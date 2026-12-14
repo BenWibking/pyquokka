@@ -44,7 +44,7 @@ ValidatedContracts validate_contracts(CompileInput const &input);
 
 void validate_schedule(std::vector<ResolvedNode> const &nodes,
                        std::vector<ComponentInstance> const &instances,
-                       int max_level);
+                       MeshConfiguration const &mesh);
 
 std::vector<StorageBinding>
 plan_storage(std::vector<ComponentInstance> const &instances,

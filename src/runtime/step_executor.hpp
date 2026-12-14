@@ -66,8 +66,8 @@ public:
   std::uint64_t execute_coarse_step(compiler::ExecutionPlan const &plan,
                                     AmrHierarchy &hierarchy,
                                     ParameterStore const &parameters,
-                                    std::vector<int> &level_steps,
-                                    std::vector<int> &last_regrid_steps,
+                                    std::vector<std::int64_t> &level_steps,
+                                    std::vector<std::int64_t> &last_regrid_steps,
                                     double dt, int next_step, double next_time,
                                     StepCallbacks const &callbacks,
                                     RunProfile *profile = nullptr);

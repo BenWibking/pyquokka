@@ -25,6 +25,7 @@ button:disabled { opacity: .45; cursor: default }
         border-left: 4px solid var(--ink); overflow-wrap: anywhere }
 .node[data-level="1"] { --ink: #087663 }
 .node[data-level="2"] { --ink: #844bb3 }
+.node.loop { --ink: #925306; border-style: dashed; background: #fff8ec }
 .node[aria-current] { outline: 2px solid var(--ink); background: white; box-shadow: 0 4px 12px #1939581a }
 .level { color: var(--ink); font-weight: bold }
 .index { margin-left: auto; color: #53657a; font-variant-numeric: tabular-nums }
@@ -101,6 +102,7 @@ const fieldHelp = {
     level: 'AMR level for this operation. Level 0 is the coarse grid; higher levels are finer.',
     invocations: 'Component Tasks bound to this operation. A runtime operation can have no Tasks.',
     stage: 'Position of this Runge–Kutta stage within the level step. Index 0 is the first stage.',
+    repeat_count: 'Number of fine substeps per parent step. If this fine level is inactive, the runtime skips the entire loop.',
     stage_count: 'Number of Runge–Kutta stages in one step on this level.',
     dt_scale: 'Multiply the coarse timestep by this factor to get the level timestep. For example, 0.5 means half a coarse timestep.',
     time_offset: 'When to evaluate this stage, measured from the start of the current level step in units of its timestep. 0 means the start and 1 means the end.',
@@ -143,6 +145,8 @@ const fieldHelp = {
 };
 
 const operationHelp = {
+    BeginSubcycle: 'Starts a bounded loop over one fine-level step, including any nested subcycles. The body appears only once in the plan.',
+    EndSubcycle: 'Repeats the matching subcycle body until all substeps are complete, then continues with parent synchronization.',
     BeginCoarseStep: 'Marks the start of one coarse timestep.',
     MaybeRegrid: 'Checks whether it is time to rebuild finer grids on this level.',
     ZeroFluxRegister: 'Clears the accumulated coarse–fine flux mismatch before the next advance.',
@@ -276,22 +280,45 @@ function records(items) {
 }
 
 const mesh = metadata.mesh;
+// Count dynamic operations without expanding any loop or simulating a mesh.
+const repeats = [];
+let multiplier = 1, operations = 0;
+for (const node of nodes) {
+    if (node.op === 'BeginSubcycle') {
+        repeats.push(node.repeat_count);
+        multiplier *= node.repeat_count;
+    } else if (node.op === 'EndSubcycle') {
+        multiplier /= repeats.pop();
+    } else {
+        operations += multiplier;
+    }
+}
+const looped = nodes.some(node => node.op === 'BeginSubcycle');
+const counts = looped ? `${nodes.length} plan nodes · up to ${operations.toLocaleString()} scheduled operations`
+                      : `${operations} scheduled operations`;
 byId('summary').textContent = `${mesh.dimension}D · ${mesh.base_cells.join(' × ')} coarse-level cells · ` +
-    `${nodes.length} scheduled operations per coarse timestep`;
+    `${counts} per coarse timestep`;
+if (looped) {
+    document.querySelector('header > small').textContent =
+        'Arrows follow plan order. Each subcycle body is shown once. Select a node to inspect it.';
+}
 byId('metadata').append(properties(metadata));
 
-// Connect consecutive occurrences, not unique operation names or inferred dependencies.
+// Connect consecutive static nodes; keep deep hierarchies within the column.
 const flow = byId('flow');
 const buttons = nodes.map((node, i) => {
     const button = document.createElement('button');
     button.className = 'node';
     button.dataset.level = node.level;
-    button.style.setProperty('--indent', `calc(${node.level} * var(--shift))`);
+    const indentLimit = 30 * node.level / Math.max(1, mesh.max_level);
+    button.style.setProperty('--indent', `min(${node.level} * var(--shift), ${indentLimit}%)`);
+    if (node.op === 'BeginSubcycle' || node.op === 'EndSubcycle') button.classList.add('loop');
     button.innerHTML = '<span class="level"></span><span><strong></strong><small></small></span><span class="index"></span>';
     button.querySelector('.level').textContent = `L${node.level}`;
     button.querySelector('strong').textContent = node.op;
     button.querySelector('.index').textContent = `#${i + 1}`;
     const labels = node.invocations.map(task => task.task_id);
+    if (node.op === 'BeginSubcycle') labels.push(`Repeat × ${node.repeat_count} per parent step`);
     if (node.stage != null) labels.push(`stage ${node.stage + 1}/${node.stage_count}`);
     if (node.dt_scale != null) labels.push(`Δt × ${node.dt_scale}`);
     button.querySelector('small').textContent = labels.join(' · ');
