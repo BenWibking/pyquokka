@@ -59,6 +59,7 @@ void RunSession::initialize() try {
   step_executor_.clear_scratch();
   dt_history_.clear();
   plotfiles_.clear();
+  pending_initial_plotfile_log_ = false;
   checkpoint_manager_.clear_written_paths();
   mesh_epoch_ = plan_.mesh_epoch;
   std::fill(level_steps_.begin(), level_steps_.end(), 0);
@@ -69,6 +70,10 @@ void RunSession::initialize() try {
     if (node.op == compiler::NodeOp::Diagnostics) {
       diagnostics_.record(node.invocations, view, parameters_);
     }
+  }
+  if (plot_interval_ > 0) {
+    write_plotfile(view);
+    pending_initial_plotfile_log_ = true;
   }
 } catch (std::exception const &error) {
   amrex::Abort(std::string("PyQuokka initialization failed: ") + error.what());
@@ -103,6 +108,7 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
   step_executor_.clear_scratch();
   dt_history_.clear();
   plotfiles_.clear();
+  pending_initial_plotfile_log_ = false;
   checkpoint_manager_.clear_written_paths();
   mesh_epoch_ = record.header.mesh_epoch;
   int multiplier = 1;
@@ -267,6 +273,10 @@ RunOutcome RunSession::run(double stop_time, int start_step,
   logger_.reset_progress();
   logger_.log_run_start(plan_, hierarchy_, output_directory_, plan_hash_,
                         plot_interval_, start_step, start_time, stop_time);
+  if (pending_initial_plotfile_log_ && !plotfiles_.empty()) {
+    logger_.log_plotfile(plotfiles_.front(), 0, 0.0);
+    pending_initial_plotfile_log_ = false;
+  }
   auto const run_start_clock = std::chrono::steady_clock::now();
   std::uint64_t total_cell_updates = 0;
   RunProfile profile;
