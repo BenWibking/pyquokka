@@ -727,7 +727,12 @@ int main(int argc, char **argv) {
     if (failure_case.empty()) {
       auto read_hierarchy = make_hierarchy();
       read_hierarchy.initialize_from_scratch(0.0);
-      // Working slots must not leak into initialization diagnostics.
+      std::vector<pyquokka::runtime::LocalLevelSummary> initial_expected;
+      for (int level = 0; level < read_hierarchy.level_count(); ++level) {
+        initial_expected.push_back(pyquokka::runtime::local_summary(
+            read_hierarchy.old_state(level), level));
+      }
+      // Working slots must not leak into initialization diagnostics or plotfiles.
       for (int level = 0; level < read_hierarchy.level_count(); ++level)
         read_hierarchy.new_state(level).setVal(99.0);
       auto read_session = make_session(
@@ -744,12 +749,27 @@ int main(int argc, char **argv) {
             std::abs(read_result.diagnostics[diagnostic + 2].values.at("mass") -
                      1.024) < 1.e-12);
       }
-      assert(read_result.plotfiles.size() == 1);
+      assert(read_result.plotfiles.size() == 2);
+      assert(read_result.plotfiles[0].filename() == "plt00000");
+      assert(read_result.plotfiles[1].filename() == "plt00001");
       for (int level = 0; level < read_hierarchy.level_count(); ++level) {
+        amrex::MultiFab initial_saved;
+        amrex::VisMF::Read(
+            initial_saved,
+            (read_result.plotfiles[0] / ("Level_" + std::to_string(level)) /
+             "Cell")
+                .string());
+        auto const initial_actual =
+            pyquokka::runtime::local_summary(initial_saved, level);
+        assert(initial_actual.checksum_sum ==
+               initial_expected[static_cast<std::size_t>(level)].checksum_sum);
+        assert(initial_actual.checksum_xor ==
+               initial_expected[static_cast<std::size_t>(level)].checksum_xor);
+
         auto const expected = pyquokka::runtime::local_summary(
             read_hierarchy.old_state(level), level);
         for (auto const &path :
-             {read_result.plotfiles[0] / ("Level_" + std::to_string(level)) /
+             {read_result.plotfiles[1] / ("Level_" + std::to_string(level)) /
                   "Cell",
               read_result.checkpoints[0] / ("Level_" + std::to_string(level)) /
                   "CellState_old"}) {
@@ -764,6 +784,8 @@ int main(int argc, char **argv) {
       // A fresh diagnostic batch after commit must read the same valid cells.
       read_session.initialize();
       auto const unchanged = read_session.run(0.012, 0, 0.012);
+      assert(unchanged.plotfiles.size() == 1);
+      assert(unchanged.plotfiles[0].filename() == "plt00000");
       assert(unchanged.state.levels.size() == read_result.state.levels.size());
       for (std::size_t level = 0; level < unchanged.state.levels.size();
            ++level)

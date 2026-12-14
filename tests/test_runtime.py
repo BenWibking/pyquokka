@@ -177,8 +177,9 @@ def test_diagnostic_batches_follow_regridded_layouts(tmp_path, integrator):
     before, after = [load_checkpoint(path, simulation=simulation, compiled=simulation.compile())
                      for path in result.checkpoints]
     assert before["fine_bounds"] != after["fine_bounds"]
-    assert len(result.plotfiles) == result.coarse_steps
-    for step, plotfile in enumerate(result.plotfiles, start=1):
+    assert len(result.plotfiles) == result.coarse_steps + 1
+    for step, plotfile in enumerate(result.plotfiles):
+        assert plotfile.name == f"plt{step:05d}"
         header = (plotfile / "Header").read_text().splitlines()
         assert header[0] == "HyperCLaw-V1.1"
         # After the variable names, geometry and domains comes the per-level
@@ -300,3 +301,61 @@ def test_dynamic_regrid_restart_equivalence_and_mesh_epoch(tmp_path: Path) -> No
         for line in (restarted_dir / "diagnostics.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert log_lines == restarted.diagnostics
+
+
+def test_initial_condition_plotfile_behavior(tmp_path: Path) -> None:
+    import math
+    import numpy as np
+    from pyquokka import _testing_1d
+
+    # When plotfiles are enabled, plt00000 is always written at t=0 even if
+    # the run finishes before plot_interval steps.
+    enabled_dir = tmp_path / "enabled"
+    simulation = make_simulation(enabled_dir, cells=32, max_level=0)
+    simulation.plot_interval = 100
+    result = simulation.run(stop_time=0.05)
+    assert 0 < result.coarse_steps < 100
+    assert [path.name for path in result.plotfiles] == ["plt00000"]
+    header = (result.plotfiles[0] / "Header").read_text().splitlines()
+    variables = int(header[1])
+    assert float(header[variables + 3]) == 0.0
+    assert list(map(int, header[variables + 9].split())) == [0]
+    plot_data = _testing_1d.read_plotfile(str(result.plotfiles[0]))
+    x = (np.arange(32) + 0.5) / 32.0
+    expected_ic = 1.0 + 0.1 * np.sin(2.0 * math.pi * x)
+    np.testing.assert_allclose(
+        plot_data["org.pyquokka.test.advected_scalar.cell_average@1"][0],
+        expected_ic,
+        rtol=0.0,
+        atol=1e-14,
+    )
+
+    # When plotfile output is off, no initial plotfile is written.
+    disabled_dir = tmp_path / "disabled"
+    disabled = make_simulation(disabled_dir, cells=32, max_level=0)
+    disabled_result = disabled.run(stop_time=0.05)
+    assert disabled_result.plotfiles == []
+    assert not (disabled_dir / "plt00000").exists()
+
+    # On restart, do not write an initial-condition plotfile or duplicate the checkpoint step.
+    first_dir = tmp_path / "restart_first"
+    first_sim = make_simulation(first_dir, cells=32, max_level=0)
+    first_sim.plot_interval = 2
+
+    @first_sim.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def checkpoint_at_two(status):
+        if status.coarse_step == 2:
+            return [qk.RequestCheckpoint(), qk.RequestStop()]
+        return []
+
+    first_res = first_sim.run(stop_time=0.15)
+    assert [path.name for path in first_res.plotfiles] == ["plt00000", "plt00002"]
+
+    restarted_dir = tmp_path / "restart_second"
+    restarted_sim = make_simulation(restarted_dir, cells=32, max_level=0)
+    restarted_sim.plot_interval = 2
+    restarted_res = restarted_sim.run(stop_time=0.15, restart=first_res.checkpoints[0])
+    assert restarted_res.coarse_steps >= 4
+    assert all(path.name not in ("plt00000", "plt00002") for path in restarted_res.plotfiles)
+    assert restarted_res.plotfiles[0].name == "plt00004"
+    assert not (restarted_dir / "plt00000").exists()
