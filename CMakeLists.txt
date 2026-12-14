@@ -184,6 +184,7 @@ foreach(dim IN LISTS PYQUOKKA_SPACEDIM)
     src/runtime/mpi_codec.cpp
     src/runtime/parameter_store.cpp
     src/runtime/component_catalog.cpp
+    src/runtime/run_logger.cpp
     src/runtime/runtime_environment.cpp
     src/runtime/step_executor.cpp)
   add_library(PyQuokka::Core_${suffix} ALIAS ${core})

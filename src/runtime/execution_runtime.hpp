@@ -8,9 +8,11 @@
 #include "graph.hpp"
 #include "hierarchy_summary.hpp"
 #include "parameter_store.hpp"
+#include "run_logger.hpp"
 #include "step_executor.hpp"
 #include "synchronized_hierarchy.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -35,6 +37,9 @@ struct RunOutcome {
   std::vector<SteeringEvent> steering_log;
   std::vector<std::filesystem::path> checkpoints;
   std::vector<std::filesystem::path> plotfiles;
+  double wall_time_seconds = 0.0;
+  std::uint64_t cell_updates = 0;
+  bool stopped_by_steering = false;
 };
 
 class RunSession {
@@ -43,7 +48,8 @@ public:
              std::filesystem::path output_directory,
              compiler::Value::Object software_manifest,
              compiler::Value::Object simulation_plan, std::string plan_hash,
-             RunCallbacks callbacks, int plot_interval = -1);
+             RunCallbacks callbacks, int plot_interval = -1,
+             RunLogConfig log_config = {});
 
   void initialize();
   std::pair<int, double> restore(std::filesystem::path const &checkpoint);
@@ -79,6 +85,7 @@ private:
   std::vector<int> last_regrid_steps_;
   int mesh_epoch_ = 0;
   int plot_interval_ = -1;
+  RunLogger logger_;
 };
 
 } // namespace pyquokka::runtime

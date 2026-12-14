@@ -45,6 +45,9 @@ class RunResult:
     steering_log: list[dict[str, Any]]
     checkpoints: list[Path]
     plotfiles: list[Path]
+    wall_time_seconds: float = 0.0
+    cell_updates: int = 0
+    stopped_by_steering: bool = False
 
 
 class ExecutionRuntime:
@@ -56,9 +59,10 @@ class ExecutionRuntime:
         self._session = None
         self._environment = None
 
-    def _start_amrex(self) -> None:
+    def _start_amrex(self, *, enable_profiler: bool = False) -> None:
         self._environment = self.compiled.backend.RuntimeEnvironment(
-            self.compiled.execution_plan.mesh.max_grid_size
+            self.compiled.execution_plan.mesh.max_grid_size,
+            enable_profiler=enable_profiler,
         )
 
     def _create_amrex_hierarchy(self, *, initialize: bool) -> None:
@@ -68,7 +72,31 @@ class ExecutionRuntime:
         if initialize:
             self._amr_core.init_from_scratch(0.0)
 
-    def _make_session(self):
+    def _case_label(self) -> str:
+        explicit = getattr(self.simulation, "_case_label", None)
+        if explicit:
+            return str(explicit)
+        script_path = self.simulation._script_path
+        if script_path is None:
+            return ""
+        try:
+            return str(script_path.relative_to(Path.cwd()))
+        except ValueError:
+            return str(script_path)
+
+    def _integrator_id(self) -> str:
+        for spec in self.simulation._component_specs:
+            if spec.role == "integrator":
+                return spec.component_id
+        return ""
+
+    def _make_session(
+        self,
+        *,
+        log_level: str = "normal",
+        log_interval: int | None = None,
+        enable_profile: bool = False,
+    ):
         manifest, plan = checkpoint_identity(
             self.simulation, self.compiled
         )
@@ -82,6 +110,11 @@ class ExecutionRuntime:
             simulation_plan=plan,
             plan_hash=self.compiled.plan_hash,
             plot_interval=(self.simulation.plot_interval or -1),
+            log_level=log_level,
+            log_interval=(log_interval or 0),
+            case_label=self._case_label(),
+            integrator_id=self._integrator_id(),
+            enable_profile=enable_profile,
         )
 
     @staticmethod
@@ -110,6 +143,9 @@ class ExecutionRuntime:
             steering_log=list(outcome["steering_log"]),
             checkpoints=[Path(path) for path in outcome["checkpoints"]],
             plotfiles=[Path(path) for path in outcome["plotfiles"]],
+            wall_time_seconds=float(outcome["wall_time_seconds"]),
+            cell_updates=int(outcome["cell_updates"]),
+            stopped_by_steering=bool(outcome["stopped_by_steering"]),
         )
 
     def _shutdown_amrex(self) -> None:
@@ -121,11 +157,23 @@ class ExecutionRuntime:
             self._environment.close()
             self._environment = None
 
-    def run(self, *, stop_time: float, restart: str | Path | None = None) -> RunResult:
-        self._start_amrex()
+    def run(
+        self,
+        *,
+        stop_time: float,
+        restart: str | Path | None = None,
+        log_level: str = "normal",
+        log_interval: int | None = None,
+        profile: bool = False,
+    ) -> RunResult:
+        self._start_amrex(enable_profiler=profile)
         try:
             self._create_amrex_hierarchy(initialize=(restart is None))
-            self._session = self._make_session()
+            self._session = self._make_session(
+                log_level=log_level,
+                log_interval=log_interval,
+                enable_profile=profile,
+            )
             if restart is None:
                 self._session.initialize()
                 start_step, start_time = 0, 0.0

@@ -39,7 +39,9 @@ public:
                    nb::dict components, nb::tuple steering_handlers,
                    std::string output_directory, nb::dict software_manifest,
                    nb::dict simulation_plan, std::string plan_hash,
-                   int plot_interval)
+                   int plot_interval, std::string log_level, int log_interval,
+                   std::string case_label, std::string integrator_id,
+                   bool enable_profile)
       : amr_core_(std::move(amr_core)), components_(std::move(components)),
         steering_handlers_(std::move(steering_handlers)) {
     auto steering = nb::module_::import_("pyquokka.steering");
@@ -55,13 +57,20 @@ public:
                                          std::string_view safe_point) {
       return steering_commands(step, time, safe_point);
     };
+    runtime::RunLogConfig log_config;
+    log_config.level = runtime::parse_log_level(log_level);
+    log_config.step_interval = log_interval;
+    log_config.case_label = std::move(case_label);
+    log_config.integrator_id = std::move(integrator_id);
+    log_config.enable_profile = enable_profile;
     session_ = std::make_unique<runtime::RunSession>(
         plan,
         nb::cast<runtime::AmrHierarchy &>(amr_core_.attr("_native_hierarchy")),
         std::move(output_directory),
         object_from_python(software_manifest, "software manifest", "runtime"),
         object_from_python(simulation_plan, "simulation plan", "runtime"),
-        std::move(plan_hash), std::move(callbacks), plot_interval);
+        std::move(plan_hash), std::move(callbacks), plot_interval,
+        std::move(log_config));
   }
 
   void initialize() { session_->initialize(); }
@@ -186,6 +195,9 @@ private:
       plotfiles.append(path.string());
     }
     result["plotfiles"] = std::move(plotfiles);
+    result["wall_time_seconds"] = outcome.wall_time_seconds;
+    result["cell_updates"] = outcome.cell_updates;
+    result["stopped_by_steering"] = outcome.stopped_by_steering;
     return result;
   }
 
@@ -205,11 +217,14 @@ void bind_native_execution(nb::module_ &module) {
   nb::class_<PythonRunSession>(module, "RunSession")
       .def(nb::init<compiler::ExecutionPlan const &, nb::object, nb::dict,
                     nb::tuple, std::string, nb::dict, nb::dict, std::string,
-                    int>(),
+                    int, std::string, int, std::string, std::string, bool>(),
            nb::arg("plan"), nb::arg("amr_core"), nb::arg("components"),
            nb::arg("steering_handlers"), nb::arg("output_directory"),
            nb::arg("software_manifest"), nb::arg("simulation_plan"),
            nb::arg("plan_hash"), nb::arg("plot_interval") = -1,
+           nb::arg("log_level") = "normal", nb::arg("log_interval") = 0,
+           nb::arg("case_label") = "", nb::arg("integrator_id") = "",
+           nb::arg("enable_profile") = false,
            // nanobind counts self as constructor argument 1, so the plan
            // is argument 2; the session pins it for its lifetime.
            nb::keep_alive<1, 2>())

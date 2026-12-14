@@ -8,7 +8,8 @@
 
 namespace pyquokka::runtime {
 
-RuntimeEnvironment::RuntimeEnvironment(int max_grid_size) {
+RuntimeEnvironment::RuntimeEnvironment(int max_grid_size,
+                                       bool enable_profiler) {
   if (amrex::Initialized()) {
     saved_throw_exception_ = amrex::system::throw_exception;
     saved_error_handler_ = amrex::system::error_handler;
@@ -28,7 +29,8 @@ RuntimeEnvironment::RuntimeEnvironment(int max_grid_size) {
   std::vector<std::string> arguments{
       "pyquokka",
       "amrex.verbose=0",
-      "tiny_profiler.enabled=0",
+      enable_profiler ? "tiny_profiler.enabled=1" : "tiny_profiler.enabled=0",
+      enable_profiler ? "tiny_profiler.v=1" : "tiny_profiler.v=0",
       "amrex.throw_exception=0",
       "amrex.signal_handling=0",
       "amr.max_grid_size=" + std::to_string(max_grid_size),

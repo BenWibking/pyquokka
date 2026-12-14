@@ -12,6 +12,7 @@
 #include <AMReX_DistributionMapping.H>
 #include <AMReX_MultiFab.H>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -19,31 +20,57 @@
 
 namespace pyquokka::runtime {
 
+struct PhaseTiming {
+  std::uint64_t calls = 0;
+  double seconds = 0.0;
+};
+
+struct RunProfile {
+  bool enabled = false;
+  PhaseTiming select_timestep;
+  PhaseTiming regrid;
+  PhaseTiming fill_ghosts;
+  PhaseTiming advance;
+  PhaseTiming reflux_and_average_down;
+  PhaseTiming diagnostics_and_io;
+  PhaseTiming steering;
+  PhaseTiming checkpoint;
+  PhaseTiming commit;
+};
+
+struct TimestepSelection {
+  double dt = 0.0;
+  std::string limiting_instance;
+  int limiting_level = 0;
+  bool hit_stop_time = false;
+};
+
 struct StepCallbacks {
   std::function<void(std::vector<compiler::InvocationBinding> const &,
                      SynchronizedHierarchyView const &)>
       on_diagnostics;
   std::function<void(int, double, std::string const &)> on_steering;
   std::function<void(SynchronizedHierarchyView const &)> on_checkpoint;
-  std::function<void()> on_regrid;
+  std::function<void(int)> on_regrid;
 };
 
 class StepExecutor {
 public:
   void clear_scratch() noexcept;
 
-  [[nodiscard]] double select_timestep(compiler::ExecutionPlan const &plan,
-                                       AmrHierarchy &hierarchy,
-                                       ParameterStore const &parameters,
-                                       double time, double stop_time) const;
+  [[nodiscard]] TimestepSelection
+  select_timestep(compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
+                  ParameterStore const &parameters, double time,
+                  double stop_time) const;
 
-  void execute_coarse_step(compiler::ExecutionPlan const &plan,
-                           AmrHierarchy &hierarchy,
-                           ParameterStore const &parameters,
-                           std::vector<int> &level_steps,
-                           std::vector<int> &last_regrid_steps, double dt,
-                           int next_step, double next_time,
-                           StepCallbacks const &callbacks);
+  std::uint64_t execute_coarse_step(compiler::ExecutionPlan const &plan,
+                                    AmrHierarchy &hierarchy,
+                                    ParameterStore const &parameters,
+                                    std::vector<int> &level_steps,
+                                    std::vector<int> &last_regrid_steps,
+                                    double dt, int next_step, double next_time,
+                                    StepCallbacks const &callbacks,
+                                    RunProfile *profile = nullptr);
 
 private:
   struct LevelScratch {

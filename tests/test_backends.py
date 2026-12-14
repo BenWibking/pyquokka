@@ -38,7 +38,7 @@ def test_case_selects_one_backend_and_checkpoint_reopens_it(
     monkeypatch.setenv("PYQUOKKA_SPACEDIM", str(3 - dimension))
     monkeypatch.setenv("PYQUOKKA_TEST_DIMENSION", str(dimension))
     case = Path(__file__).with_name("backend_case.py")
-    assert cli("run", str(case), cwd=tmp_path)["coarse_steps"] == 1
+    assert cli("run", "--json", str(case), cwd=tmp_path)["coarse_steps"] == 1
     checkpoint = tmp_path / "chk00001"
     verified = cli("checkpoint", "verify", str(checkpoint), cwd=tmp_path)
     manifest = verified["manifest"]
