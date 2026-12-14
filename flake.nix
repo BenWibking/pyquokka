@@ -382,6 +382,7 @@
               echo "PyQuokka dev shell (AMReX ${amrex.version}, MPICH ${mpi.version}, Python ${python.version})"
               echo "  Build: make (1D + 2D), make 1d or make 2d"
               echo "  Test:  python -m pytest -q"
+              echo "  Docs:  mdbook serve --open"
             '';
           };
 
