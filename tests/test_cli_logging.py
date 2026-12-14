@@ -71,6 +71,9 @@ def test_cli_run_default_human_logs(tmp_path: Path) -> None:
     assert "Stepper:   org.pyquokka.integrator:subcycled_forward_euler" in out
     assert "Diag:      org.pyquokka.diagnostic:conserved_mass" in out
     assert "Output:    out (plot_interval=2)" in out
+    assert "-> wrote out/plt00000 (step=0, t=0.000e+00)" in out
+    assert out.index("Output:    out (plot_interval=2)") < out.index("-> wrote out/plt00000")
+    assert out.index("-> wrote out/plt00000") < out.index("step     1 |")
     assert "step     1 |" in out
     assert "-> wrote out/plt00002" in out
     assert "Run complete (reached stop_time)" in out
@@ -90,7 +93,12 @@ def test_cli_run_json_mode(tmp_path: Path) -> None:
     assert payload["cell_updates"] == 5 * 32
     assert payload["wall_time_seconds"] >= 0.0
     assert payload["stopped_by_steering"] is False
-    assert len(payload["plotfiles"]) == 2
+    assert len(payload["plotfiles"]) == 3
+    assert [Path(path).name for path in payload["plotfiles"]] == [
+        "plt00000",
+        "plt00002",
+        "plt00004",
+    ]
     assert payload["checkpoints"] == []
     assert len(payload["plan_sha256"]) == 64
 
@@ -132,6 +140,8 @@ def test_cli_run_steering_checkpoint_and_restart_logs(tmp_path: Path) -> None:
     case = _write_case(tmp_path, with_steering=True)
     first = _run_cli("run", str(case), cwd=tmp_path)
     assert first.returncode == 0, first.stdout + first.stderr
+    assert "-> wrote out/plt00000 (step=0, t=0.000e+00)" in first.stdout
+    assert "-> wrote out/plt00002" in first.stdout
     assert "-> steering (step=2," in first.stdout
     assert "checkpoint requested" in first.stdout
     assert "stop requested" in first.stdout
@@ -144,6 +154,9 @@ def test_cli_run_steering_checkpoint_and_restart_logs(tmp_path: Path) -> None:
     assert restarted.returncode == 0, restarted.stdout + restarted.stderr
     assert "Restored checkpoint" in restarted.stdout
     assert "start step=2" in restarted.stdout
+    assert "plt00000" not in restarted.stdout
+    assert "plt00002" not in restarted.stdout
+    assert "-> wrote out/plt00004" in restarted.stdout
     assert "Run complete (reached stop_time)" in restarted.stdout
 
 

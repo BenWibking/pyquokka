@@ -85,6 +85,7 @@ private:
   std::vector<int> last_regrid_steps_;
   int mesh_epoch_ = 0;
   int plot_interval_ = -1;
+  bool pending_initial_plotfile_log_ = false;
   RunLogger logger_;
 };
 
