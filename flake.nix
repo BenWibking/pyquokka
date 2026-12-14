@@ -123,7 +123,7 @@
             };
           };
 
-          mkPyQuokka = { spacedim ? null, withTestingModule ? false }:
+          mkPyQuokka = { withTestingModule ? false }:
             pyPkgs.buildPythonPackage {
               pname = "pyquokka";
               version = "0.1.0";
@@ -156,8 +156,7 @@
 
               pypaBuildFlags = [
                 "-Ccmake.define.PYQUOKKA_BUILD_TESTING_MODULE=${if withTestingModule then "ON" else "OFF"}"
-              ] ++ lib.optional (spacedim != null)
-                "-Ccmake.define.PYQUOKKA_SPACEDIM=${toString spacedim}";
+              ];
 
               doCheck = false;
 
@@ -165,7 +164,7 @@
 
               # AMReX state belongs to one backend per interpreter.
               postInstall = ''
-                for dim in ${if spacedim == null then "1 2" else toString spacedim}; do
+                for dim in 1 2; do
                   PYTHONPATH="$out/${python.sitePackages}:$PYTHONPATH" \
                     ${python.interpreter} - "$dim" <<'PY'
                 import importlib
@@ -173,6 +172,7 @@
                 import pyquokka as q
 
                 dim = int(sys.argv[1])
+                assert q.available_dimensions() == (1, 2)
                 assert q.build_identity(dim)["dimension"] == dim
                 if ${if withTestingModule then "True" else "False"}:
                     assert importlib.import_module(f"pyquokka._testing_{dim}d").spacedim == dim
@@ -183,8 +183,6 @@
 
           pyquokka = mkPyQuokka {};
           pyquokka-testing = mkPyQuokka { withTestingModule = true; };
-          pyquokka-1d = mkPyQuokka { spacedim = 1; };
-          pyquokka-2d = mkPyQuokka { spacedim = 2; };
 
           docs = pkgs.stdenv.mkDerivation {
             pname = "pyquokka-docs";
@@ -197,12 +195,12 @@
             dontInstall = true;
           };
 
-          mkOciImage = { spacedim, pkg }:
+          oci-image =
             let
-              pyEnv = python.withPackages (_: [ pkg mpi4py ]);
+              pyEnv = python.withPackages (_: [ pyquokka mpi4py ]);
             in
             pkgs.dockerTools.buildLayeredImage {
-              name = "pyquokka-${toString spacedim}d";
+              name = "pyquokka";
               tag = "latest";
               contents = [
                 pyEnv
@@ -215,7 +213,6 @@
               config = {
                 Env = [
                   "PATH=/bin"
-                  "PYQUOKKA_SPACEDIM=${toString spacedim}"
                   "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
                 ];
                 Cmd = [ "/bin/pyquokka" "--help" ];
@@ -325,15 +322,14 @@
                 runHook preCheck
                 export HOME="$TMPDIR"
                 export CMAKE_PREFIX_PATH="${amrex}:${mpi}:${pkgs.openssl}"
-                export PYQUOKKA_SPACEDIM=${toString spacedim}
-                python -c "import pyquokka as c; assert c.available_dimensions() == (1, 2); assert c.build_identity()['dimension'] == ${toString spacedim}, c.build_identity()"
+                python -c "import pyquokka as c; assert c.available_dimensions() == (1, 2); assert c.build_identity(${toString spacedim})['dimension'] == ${toString spacedim}, c.build_identity()"
                 ${if spacedim == 1 then ''
-                  python -m pytest -q
+                  python -m pytest -q --dimension 1
                   mpiexec -n 2 python tests/mpi_smoke.py
                   python tests/mpi_cli_smoke.py
                 '' else ''
-                  python -m pytest -q tests/test_components.py
-                  python -m pytest -q tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py
+                  python -m pytest -q --dimension 2 tests/test_components.py
+                  python -m pytest -q --dimension 2 tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py
                 ''}
                 runHook postCheck
               '';
@@ -345,16 +341,16 @@
         in
         {
           packages = {
-            inherit mpi amrex pyquokka pyquokka-1d pyquokka-2d docs;
+            inherit mpi amrex pyquokka docs;
             default = pyquokka;
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            oci-image-1d = mkOciImage { spacedim = 1; pkg = pyquokka-1d; };
-            oci-image-2d = mkOciImage { spacedim = 2; pkg = pyquokka-2d; };
+            inherit oci-image;
           };
 
           devShells.default = pkgs.mkShell {
             packages = [
+              pkgs.git
               pkgs.cmake
               pkgs.ninja
               pkgs.pkg-config
@@ -390,7 +386,7 @@
           };
 
           checks = {
-            inherit pyquokka pyquokka-1d pyquokka-2d docs;
+            inherit pyquokka docs;
             cpp-1d = mkCppCheck 1;
             cpp-2d = mkCppCheck 2;
             python-1d = mkPythonCheck 1;

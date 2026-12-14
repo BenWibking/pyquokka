@@ -59,7 +59,7 @@ function(pyquokka_add_native_tests suffix core amrex_target)
   foreach(_scenario operator_status operator_exception timestep_nan borrowed_abort)
     add_test(NAME abort-mpi-${_scenario}-${suffix}
       COMMAND ${Python_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert_abort.py"
-        "${_expected_${_scenario}}" ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
+        "${_expected_${_scenario}}" ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --
         $<TARGET_FILE:${runtime}> ${_scenario})
     set_tests_properties(abort-mpi-${_scenario}-${suffix} PROPERTIES TIMEOUT 40)
   endforeach()

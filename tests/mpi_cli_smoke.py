@@ -9,6 +9,8 @@ import subprocess
 
 def main() -> None:
     repository = Path(__file__).resolve().parents[1]
+    case = str(repository / "tests" / "mpi_cli_case.py")
+
     completed = subprocess.run(
         [
             "mpiexec",
@@ -16,7 +18,8 @@ def main() -> None:
             "4",
             "pyquokka",
             "run",
-            str(repository / "tests" / "mpi_cli_case.py"),
+            "--json",
+            case,
         ],
         cwd=repository,
         capture_output=True,
@@ -27,8 +30,33 @@ def main() -> None:
     records = [json.loads(line) for line in completed.stdout.splitlines() if line]
     if len(records) != 1:
         raise RuntimeError(
-            f"four-rank CLI run produced {len(records)} summaries instead of one"
+            f"four-rank CLI --json run produced {len(records)} summaries instead of one"
         )
+
+    human = subprocess.run(
+        [
+            "mpiexec",
+            "-n",
+            "4",
+            "pyquokka",
+            "run",
+            case,
+        ],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+    )
+    if human.returncode != 0:
+        raise RuntimeError(human.stdout + human.stderr)
+    if human.stdout.count("PyQuokka 1D") != 1 or "4 MPI ranks" not in human.stdout:
+        raise RuntimeError(
+            f"four-rank CLI human run did not emit one I/O-rank banner:\n{human.stdout}"
+        )
+    if human.stdout.count("Run complete") != 1:
+        raise RuntimeError(
+            f"four-rank CLI human run did not emit one completion summary:\n{human.stdout}"
+        )
+
     print(
         f"four-rank CLI smoke passed: plan={records[0]['plan_sha256']} "
         f"steps={records[0]['coarse_steps']}"

@@ -118,7 +118,8 @@ class Simulation:
         self._steering_handlers: list[SteeringRegistration] = []
         self._compiled: CompiledSimulation | None = None
         self._script_path: Path | None = None
-        self._requested_run: tuple[float, str | Path | None] | None = None
+        self._case_label: str | None = None
+        self._requested_run: dict[str, Any] | None = None
 
     def _add_component(
         self, component_id: str, role: str, parameters: dict[str, Any]
@@ -204,9 +205,22 @@ class Simulation:
         *,
         stop_time: float,
         restart: str | Path | None = None,
+        log_level: str = "normal",
+        log_interval: int | None = None,
+        profile: bool = False,
     ):
+        if log_level not in ("quiet", "normal", "verbose"):
+            raise ValueError("log_level must be 'quiet', 'normal', or 'verbose'")
+        if log_interval is not None and log_interval <= 0:
+            raise ValueError("log_interval must be positive when enabled")
         if os.environ.get("PYQUOKKA_LOADING_CASE") == "1":
-            self._requested_run = (stop_time, restart)
+            self._requested_run = {
+                "stop_time": stop_time,
+                "restart": restart,
+                "log_level": log_level,
+                "log_interval": log_interval,
+                "profile": profile,
+            }
             return None
         if self._script_path is None:
             main = sys.modules.get("__main__")
@@ -216,5 +230,9 @@ class Simulation:
         from .runtime import ExecutionRuntime
 
         return ExecutionRuntime(self, self.compile()).run(
-            stop_time=stop_time, restart=restart
+            stop_time=stop_time,
+            restart=restart,
+            log_level=log_level,
+            log_interval=log_interval,
+            profile=profile,
         )

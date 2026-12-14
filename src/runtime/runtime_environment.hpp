@@ -7,7 +7,7 @@ namespace pyquokka::runtime {
 
 class RuntimeEnvironment {
 public:
-  explicit RuntimeEnvironment(int max_grid_size);
+  explicit RuntimeEnvironment(int max_grid_size, bool enable_profiler = false);
   RuntimeEnvironment(RuntimeEnvironment const &) = delete;
   RuntimeEnvironment &operator=(RuntimeEnvironment const &) = delete;
   ~RuntimeEnvironment();

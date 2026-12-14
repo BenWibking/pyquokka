@@ -10,6 +10,7 @@
 #include <AMReX_PlotFileUtil.H>
 
 #include <algorithm>
+#include <chrono>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -31,7 +32,7 @@ RunSession::RunSession(compiler::ExecutionPlan const &plan,
                        compiler::Value::Object software_manifest,
                        compiler::Value::Object simulation_plan,
                        std::string plan_hash, RunCallbacks callbacks,
-                       int plot_interval)
+                       int plot_interval, RunLogConfig log_config)
     : plan_(plan), hierarchy_(hierarchy),
       output_directory_(std::move(output_directory)), parameters_(plan_),
       diagnostics_(plan_, output_directory_),
@@ -41,7 +42,8 @@ RunSession::RunSession(compiler::ExecutionPlan const &plan,
       level_steps_(static_cast<std::size_t>(hierarchy.maximum_level() + 1), 0),
       last_regrid_steps_(
           static_cast<std::size_t>(hierarchy.maximum_level() + 1), 0),
-      mesh_epoch_(plan_.mesh_epoch), plot_interval_(plot_interval) {
+      mesh_epoch_(plan_.mesh_epoch), plot_interval_(plot_interval),
+      logger_(std::move(log_config)) {
   if (plot_interval_ == 0 || plot_interval_ < -1) {
     amrex::Abort("plot interval must be positive or disabled");
   }
@@ -109,6 +111,8 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
     last_regrid_steps_[level] = 0;
     multiplier *= hierarchy_.refinement_ratio();
   }
+  logger_.log_restore(checkpoint, record.header.coarse_step, record.header.time,
+                      mesh_epoch_, hierarchy_);
   return {record.header.coarse_step, record.header.time};
 } catch (std::exception const &error) {
   amrex::Abort(std::string("PyQuokka restart failed: ") + error.what());
@@ -260,6 +264,14 @@ RunOutcome RunSession::run(double stop_time, int start_step,
   double time = start_time;
   double const epsilon =
       16.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, stop_time);
+  logger_.reset_progress();
+  logger_.log_run_start(plan_, hierarchy_, output_directory_, plan_hash_,
+                        plot_interval_, start_step, start_time, stop_time);
+  auto const run_start_clock = std::chrono::steady_clock::now();
+  std::uint64_t total_cell_updates = 0;
+  RunProfile profile;
+  profile.enabled = logger_.config().enable_profile;
+
   StepCallbacks const step_callbacks{
       [this](std::vector<compiler::InvocationBinding> const &invocations,
              SynchronizedHierarchyView const &view) {
@@ -278,32 +290,109 @@ RunOutcome RunSession::run(double stop_time, int start_step,
           parameters_.set_checkpoint_requested(false);
         }
       },
-      [this]() { ++mesh_epoch_; },
+      [this](int base_level) {
+        ++mesh_epoch_;
+        logger_.log_regrid(base_level, mesh_epoch_, hierarchy_);
+      },
   };
   while (time < stop_time - epsilon && !parameters_.stop_requested()) {
-    double const dt = step_executor_.select_timestep(plan_, hierarchy_,
-                                                     parameters_, time,
-                                                     stop_time);
+    auto const prev_diagnostics = diagnostics_.records().size();
+    auto const prev_plotfiles = plotfiles_.size();
+    auto const prev_steering = parameters_.steering_log().size();
+    auto const prev_checkpoints = checkpoint_manager_.written_paths().size();
+
+    TimestepSelection selection;
+    if (profile.enabled) {
+      auto const dt_start = std::chrono::steady_clock::now();
+      selection = step_executor_.select_timestep(plan_, hierarchy_, parameters_,
+                                                 time, stop_time);
+      profile.select_timestep.seconds +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                        dt_start)
+              .count();
+      ++profile.select_timestep.calls;
+    } else {
+      selection = step_executor_.select_timestep(plan_, hierarchy_, parameters_,
+                                                 time, stop_time);
+    }
+    double const dt = selection.dt;
     dt_history_.push_back(dt);
-    step_executor_.execute_coarse_step(plan_, hierarchy_, parameters_,
-                                       level_steps_, last_regrid_steps_, dt,
-                                       step + 1, time + dt, step_callbacks);
+    std::uint64_t const step_cells = step_executor_.execute_coarse_step(
+        plan_, hierarchy_, parameters_, level_steps_, last_regrid_steps_, dt,
+        step + 1, time + dt, step_callbacks,
+        profile.enabled ? &profile : nullptr);
+    total_cell_updates += step_cells;
     time += dt;
     ++step;
+
+    double const elapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                      run_start_clock)
+            .count();
+    bool const is_final_step =
+        !(time < stop_time - epsilon && !parameters_.stop_requested());
+    logger_.log_step(
+        StepLogSample{
+            step,
+            step - start_step,
+            time,
+            start_time,
+            stop_time,
+            dt,
+            selection.limiting_instance,
+            selection.limiting_level,
+            selection.hit_stop_time,
+            elapsed,
+            step_cells,
+            is_final_step,
+        },
+        hierarchy_);
+
+    auto const &diag_records = diagnostics_.records();
+    for (std::size_t i = prev_diagnostics; i < diag_records.size(); ++i) {
+      logger_.log_diagnostic_record(diag_records[i]);
+    }
+    for (std::size_t i = prev_plotfiles; i < plotfiles_.size(); ++i) {
+      logger_.log_plotfile(plotfiles_[i], step, time);
+    }
+    auto const &steering_events = parameters_.steering_log();
+    for (std::size_t i = prev_steering; i < steering_events.size(); ++i) {
+      logger_.log_steering_event(steering_events[i]);
+    }
+    auto const &written_checkpoints = checkpoint_manager_.written_paths();
+    for (std::size_t i = prev_checkpoints; i < written_checkpoints.size();
+         ++i) {
+      logger_.log_checkpoint(written_checkpoints[i], step, time);
+    }
   }
 
+  double const wall_time_seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                    run_start_clock)
+          .count();
+  bool const stopped_by_steering = parameters_.stop_requested();
   SynchronizedHierarchyView const view(hierarchy_, step, time, level_steps_,
                                        false);
+  auto state_summary = summarize_hierarchy(view);
+  logger_.log_run_complete(plan_hash_, output_directory_, start_step,
+                           start_time, step, time, stopped_by_steering,
+                           wall_time_seconds, total_cell_updates, dt_history_,
+                           plotfiles_, checkpoint_manager_.written_paths(),
+                           state_summary, hierarchy_);
+  logger_.log_profile(profile, wall_time_seconds);
   return RunOutcome{
       time,
       step,
       amrex::ParallelDescriptor::IOProcessor(),
-      summarize_hierarchy(view),
+      std::move(state_summary),
       diagnostics_.records(),
       dt_history_,
       parameters_.steering_log(),
       checkpoint_manager_.written_paths(),
       plotfiles_,
+      wall_time_seconds,
+      total_cell_updates,
+      stopped_by_steering,
   };
 } catch (std::exception const &error) {
   amrex::Abort(std::string("PyQuokka execution failed: ") + error.what());

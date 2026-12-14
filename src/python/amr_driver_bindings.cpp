@@ -377,7 +377,8 @@ private:
 void bind_native_amr_driver(nb::module_ &module) {
   nb::class_<pyquokka::runtime::RuntimeEnvironment>(module,
                                                     "RuntimeEnvironment")
-      .def(nb::init<int>(), nb::arg("max_grid_size"))
+      .def(nb::init<int, bool>(), nb::arg("max_grid_size"),
+           nb::arg("enable_profiler") = false)
       .def("close", &pyquokka::runtime::RuntimeEnvironment::close)
       .def_prop_ro("owns_runtime",
                    &pyquokka::runtime::RuntimeEnvironment::owns_runtime);

@@ -34,11 +34,11 @@ def test_case_selects_one_backend_and_checkpoint_reopens_it(
     if dimension not in qk.available_dimensions():
         pytest.skip(f"{dimension}D backend not installed")
     # Neither explicit case selection nor standalone verification should be
-    # influenced by the default dimension for unqualified catalog queries.
+    # influenced by any PYQUOKKA_SPACEDIM environment variable.
     monkeypatch.setenv("PYQUOKKA_SPACEDIM", str(3 - dimension))
     monkeypatch.setenv("PYQUOKKA_TEST_DIMENSION", str(dimension))
     case = Path(__file__).with_name("backend_case.py")
-    assert cli("run", str(case), cwd=tmp_path)["coarse_steps"] == 1
+    assert cli("run", "--json", str(case), cwd=tmp_path)["coarse_steps"] == 1
     checkpoint = tmp_path / "chk00001"
     verified = cli("checkpoint", "verify", str(checkpoint), cwd=tmp_path)
     manifest = verified["manifest"]
@@ -72,3 +72,16 @@ def test_checkpoint_rejects_invalid_backend_before_field_io(tmp_path, bad_dimens
     )
     with pytest.raises(CheckpointMismatchError, match="field data were not read"):
         qk.verify_checkpoint(tmp_path)
+
+
+def test_runtime_ignores_pyquokka_spacedim_env_var(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed = qk.available_dimensions()
+    if not installed:
+        pytest.skip("no PyQuokka backend installed")
+    monkeypatch.setenv("PYQUOKKA_SPACEDIM", "invalid")
+    component = cli(
+        "components", "inspect", "org.pyquokka.advection:upwind", cwd=tmp_path
+    )
+    assert component["build"]["dimension"] == installed[0]

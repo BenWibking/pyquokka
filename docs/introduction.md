@@ -14,10 +14,10 @@ limited prototype rather than a replacement for production Quokka.
 
 ## Suggested first steps
 
-1. **Install and configure Nix (one-time per machine).** Follow the
-   [Nix setup guide](nix-setup.md) to install Nix on macOS or Linux, enable
-   `nix-command` and `flakes`, configure the `pyquokka` Cachix binary cache in
-   `nix-daemon`, and restart the daemon. Skipping daemon cache setup causes Nix
+1. **Install and configure Lix/Nix (one-time per machine).** Follow the
+   [Nix setup guide](nix-setup.md) to install Lix (a drop-in Nix implementation
+   with flakes enabled by default) and configure the `pyquokka` Cachix binary
+   cache in a single command on macOS or Linux. Skipping cache setup causes Nix
    to ignore `pyquokka.cachix.org` and compile MPICH and AMReX from source.
 
 2. **Build both native backends.** From the repository root:
