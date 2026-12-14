@@ -5,12 +5,15 @@ import json
 import os
 import runpy
 import sys
+import tempfile
+import webbrowser
 from pathlib import Path
 from typing import Any
 
 from .checkpoint import verify_checkpoint
-from .graph.inspect import inspect_compiled
 from .components import ComponentCatalog, build_identity
+from .graph.flowchart import render_flowchart
+from .graph.inspect import inspect_compiled
 from .simulation import Simulation
 
 
@@ -87,6 +90,20 @@ def _build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("case")
     inspect.add_argument(
         "--stage", choices=("semantic", "resolved", "execution", "memory"), required=True
+    )
+
+    flowchart = subcommands.add_parser(
+        "flowchart", help="Create and open an interactive HTML Execution Plan."
+    )
+    flowchart.add_argument("case", help="Python case to compile without running it.")
+    flowchart.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="HTML file to write (default: a temporary .html file).",
+    )
+    flowchart.add_argument(
+        "--no-open", action="store_true", help="Write the file without opening a browser."
     )
 
     components = subcommands.add_parser("components")
@@ -169,6 +186,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "inspect":
         simulation = _load_case(args.case)
         print(inspect_compiled(simulation.compile(), args.stage))
+        return 0
+    if args.command == "flowchart":
+        output = args.output
+        if output is not None and output.exists() and output.samefile(args.case):
+            parser.error("the flowchart output must not overwrite the case file")
+        plan = _load_case(args.case).compile().execution_plan.canonical()
+        page = render_flowchart(plan, args.case)
+        try:
+            if output is None:
+                # The browser may not read the file until after this process exits.
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", prefix="pyquokka-", suffix=".html", delete=False
+                ) as stream:
+                    stream.write(page)
+                    output = Path(stream.name)
+            else:
+                output.write_text(page, encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"could not write flowchart: {exc}")
+        output = output.resolve()
+        print(f"Wrote {output}")
+        if not args.no_open and not webbrowser.open(output.as_uri()):
+            print("Could not open a browser. Open the HTML file manually.", file=sys.stderr)
         return 0
     if args.command == "components":
         if args.component_command == "list":
