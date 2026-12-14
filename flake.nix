@@ -350,6 +350,7 @@
 
           devShells.default = pkgs.mkShell {
             packages = [
+              pkgs.git
               pkgs.cmake
               pkgs.ninja
               pkgs.pkg-config
