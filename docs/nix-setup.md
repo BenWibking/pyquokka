@@ -97,15 +97,10 @@ nix develop
 make
 ```
 
-Because `flake.nix` declares `nixConfig` for the PyQuokka cache, Nix/Lix will
-prompt once on your first `nix develop`:
-
-- **Default install (without `extra-trusted-users`):** Answer `N` (do not
-  accept the per-flake override) and `y` (remember this choice). `nix-daemon`
-  already trusts `https://pyquokka.cachix.org` via `/etc/nix/nix.conf` and will
-  pull prebuilt binaries with no warnings.
-- **If you added `extra-trusted-users`:** Answer `y` and `y` to permanently
-  accept the flake settings.
+The installer configures the cache and signing key in `/etc/nix/nix.conf`.
+The flake does not request these settings, so `nix develop` needs neither a
+flake trust prompt nor `--trust-user`. If you installed Nix or Lix another
+way, [configure the cache once](#3-existing-nix-or-lix-installations).
 
 On first use, Nix/Lix should download store paths (`copying path ... from
 'https://pyquokka.cachix.org'`) rather than building `mpich` or `amrex` from
@@ -218,22 +213,10 @@ configuration. Add `extra-experimental-features = nix-command flakes` to
 
 ### `warning: ignoring untrusted substituter 'https://pyquokka.cachix.org', you are not a trusted user`
 
-Your multi-user `nix-daemon` rejected the per-flake `nixConfig` override. If
-`pyquokka.cachix.org` is already listed in `/etc/nix/nix.conf`, this warning is
-caused by answering `y` to the interactive `flake.nix` prompt without being in
-`trusted-users`; reset the prompt answer (see below) and answer `N` then `y`.
-
-If `pyquokka.cachix.org` is **not** in `/etc/nix/nix.conf` yet, Nix is falling
-back to compiling MPICH and AMReX from source:
-
-1. Press `Ctrl-C` to cancel the source build.
-2. Add `extra-substituters` and `extra-trusted-public-keys` to
-   `/etc/nix/nix.conf` and restart `nix-daemon` (see
-   [Existing Nix or Lix installations](#3-existing-nix-or-lix-installations)) —
-   restarting also clears any lingering local build activity from the
-   interrupted run.
-3. Verify with `nix config show` ([Step 2](#2-verify-and-build-pyquokka)), then
-   re-run `nix develop`.
+The daemon does not trust the cache requested by your client. Check that the
+cache URL and signing key are configured for the daemon, not just in
+`~/.config/nix/nix.conf`. Follow the [existing installation instructions](#3-existing-nix-or-lix-installations)
+to configure and restart the daemon, then retry `nix develop`.
 
 ### Standard packages start building from source (`cache.nixos.org` missing)
 
@@ -250,9 +233,3 @@ Two Nix commands (for example, `direnv` in the background and a manual
 are accessing the same eval cache or store path simultaneously. Wait for the
 other process to finish, or restart `nix-daemon` if an interrupted source build
 is still holding the lock.
-
-### Resetting saved `nixConfig` prompt answers
-
-Nix/Lix stores answers to interactive `flake.nix` trust prompts in
-`~/.local/share/nix/trusted-settings.json`. Delete or edit that file if you
-want Nix/Lix to prompt again after updating your daemon configuration.

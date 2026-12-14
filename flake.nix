@@ -1,13 +1,8 @@
 {
   description = "PyQuokka typed physics-graph compiler and native AMReX runtime";
 
-  nixConfig = {
-    extra-substituters = [ "https://pyquokka.cachix.org" ];
-    extra-trusted-public-keys = [
-      "pyquokka.cachix.org-1:ll9b9JtBhOSIJXjIV24ok1W02HlYjvFW1h4po/da4ew="
-    ];
-  };
-
+  # Configure Cachix in the installer and CI, not here: Lix asks for
+  # flake trust even when the daemon already has the same cache and key.
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     amrex-src = {
