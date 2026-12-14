@@ -47,8 +47,8 @@ class AMR:
     regrid_interval: int | None = None
 
     def validate(self) -> None:
-        if self.max_level not in (0, 1, 2):
-            raise ValueError("PyQuokka supports at most two fine AMR levels")
+        if self.max_level not in range(21):
+            raise ValueError("PyQuokka supports max_level from 0 through 20")
         if self.refinement_ratio != 2 and self.max_level:
             raise ValueError("the prototype fine level requires refinement ratio 2")
         if self.regrid_interval is not None and self.regrid_interval <= 0:

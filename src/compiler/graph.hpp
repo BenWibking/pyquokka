@@ -104,6 +104,8 @@ struct ComponentInstance {
   plugin::Component const *component = nullptr;
 };
 
+inline constexpr int maximum_amr_level = 20;
+
 enum class NodeOp {
   BeginCoarseStep,
   MaybeRegrid,
@@ -118,6 +120,8 @@ enum class NodeOp {
   SteeringSafePoint,
   OptionalCheckpoint,
   CommitCoarseStep,
+  BeginSubcycle,
+  EndSubcycle,
 };
 
 enum class TimePoint { Start, Midpoint, End };
@@ -143,6 +147,7 @@ struct ResolvedNode {
   double input_weight = 1.0;
   double rhs_weight = 1.0;
   double flux_weight = 1.0;
+  int repeat_count = 0;
   bool coarse_temporal_interpolation = false;
   std::optional<SafePoint> safe_point;
 
@@ -192,6 +197,7 @@ struct BoundNode {
   double input_weight = 1.0;
   double rhs_weight = 1.0;
   double flux_weight = 1.0;
+  int repeat_count = 0;
 
   Value canonical() const;
 };

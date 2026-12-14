@@ -15,6 +15,10 @@ namespace pyquokka::compiler {
 
 const char *node_op_name(NodeOp op) {
   switch (op) {
+  case NodeOp::BeginSubcycle:
+    return "BeginSubcycle";
+  case NodeOp::EndSubcycle:
+    return "EndSubcycle";
   case NodeOp::BeginCoarseStep:
     return "BeginCoarseStep";
   case NodeOp::MaybeRegrid:
@@ -145,6 +149,9 @@ Value ResolvedNode::canonical() const {
                        ? Value("dt")
                        : Value("dt/" + std::to_string(*dt_divisor));
   }
+  if (op == NodeOp::BeginSubcycle) {
+    result["repeat_count"] = repeat_count;
+  }
   if (stage_index >= 0) {
     result["time"] = stage_time;
     result["stage"] = stage_index;
@@ -240,6 +247,9 @@ Value BoundNode::canonical() const {
   }
   if (safe_point) {
     result["safe_point"] = safe_point_name(*safe_point);
+  }
+  if (op == NodeOp::BeginSubcycle) {
+    result["repeat_count"] = repeat_count;
   }
   if (stage_index >= 0) {
     result["stage"] = stage_index;

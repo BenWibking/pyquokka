@@ -5,6 +5,7 @@
 #include <pyquokka/generated/build_identity.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -41,6 +42,7 @@ void validate_mesh(CompileInput const &input) {
       input.mesh.base_cells.size() != dimensions ||
       input.mesh.periodic.size() != dimensions ||
       input.mesh.max_grid_size <= 0 || input.mesh.max_level < 0 ||
+      input.mesh.max_level > maximum_amr_level ||
       input.mesh.refinement_ratio <= 0 || input.mesh.regrid_interval == 0 ||
       input.mesh.regrid_interval < -1) {
     throw ContractFailure("compiled mesh configuration is invalid");
@@ -50,6 +52,14 @@ void validate_mesh(CompileInput const &input) {
         input.mesh.base_cells[axis] <= 0 ||
         (input.mesh.periodic[axis] != 0 && input.mesh.periodic[axis] != 1)) {
       throw ContractFailure("compiled mesh configuration is invalid");
+    }
+    // AMReX builds integer index domains even for currently inactive levels.
+    int cells = input.mesh.base_cells[axis];
+    for (int level = 1; level <= input.mesh.max_level; ++level) {
+      if (cells > std::numeric_limits<int>::max() / input.mesh.refinement_ratio) {
+        throw ContractFailure("refined mesh exceeds AMReX integer index range");
+      }
+      cells *= input.mesh.refinement_ratio;
     }
   }
 }

@@ -171,6 +171,10 @@ compiler::ResolvedNode resolved_node(plugin::ScheduleNode const &source,
 
   auto const operation = [&] {
     switch (source.kind) {
+    case plugin::ScheduleNodeKind::begin_subcycle:
+      return NodeOp::BeginSubcycle;
+    case plugin::ScheduleNodeKind::end_subcycle:
+      return NodeOp::EndSubcycle;
     case plugin::ScheduleNodeKind::begin_coarse_step:
       return NodeOp::BeginCoarseStep;
     case plugin::ScheduleNodeKind::maybe_regrid:
@@ -201,6 +205,7 @@ compiler::ResolvedNode resolved_node(plugin::ScheduleNode const &source,
     throw std::runtime_error("integrator emitted an invalid node kind");
   }();
   compiler::ResolvedNode node(index, operation);
+  node.repeat_count = source.repeat_count;
   if (source.level >= 0) {
     node.level = source.level;
   }

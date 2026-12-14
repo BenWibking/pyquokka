@@ -30,7 +30,7 @@ struct PYQUOKKA_CHECKPOINT_EXPORT CheckpointMismatch : std::runtime_error {
 };
 
 inline constexpr int checkpoint_schema_version = 5;
-inline constexpr int maximum_checkpoint_finest_level = 2;
+inline constexpr int maximum_checkpoint_finest_level = compiler::maximum_amr_level;
 
 struct CheckpointHeader {
   int coarse_step = 0;

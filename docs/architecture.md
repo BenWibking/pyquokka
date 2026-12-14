@@ -60,13 +60,32 @@ they do not name physics components, Fields, or Tasks. The compiler binds the
 operator Tasks to each stage, and the runtime owns stage storage, affine state
 updates, evaluation times, and weighted flux accounting.
 
-Both stock integrators use `ScheduleBuilder::subcycled_amr(method)` to expand
+Both stock integrators use `ScheduleBuilder::subcycled_amr(method)` to describe
 one synchronized coarse step. The shared builder validates the supported
 hierarchy and owns regridding, flux-register reset, ghost filling, recursive
 ratio-two child substeps, reflux before average-down, fine-state commits, and
 the final diagnostics, steering, checkpoint, and coarse-state commit order.
 Forward Euler and SSP-RK2 supply only their `ExplicitMethod` stage algebra.
 The lower-level schedule operations remain available to source plugins.
+
+## AMR subcycles
+
+`max_level` is the highest allowed index, not the number of levels. Level 0
+is the base grid. The stock integrators accept 0 through 20. Each fine step
+appears once between `BeginSubcycle(level, repeat_count=2)` and the matching
+`EndSubcycle(level)` in the resolved graph and Execution Plan. The runtime
+repeats this entire body twice per active parent step or skips it when the
+fine level does not exist. The compiler checks the nesting and level-local
+stage sequence. Diagnostics, steering and checkpointing remain outside all
+loops. See [ADR 0002](adr/0002-bounded-amr-subcycles.md).
+
+Plan size grows linearly; evolution cost does not. At `max_level=20`, a fully
+active level 20 takes 1,048,576 substeps per coarse step. A refined domain
+must fit AMReX integer indices on each axis, even for inactive levels. Choose
+`@sim.refinement_policy(field=...)` and tag local blocks for deep sparse
+meshes: coordinate-only policies currently allocate a full logical domain
+mask per tagged level. Level step counters are 64-bit internally; the AMReX
+plotfile interface still requires counts to fit a signed `int`.
 
 ## State and execution
 
@@ -172,7 +191,7 @@ reading field data.
 ## Deliberate prototype limits
 
 The implementation supports one- and two-dimensional CPU, double-precision
-builds, at most two fine levels, ratio-two subcycling, and dynamic regridding.
+builds, up to 20 fine levels, ratio-two subcycling, and dynamic regridding.
 It intentionally supports one packed checkpointed cell-state bundle with
 old/new slots and conservative cell-average transfer. Three-dimensional builds,
 no-subcycling schedules, production GPU launch, implicit solves, checkpoint

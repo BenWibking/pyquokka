@@ -13,7 +13,7 @@ CompiledPlan compile(CompileInput const &input) {
   auto const validated = detail::validate_contracts(input);
   auto storage = detail::plan_storage(input.components, validated.fields);
   detail::validate_schedule(input.integrator_nodes, input.components,
-                            input.mesh.max_level);
+                            input.mesh);
 
   Value::Array semantic_components;
   std::vector<Value::Object> component_records;

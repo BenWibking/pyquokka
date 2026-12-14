@@ -73,6 +73,71 @@ void validate_stage_sequences(std::vector<ResolvedNode> const &nodes) {
   }
 }
 
+// A loop repeats a complete child step, never a stage fragment or a control
+// operation. Each iteration settles its own interfaces and only accumulates
+// debt on the parent. Thus the debt pass below needs just one lexical visit.
+void validate_subcycles(std::vector<ResolvedNode> const &nodes,
+                        MeshConfiguration const &mesh) {
+  bool structured = false;
+  for (auto const &node : nodes) {
+    if (node.op != NodeOp::BeginSubcycle && node.repeat_count != 0) {
+      throw GraphFailure("only BeginSubcycle can carry a repeat count");
+    }
+    structured |= node.op == NodeOp::BeginSubcycle ||
+                  node.op == NodeOp::EndSubcycle;
+  }
+  if (!structured) {
+    return; // Lower-level integrators can still provide explicit flat steps.
+  }
+  if (!mesh.subcycling || mesh.refinement_ratio != 2) {
+    throw GraphFailure("structured subcycles require ratio-two subcycling");
+  }
+  std::size_t pos = 0;
+  auto expect = [&](NodeOp op, int level) -> ResolvedNode const & {
+    if (pos == nodes.size() || nodes[pos].op != op ||
+        nodes[pos].level.value_or(0) != level) {
+      throw GraphFailure(std::string("invalid subcycle structure: expected ") +
+                         node_op_name(op) + " at level " + std::to_string(level));
+    }
+    return nodes[pos++];
+  };
+  auto step = [&](auto const &self, int level, int divisor) -> void {
+    if (level < mesh.max_level) {
+      expect(NodeOp::MaybeRegrid, level);
+      expect(NodeOp::ZeroFluxRegister, level);
+    }
+    expect(level == 0 ? NodeOp::FillGhosts : NodeOp::FillPatch, level);
+    // Stage contiguity and count have already been validated.
+    auto const &first = expect(NodeOp::Advance, level);
+    if (first.dt_divisor != divisor) {
+      throw GraphFailure("advance timestep does not match subcycle depth");
+    }
+    pos += static_cast<std::size_t>(first.stage_count - 1);
+    if (level < mesh.max_level) {
+      auto const &loop = expect(NodeOp::BeginSubcycle, level + 1);
+      if (loop.repeat_count != mesh.refinement_ratio) {
+        throw GraphFailure("subcycle repeat count must match refinement ratio");
+      }
+      self(self, level + 1, divisor * loop.repeat_count);
+      expect(NodeOp::EndSubcycle, level + 1);
+      expect(NodeOp::Reflux, level);
+      expect(NodeOp::AverageDown, level);
+    }
+    if (level > 0) {
+      expect(NodeOp::CommitFineSubstep, level);
+    }
+  };
+  expect(NodeOp::BeginCoarseStep, 0);
+  step(step, 0, 1);
+  expect(NodeOp::Diagnostics, 0);
+  expect(NodeOp::SteeringSafePoint, 0);
+  expect(NodeOp::OptionalCheckpoint, 0);
+  expect(NodeOp::CommitCoarseStep, 0);
+  if (pos != nodes.size()) {
+    throw GraphFailure("unexpected operation after structured coarse step");
+  }
+}
+
 void validate_synchronization_debt(std::vector<ResolvedNode> const &nodes,
                                    int max_level, bool has_fine_level,
                                    bool operator_contributes_flux) {
@@ -144,7 +209,8 @@ void validate_synchronization_debt(std::vector<ResolvedNode> const &nodes,
 
 void validate_schedule(std::vector<ResolvedNode> const &nodes,
                        std::vector<ComponentInstance> const &instances,
-                       int max_level) {
+                       MeshConfiguration const &mesh) {
+  int const max_level = mesh.max_level;
   std::vector<NodeOp> operations;
   operations.reserve(nodes.size());
   bool const has_fine_level = max_level > 0;
@@ -171,6 +237,7 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
       });
 
   validate_stage_sequences(nodes);
+  validate_subcycles(nodes, mesh);
 
   std::vector<NodeOp> required{NodeOp::Advance, NodeOp::Diagnostics,
                                NodeOp::SteeringSafePoint,

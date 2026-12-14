@@ -250,6 +250,7 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
         return result;
       });
   nb::class_<ResolvedNode>(module, "ResolvedNode")
+      .def_ro("repeat_count", &ResolvedNode::repeat_count)
       .def_prop_ro("index", [](ResolvedNode const &value) { return value.index; })
       .def_prop_ro("kind", [](ResolvedNode const &value) {
         return pyquokka::compiler::node_op_name(value.op);
@@ -403,6 +404,7 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
                    [](pyquokka::compiler::BoundNode const &value) {
                      return value.coarse_temporal_interpolation;
                    })
+      .def_ro("repeat_count", &pyquokka::compiler::BoundNode::repeat_count)
       .def_ro("stage_index", &pyquokka::compiler::BoundNode::stage_index)
       .def_ro("stage_count", &pyquokka::compiler::BoundNode::stage_count)
       .def_ro("start_weight", &pyquokka::compiler::BoundNode::start_weight)
