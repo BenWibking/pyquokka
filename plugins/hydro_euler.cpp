@@ -1,3 +1,6 @@
+// This prototype is not a canonical style reference.
+// Read RISKS.md and docs/plugin-authoring.md before adapting this code.
+
 #include <AMReX_Gpu.H>
 #include <AMReX_GpuLaunch.H>
 #include <AMReX_Reduce.H>

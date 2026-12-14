@@ -25,11 +25,10 @@ Patterns in the current plugins that should not spread:
 - **Contract checking inside physics callbacks.** `plugins/hydro_euler.cpp`
   re-checks view validity, component counts, matching regions, periodicity,
   `gamma`, and CFL. It does this in both `dt_constraint` and `evaluate_rhs`.
-  `plugins/advection_upwind.cpp` does the same. The compiler and runtime
-  already own these guarantees. When they are repeated in every kernel,
-  physics code fills up with boilerplate, and the code suggests the runtime
-  cannot be trusted. ("Assertions inside individual kernels" is a rejected
-  alternative in `docs/stronger-physics-contracts-design.md`.)
+  `plugins/advection_upwind.cpp` also checks views and CFL. Distinguish
+  structural guarantees from physical restrictions: remove a check only
+  after proving that the compiler or runtime enforces it, including after
+  steering. Otherwise copying or deleting these checks can both be wrong.
 - **Dimension handling by special case.** The advection kernel picks a
   direction with `if (direction == 0) ... else source_j`, which is wrong in
   three dimensions without any error. The hydro kernel builds its face offset
@@ -54,14 +53,15 @@ Patterns in the current plugins that should not spread:
 
 Mitigations:
 
-- Have a domain expert write at least two reference operators by hand: an
-  Explicit RHS transport operator (hydro) and a stiff Local Update (for
-  example cooling). Keep them short, idiomatic, and commented where the
-  reasoning is not obvious. Label them as the canonical examples in
-  `docs/plugin-authoring.md` and `AGENTS.md`.
-- Until those exist, add a note at the top of every agent-written plugin
-  saying it is not a style reference. Tell agents in `AGENTS.md` to follow
-  the reference operators and not the nearest plugin.
+- Have a domain expert write two short reference Method-of-Lines Operators:
+  hydro contributing a Transport Flux and an explicit, zero-footprint Local
+  Source with an analytic solution. Under ADR 0001 the stage update alone
+  creates next state. A stiff Local Update is not part of the current
+  interface. Label approved examples in `docs/plugin-authoring.md` and
+  `AGENTS.md`.
+- Each prototype plugin starts with a warning that it is not a style
+  reference. Keep these notices, `AGENTS.md`, and `plugins/README.md` in
+  sync when a domain expert approves a canonical example.
 - Write the idioms down: what the runtime guarantees, so a plugin need not
   check it; how to write dimension-agnostic stencils; when to use a separate
   primitive-variable pass; and how to report inadmissible states.
@@ -73,8 +73,11 @@ Mitigations:
   the reference. Record the source commit and what was left out, as
   `include/pyquokka/hydro/ideal_gas_hllc.hpp` already does.
 
-## 2. The tests check invariants, not physics
+## 2. Hydro accuracy is not measured
 
+`tests/cpp/test_execution_runtime.cpp` checks first-order convergence of 1D
+periodic sine advection. The hydro property tests below cover invariants,
+not convergence or wave speeds.
 `tests/test_hydro.py` checks that a declaration exists, that a uniform state
 is preserved, that mass is conserved across an AMR interface, and that a
 non-periodic domain is rejected. Many wrong schemes pass all of these. A
@@ -169,19 +172,18 @@ will catch the 3D forms of these mistakes once a 3D build exists.
 
 ## 3. Errors that only appear in configurations agents don't run
 
-The default `pixi run test` builds and tests 1D only. 2D needs a separate
-rebuild (`pixi run install-2d`), MPI needs `pixi run test-mpi`, and the
-repository has no CI. An agent that runs the default command and reports
-success has not tested 2D, multiple MPI ranks, multiple boxes per level, or
-dynamic regridding. Many physics bugs show up only in those cases:
-understated ghost-cell footprints, wrong flux-register sign conventions,
-incorrect time interpolation of FillPatch under subcycling, and reductions
-that are not MPI-consistent.
+`.github/workflows/ci.yml` runs Nix checks on Linux and macOS, plus MPI
+checks. `flake.nix` checks C++ in both dimensions, runs the full 1D Python
+suite and selected 2D tests including hydro and runtime properties. The
+Python MPI smoke tests in the flake run in the 1D branch. Passing a local
+pytest run does not establish numerical agreement across dimensions, MPI
+ranks, box decompositions, or regrids.
 
-Mitigations: add CI that runs a 1D/2D × serial/MPI matrix. Add one
-`pixi run check-all` task, and tell `AGENTS.md` that work is not done until
-it passes. Make the test setups use small `max_grid_size` by default, so that
-every level has several boxes.
+Mitigations: compare numerical results in serial and on two ranks in both
+supported dimensions. Exercise multiple boxes, static AMR and dynamic
+regridding to expose footprint, reflux, temporal FillPatch and reduction
+errors. Provide one local command for the CI checks. Until then, report
+exactly which configurations ran.
 
 ## 4. Declared contracts are not checked against what kernels do
 
@@ -205,9 +207,9 @@ reference, using `std::vector` or virtual calls in a kernel, and calling
 non-`constexpr` standard-library functions. Agents generate such code readily
 and have no feedback that it is wrong.
 
-Mitigations: either add a CI job that at least compiles with CUDA or HIP, or
-say plainly in `AGENTS.md` that GPU portability is a future goal, so that
-agents do not spend effort on code that only looks portable.
+`docs/architecture.md` and `AGENTS.md` explicitly defer GPU execution.
+Before claiming support, add a CUDA or HIP build check and compare numerical
+results on hardware with the CPU reference.
 
 ## 6. Proposals that read like specifications
 
@@ -220,32 +222,24 @@ contract for Local Updates, a contradiction about integer storage, and
 vocabulary drift between the two documents. Agents tend to treat any detailed
 document as an authoritative specification. They will build to the
 contradictions, or resolve them silently in different ways in different
-sessions. The README's note that proposals are not current behavior is easy
-to miss.
+sessions. Both documents now identify themselves as proposals.
 
-Mitigations: put a status banner (Proposal / Accepted / Superseded) at the
-top of every design document. Record each resolved gap as an ADR, and have
-documents reference the ADR rather than restating the decision. Keep
-`docs/agents/domain.md` pointing at the architecture, glossary, and ADRs, and
-not at proposals.
+Mitigations: retain the status banners, record resolved decisions as ADRs,
+and link to them rather than restating the decisions. Keep
+`docs/agents/domain.md` pointing at the architecture, glossary, and ADRs.
 
 ## 7. Framework growth ahead of physics
 
-Agents like to generalize. The interface and runtime already have more
-machinery than five simple plugins need: `include/pyquokka/source/v1/*.hpp`
-totals about 1,550 lines, `src/compiler/` about 1,150, and the runtime modules
-under `src/runtime/` over 2,700. The
-proposals add evolution families, effect signatures, lifecycle typestates,
+The proposals add evolution families, effect signatures, lifecycle typestates,
 and conservation ledgers. Abstractions designed before their real users exist
 tend to match the physics an agent imagines, not the physics Quokka actually
 needs (radiation subcycling, dual energy, FOFC and retry, chemistry). Each
 extra layer also makes the canonical example harder to read, which makes
 risk 1 worse.
 
-Mitigation: apply the "concrete consumer" rule (already stated for integer
-`ValueType` in the design documents) to every new abstraction. A contract
-feature lands in the same change as the operator that needs it, and is
-tested by that operator.
+`AGENTS.md` now requires a concrete physics consumer. Review the consumer
+and its tests with the feature, or agree on a staged plan with the maintainer
+before introducing the abstraction.
 
 ## 8. Ports from Quokka that lose pieces without saying so
 
@@ -272,15 +266,18 @@ not in `CONTEXT.md`.
 
 ## 10. Breaking restart compatibility
 
-Checkpoints embed the canonical Execution Plan and the extension hash, and an
-incompatible restart is rejected. An agent refactoring the compiler can
-change canonicalization, field ordering, or parameter serialization. Every
+Checkpoints record the canonical Execution Plan, extension hash, and build
+identity. Even comment-only edits to compiled plugin sources change the
+source hash and thus the build identity. Incompatible restarts are rejected.
+A compiler refactor can change canonicalization, field ordering, or
+parameter serialization. Every
 test still passes, because the tests create fresh checkpoints, but every
 existing checkpoint is now unusable. While this is a prototype the cost is
 low, but the habit forms early.
 
 Mitigations: keep a checked-in golden Execution Plan dump for each example,
-and make a diff to it a deliberate change that is called out in review.
+and call out diffs in review. These fixtures detect plan drift, not changes
+to the extension or build identity; report those separately.
 
 ## 11. More code than one reviewer can review
 
@@ -292,6 +289,8 @@ variables, or a source term put in the flux path (see ADR 0001). The reasons
 behind design choices also stay in agent sessions and never reach the
 repository.
 
-Mitigations: keep changes small enough to review line by line. Record
-decisions as ADRs. Do not merge numerics the reviewer has not checked by
-hand, or validated with a test from risk 2.
+Mitigations: use the [PR checklist](.github/pull_request_template.md).
+Separate mechanical changes from numerics, record decisions as ADRs, and
+require a domain expert to review the numerical reasoning and evidence.
+Before merging, check the method by hand or verify it with an independent
+accuracy test as described in risk 2.
