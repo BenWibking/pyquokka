@@ -48,9 +48,9 @@ for Quokka.
 
 ## Quick start
 
-> **First-time Nix users:** Follow [`docs/nix-setup.md`](docs/nix-setup.md)
-> once per machine for a single-command Lix (drop-in Nix) install with flakes
-> and the `pyquokka` Cachix binary cache preconfigured, so AMReX and MPICH
+> **One-time setup:** Follow the [Nix setup guide](docs/nix-setup.md) to
+> install Lix or configure an existing Nix installation. The installer enables
+> flakes and the `pyquokka` Cachix binary cache so AMReX and MPICH can
 > download prebuilt instead of compiling from source.
 
 Enter the development shell and build an editable installation containing both
