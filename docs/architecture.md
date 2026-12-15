@@ -259,5 +259,5 @@ The current prototype intentionally scopes itself to:
   conservative cell-average transfer.
 
 3D builds, non-periodic physical boundaries, non-subcycled AMR schedules,
-production GPU execution, implicit solves, checkpoint migration, and a
-Python-free executable frontend remain deferred.
+production GPU execution, implicit solves, and checkpoint migration remain
+deferred.
