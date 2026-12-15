@@ -119,9 +119,9 @@ Plan size grows linearly with `max_level`, but evolution cost does not:
   substeps per coarse step.
 - The refined logical domain must fit in AMReX signed integer indices on every
   axis, even for inactive levels.
-- On deep sparse meshes, prefer `@sim.refinement_policy(field=...)` (block-local
-  tagging); coordinate-only policies currently allocate a full logical domain
-  mask per tagged level.
+- Refinement tagging is always block-local on active local blocks (whether or
+  not `field=...` is bound), so tagging never allocates a full logical domain
+  mask on deep sparse meshes.
 - Each level is nested inside its parent by at least
   `ceil(ghost_cells / refinement_ratio) + 1` parent cells. This covers the
   conservative-linear stencil used to fill fine ghosts; the parent may

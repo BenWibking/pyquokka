@@ -51,8 +51,9 @@ def make_simulation(
 
         @sim.refinement_policy
         def refine(ctx):
-            x = ctx.cell_centers(0)
-            ctx.tag_where((x >= 0.25) & (x < 0.75))
+            for block in ctx.blocks():
+                x = block.cell_centers(0)
+                block.tag_where((x >= 0.25) & (x < 0.75))
 
     if steering:
 

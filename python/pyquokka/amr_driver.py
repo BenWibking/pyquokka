@@ -63,17 +63,22 @@ class AMReXInitializationContext:
 
 @dataclass
 class AMReXTaggingBlock:
-    _array: np.ndarray
+    _array: np.ndarray | None
     _centers: tuple[np.ndarray, ...]
     valid_box: tuple[tuple[int, ...], tuple[int, ...]]
     _generation: _LeaseGeneration
 
     def __post_init__(self) -> None:
-        self._tags = np.zeros(self._array.shape[: len(self._centers)], dtype=np.bool_)
+        shape = tuple(center.size for center in self._centers)
+        self._tags = np.zeros(shape, dtype=np.bool_)
 
     @property
     def array(self) -> np.ndarray:
         self._generation.check()
+        if self._array is None:
+            raise AttributeError(
+                "block.array is unavailable unless refinement_policy binds a field"
+            )
         view = self._array.view()
         view.flags.writeable = False
         return view
@@ -104,32 +109,6 @@ class AMReXTaggingContext:
     def blocks(self) -> Iterator[AMReXTaggingBlock]:
         self._generation.check()
         yield from self._blocks
-
-    def invalidate(self) -> None:
-        self._generation.invalidate()
-
-
-class _PolicyContext:
-    def __init__(self, centers: tuple[np.ndarray, ...], shape: tuple[int, ...]) -> None:
-        self.xp = np
-        self._centers = centers
-        self._tags = np.zeros(shape, dtype=np.bool_)
-        self._generation = _LeaseGeneration()
-
-    def cell_centers(self, direction: int) -> np.ndarray:
-        self._generation.check()
-        if direction < 0 or direction >= len(self._centers):
-            raise IndexError("cell-center direction is outside the dimension")
-        shape = [1] * self._tags.ndim
-        shape[direction] = self._centers[direction].size
-        return self._centers[direction].reshape(shape)
-
-    def tag_where(self, mask: np.ndarray) -> None:
-        self._generation.check()
-        candidate = np.asarray(mask, dtype=np.bool_)
-        if candidate.shape != self._tags.shape:
-            raise ValueError("refinement mask shape does not match the level")
-        self._tags |= candidate
 
     def invalidate(self) -> None:
         self._generation.invalidate()

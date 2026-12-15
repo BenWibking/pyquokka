@@ -91,8 +91,11 @@ def run_once(configure, *, max_level: int, max_grid_size: int, stop_time: float)
             # A square region is its own transpose.
             @simulation.refinement_policy
             def refine_center(ctx):
-                x, y = ctx.cell_centers(0), ctx.cell_centers(1)
-                ctx.tag_where((x >= 0.25) & (x < 0.75) & (y >= 0.25) & (y < 0.75))
+                for block in ctx.blocks():
+                    x, y = block.cell_centers(0), block.cell_centers(1)
+                    block.tag_where(
+                        (x >= 0.25) & (x < 0.75) & (y >= 0.25) & (y < 0.75)
+                    )
 
         result = simulation.run(stop_time=stop_time)
         assert result.coarse_steps == 1

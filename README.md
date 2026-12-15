@@ -113,8 +113,9 @@ def initialize(ctx):
 
 @sim.refinement_policy
 def refine_middle(ctx):
-    x = ctx.cell_centers(0)
-    ctx.tag_where((x >= 0.25) & (x < 0.75))
+    for block in ctx.blocks():
+        x = block.cell_centers(0)
+        block.tag_where((x >= 0.25) & (x < 0.75))
 
 sim.run(stop_time=1.0)
 ```
