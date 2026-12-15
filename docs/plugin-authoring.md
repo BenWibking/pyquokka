@@ -1,13 +1,26 @@
-# Authoring a source plugin
+# Plugin authoring and operator testing
 
-PyQuokka plugins are C++ source extensions. The build compiles a plugin once
-per compatible backend, alongside that backend's graph compiler and runtime.
-PyQuokka does not define or load a plugin binary ABI. Adding a plugin therefore
-rebuilds PyQuokka.
+PyQuokka plugins are C++ **source extensions**. The build compiles each plugin
+once per compatible native backend (`1D` and `2D`) alongside that backend's
+graph compiler and runtime. PyQuokka does not define or load a plugin binary
+ABI; adding or editing a plugin rebuilds PyQuokka.
 
-## Source interface
+> **Important warning before reading in-tree plugins:** The prototype plugins
+> under [`plugins/`](https://github.com/BenWibking/pyquokka/tree/main/plugins)
+> are **not approved style references**. Read
+> [`RISKS.md`](https://github.com/BenWibking/pyquokka/blob/main/RISKS.md) and
+> [`plugins/README.md`](https://github.com/BenWibking/pyquokka/blob/main/plugins/README.md)
+> before adapting any existing plugin. Do not copy patterns from nearby plugins
+> until a domain expert approves and labels a canonical example here and in
+> [`AGENTS.md`](https://github.com/BenWibking/pyquokka/blob/main/AGENTS.md).
 
-Include the major-versioned authoring interface:
+For user-facing documentation of the built-in operators, integrators, and
+diagnostics, see [Built-in components](user/built-in-components.md).
+
+## Source interface (`pyquokka/source/v1`)
+
+Include the major-versioned authoring header and register a factory function
+with `PYQUOKKA_COMPILED_PLUGIN`:
 
 ```cpp
 #include <pyquokka/source/v1/plugin.hpp>
@@ -26,15 +39,17 @@ pyquokka::plugin::Plugin plugin_definition() {
 PYQUOKKA_COMPILED_PLUGIN(plugin_definition)
 ```
 
-Source interface version 1 defines the current typed authoring model: `Field`,
+Source interface v1 defines the current typed authoring model: `Field`,
 `SemanticType`, `Resource`, `Task`, `Capability`, typed parameters,
-`OperatorInvocation`, `ScheduleBuilder`, diagnostic hierarchy views, and AMReX
-resolved views. During the prototype, the in-tree plugins migrate with breaking
-source-interface changes. A mismatched requested version is rejected at CMake
-configure time.
+`OperatorInvocation`, `ScheduleBuilder`, `DiagnosticDefinition`,
+`DiagnosticInvocation`, and resolved AMReX views. During the prototype, in-tree
+plugins migrate with breaking source-interface changes. A mismatched requested
+version is rejected at CMake configure time.
 
-`Field` is the authoritative declaration for stored state. It combines a
-semantic type identity with its storage schema:
+### Declaring Fields and Semantic Types
+
+`Field` is the authoritative declaration for stored mesh state. It combines a
+Semantic Type identity with its storage schema:
 
 ```cpp
 Field density("org.example.density.cell_average@1");
@@ -46,19 +61,29 @@ density.dimensions("mass_per_volume")
 component.field(density);
 ```
 
-Registering the field also registers its semantic type, ownership, storage
-schema, and `field:` capability. Tasks refer to the same typed handle with
-`density.resource()`, `density.next()`, `density.flux()`, and
-`density.local_source()`. Use a standalone
-`SemanticType` for non-field concepts such as services and diagnostic results.
+Registering a `Field` automatically registers its Semantic Type, ownership,
+storage schema, and `field:` capability. Tasks reference the same typed handle
+with `density.resource()`, `density.next()`, `density.flux()`, and
+`density.local_source()`. Use a standalone `SemanticType` for non-Field
+concepts such as services and diagnostic outputs.
 
-## Fluxes and local sources
+## Writing physics operators
+
+Every operator Task must be a **Method-of-Lines Operator**—call
+`.method_of_lines()` on the `Task`. Its callback evaluates a spatial right-hand
+side from one supplied Runge-Kutta Stage; it must not embed a predictor-corrector
+or CTU time update. Integrator plugins compose operator Tasks without knowing
+their physics identities.
+
+### Transport Fluxes vs. Local Sources
 
 Physics Tasks contribute terms; the native stage update is the sole creator of
-next state. Transport and source contributions are intentionally different
-APIs:
+a Field's next Resource. Transport and source contributions use intentionally
+distinct APIs (see
+[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md)):
 
 ```cpp
+// Conservative face-centered Transport Flux (enters AMR flux registers & reflux)
 component
     .provides({Capability::flux(density)})
     .task(Task("TransportDensity")
@@ -73,11 +98,12 @@ component
               }));
 ```
 
-A face flux represents transfer between control volumes and therefore enters
-flux-register accounting and reflux. Do not discretize a transport divergence
-as a Local Source.
+A **Transport Flux** represents transfer between control volumes and therefore
+enters flux-register accounting and coarse-fine reflux. Never discretize a
+transport divergence as a Local Source.
 
 ```cpp
+// Cell-local source term (never enters flux registers)
 component
     .provides({Capability::physical_source(energy)})
     .task(Task("DepositEnergy")
@@ -92,95 +118,152 @@ component
               }));
 ```
 
-A Local Source is creation, destruction, or exchange within a control volume.
-It requires explicit physical-source authority, must have zero spatial
-footprint, and never enters a flux register. The v1 Local Source callback
-cannot perform stencil or global-solve work. Such work needs a separately
-prepared Field; scheduling Tasks that create transient preparation Fields is
+A **Local Source** represents creation, destruction, or exchange within a
+control volume. It requires explicit `Capability::physical_source(...)`
+authority, must declare zero spatial footprint (`footprint(0, 0)`), and never
+enters a flux register. The v1 Local Source callback cannot perform stencil or
+global-solve work; scheduling Tasks that create transient preparation Fields is
 deferred to a future source-interface revision.
 
-Each callback receives private zeroed contribution scratch. Assign its fluxes
-or sources rather than attempting to update next state or combine contributions
-from other components. The runtime sums all scratch contributions and applies
-the finite-volume stage update.
+### Kernel rules and execution primitives
 
-Numerical traversal must use AMReX execution primitives. Pointwise work uses
-`amrex::ParallelFor`; reductions use AMReX reduction types and the required MPI
-collectives. Borrowed views and hierarchy aliases remain callback-scoped.
+- **Private zeroed scratch:** Each callback receives private, zeroed
+  contribution scratch. Assign its fluxes or sources rather than attempting to
+  update next state or combine contributions from other components. The runtime
+  reduces all scratch contributions and applies the finite-volume stage update.
+- **AMReX primitives:** Pointwise loops must use `amrex::ParallelFor`;
+  reductions must use AMReX reduction types and the required MPI collectives.
+- **Callback-scoped views:** Borrowed views and hierarchy aliases are valid only
+  for the duration of the callback.
+- **CPU targets today:** Target the supported 1D and 2D CPU backends. GPU
+  execution and 3D are deferred—do not infer GPU or 3D support from device
+  annotations or successful host compilation.
+- **Document guarantees next to the declaration:** State the operator's
+  guarantees, valid input range, and limitations in a comment right beside its
+  declaration.
+
+## Writing integrators and diagnostics
+
+### Integrator scheduling
+
+Integrator plugins declare only generic stage algebra and do not name physics
+components, Fields, or Tasks. Use `ScheduleBuilder::subcycled_amr(...)` inside
+an integrator expansion callback to share the validated AMR schedule while
+selecting stage algebra:
+
+```cpp
+void expand(pyquokka::plugin::IntegratorContext const &,
+            pyquokka::plugin::ScheduleBuilder &schedule) {
+  schedule.subcycled_amr(pyquokka::plugin::ExplicitMethod::ssprk2());
+}
+```
+
+- Built-in stage methods include `ExplicitMethod::forward_euler()` and
+  `ExplicitMethod::ssprk2()`; custom `ExplicitMethod` tableaus use the same
+  entry point.
+- The builder reads hierarchy configuration from `IntegratorContext` and
+  supports `max_level` `0` through `20` with ratio-2 subcycling, emitting each
+  nested fine step once between `BeginSubcycle` and `EndSubcycle` with a fixed
+  repeat count of `2` (see [ADR 0002](adr/0002-bounded-amr-subcycles.md)).
+- `subcycled_amr` emits the complete coarse step—including regridding, reflux,
+  average-down, diagnostics, steering, checkpoint, and coarse commit. Do not
+  wrap it in another coarse-step schedule.
+
+### Diagnostics
+
+Diagnostic plugins declare `Component::diagnostic_component(...)` with a
+`DiagnosticDefinition` listing result names and any optional opaque POD restart
+state (`load_state<T>()` / `store_state(state)`). Their Task declares
+`Scope::hierarchy` and `.requires_synchronized_hierarchy()`, reads levels and
+coverage masks via `DiagnosticInvocation` (`invocation.level(i)`,
+`level.included()`), and owns any required MPI reductions.
 
 ## Testing physics operators
 
-Every physics operator requires property-based tests. Example-based tests
-alone are insufficient. A property test generates many admissible inputs,
-including adversarial ones, checks that a stated invariant holds for every
-input, and shrinks any failing input to a minimal counterexample.
+Every physics operator requires **property-based tests**—example-based tests
+alone are insufficient. A change that adds or modifies an operator is not done
+until those tests exist and pass.
 
-State the properties an operator guarantees in a comment next to its
-declaration, and test each one. The properties below apply wherever they are
-meaningful for the operator:
+A property test generates many admissible inputs—including adversarial edge
+cases—checks that each claimed invariant holds for every input, and shrinks any
+failing input to a minimal counterexample.
 
-- **Positivity.** A reconstruction method that claims positivity must turn
-  positive cell data into positive face-centered values for the quantities it
-  reconstructs. For example, PLM on density and pressure must produce
-  positive face density and pressure with every supported limiter.
-  Reconstructing primitive pressure preserves its positivity. Reconstructing
-  total energy does not preserve the positivity of the derived pressure. A
-  method that cannot guarantee positivity must say so explicitly.
-- **Local boundedness.** With a TVD-limited reconstruction, each face value
-  lies between the values of the two adjacent cells.
-- **Consistency.** A numerical flux evaluated with identical left and right
+### Required invariants and accuracy evidence
+
+State every invariant an operator guarantees next to its declaration and test
+each one wherever applicable:
+
+- **Positivity:** A reconstruction method claiming positivity must turn positive
+  cell data into positive face-centered values for the quantities it
+  reconstructs (for example, PLM on primitive density and pressure with every
+  supported limiter; note that reconstructing total energy does not guarantee
+  positive derived pressure). A method that cannot guarantee positivity must say
+  so explicitly.
+- **Local boundedness:** With a TVD-limited reconstruction, each face value lies
+  between the values of the two adjacent cells.
+- **Consistency:** A numerical flux evaluated with identical left and right
   states equals the physical flux, `F(U, U) = f(U)`. A reconstruction of a
-  uniform stencil returns the uniform state.
-- **Symmetry.** Reflect the stencil by reversing its order and negating the
-  normal velocity. This reverses the sign of the mass, energy, and
-  transverse-momentum fluxes and leaves the normal-momentum flux unchanged.
-  Every direction must agree after the corresponding rotation of the state.
-- **Admissibility.** Primitive-to-conserved round trips, intermediate
-  Riemann states, and stage updates at or below the CFL limit stay
-  admissible.
-- **Conservation.** A Local Update that exchanges energy or momentum between
-  Fields preserves the declared totals to roundoff.
+  uniform stencil returns the uniform state unchanged.
+- **Symmetry:** Reflecting a stencil (reversing cell order and negating normal
+  velocity) reverses the sign of mass, energy, and transverse-momentum fluxes
+  while leaving the normal-momentum flux unchanged. Rotating the state across
+  coordinate directions produces the corresponding rotated flux.
+- **Admissibility:** Primitive-to-conserved round trips, intermediate Riemann
+  states, and stage updates at or below the CFL limit remain admissible.
+- **Conservation:** A local exchange between Fields preserves declared totals to
+  roundoff.
 
-Put pointwise physics in host-callable free functions, as
-`include/pyquokka/hydro/ideal_gas_hllc.hpp` does. This lets you test it
-without an AMReX hierarchy. Also add a smaller number of property tests that
-run the operator through the runtime. These cover stencil indexing, ghost
-cells, and per-direction offsets.
+For new or changed numerical methods, also include an **accuracy test** against
+an independent reference or expected convergence rate, and explicitly name an
+incorrect implementation that the test would catch.
 
-Use Hypothesis for these tests, following the pattern in
-`tests/test_hydro_properties.py`. Expose pointwise functions in batched form
-in the backend’s test-only module (`src/python/testing_module.cpp`),
-so one Python call evaluates a whole NumPy batch in C++. In each example,
-Hypothesis draws a base state and a seed. NumPy scatters these into a few
-thousand nearby states, and `hypothesis.target` steers the search toward the
-smallest margin by which the property holds. A counterexample the property
-tests find is pinned as an ordinary test, marked `xfail(strict=True)` until
-it is fixed, so that every checkout reproduces it. The tests run with the
-`default` Hypothesis profile on every commit. Set
-`HYPOTHESIS_PROFILE=thorough` to run a longer search.
+### Structuring kernel and runtime property tests
 
-Runtime-level property tests follow `tests/test_runtime_properties.py`. Each
-example runs a pair of short 2D simulations that must agree, then compares
-their final plotfiles. Transposing the initial data must transpose the
-result, which catches per-direction stencil-offset errors. Changing
-`max_grid_size` must leave every bit of the result unchanged, which catches
-ghost-cell and footprint errors. These tests need the 2D backend and run as
-part of `nix flake check` (`python-2d`). Test every supported dimension in a
-separate process. After `make`, select the 2D test bindings with:
+1. **Isolate pointwise physics in host-callable free functions** (as
+   [`include/pyquokka/hydro/ideal_gas_hllc.hpp`](https://github.com/BenWibking/pyquokka/blob/main/include/pyquokka/hydro/ideal_gas_hllc.hpp)
+   does) so they can be tested without building an AMReX hierarchy.
+2. **Expose batched bindings in the test-only module**
+   (`src/python/testing_module.cpp`) so one Python call evaluates a full NumPy
+   batch in C++.
+3. **Write Hypothesis tests following `tests/test_hydro_properties.py`:**
+   - Generate inputs at **physical scales**: sample quantities such as density
+     and pressure log-uniformly across many decades, include near-vacuum states,
+     large contrasts across neighboring cells, and Mach numbers ranging from
+     near zero to strongly supersonic. Uniform sampling over a narrow range
+     rarely reaches failing inputs.
+   - Draw a base state and seed, scatter into a batch with NumPy, and use
+     `hypothesis.target` to steer search toward the smallest safety margin.
+   - Pin every discovered counterexample as a deterministic regression test
+     (marked `xfail(strict=True)` until fixed). Never weaken tolerances, exclude
+     admissible inputs, or add floors/clipping just to make a test pass.
+   - Tests run with the `default` Hypothesis profile on every commit; set
+     `HYPOTHESIS_PROFILE=thorough` for a deeper search.
+4. **Add runtime-level property tests following `tests/test_runtime_properties.py`:**
+   - Run paired short 2D simulations and compare final plotfiles.
+   - **Transpose equivariance:** transposing initial data must transpose the
+     result, catching per-direction stencil-offset bugs.
+   - **Box-decomposition invariance:** changing `max_grid_size` must leave the
+     result bit-for-bit identical, catching ghost-cell and footprint bugs.
+   - Test every supported dimension in its own process:
 
-```bash
-python -m pytest -q --dimension 2 tests/test_hydro_properties.py tests/test_runtime_properties.py
-```
+     ```bash
+     python -m pytest -q --dimension 2 \
+       tests/test_hydro_properties.py tests/test_runtime_properties.py
+     ```
 
-Inputs for these tests must be generated at physical scales. Sample
-quantities such as density and pressure log-uniformly across many decades,
-and include near-vacuum states, large contrasts between neighboring cells,
-and Mach numbers ranging from nearly zero to strongly supersonic. Uniform
-sampling over a narrow range rarely reaches the inputs that fail.
+### Porting operators from Quokka
 
-## Adding a plugin to a build
+When porting numerical code from Quokka:
 
-A plugin source directory supplies `pyquokka-plugin.cmake`:
+- Record the upstream commit hash, source file paths, intentional omissions, and
+  numerical differences alongside the code.
+- Compare against Quokka on a shared test problem.
+- Retain the upstream MIT license notice in
+  [`LICENSES/Quokka-MIT.txt`](https://github.com/BenWibking/pyquokka/blob/main/LICENSES/Quokka-MIT.txt).
+
+## Adding an external plugin to a custom build
+
+An external plugin source directory supplies a `pyquokka-plugin.cmake` file:
 
 ```cmake
 find_package(MyDependency CONFIG REQUIRED)
@@ -192,8 +275,8 @@ pyquokka_add_source_plugin(
   LINK_LIBRARIES MyDependency::MyDependency)
 ```
 
-By default, the registration applies to every enabled backend. To restrict a
-plugin, add `DIMENSIONS` to the registration, for example:
+By default, registration applies to every enabled dimension backend. Restrict
+dimensions explicitly with `DIMENSIONS`:
 
 ```cmake
 pyquokka_add_source_plugin(
@@ -202,70 +285,36 @@ pyquokka_add_source_plugin(
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/planar.cpp")
 ```
 
-`DIMENSIONS 1 2` explicitly supports both current dimensions. Each selected
-target gets the corresponding `AMREX_SPACEDIM` definition, so C++ source and
-`PYQUOKKA_COMPILED_PLUGIN` registration need no runtime dispatch. Keep the
-same component IDs across dimensions; parameter shapes can specialize at
-compile time. Only matching targets receive the registered sources, include
-directories, link libraries, and provenance files. Any CMake commands outside
-registration (such as `find_package`) still execute at configuration time.
+- `DIMENSIONS 1 2` explicitly selects both current dimensions.
+- Each matching target compiles with its `AMREX_SPACEDIM` macro, so C++ source
+  and `PYQUOKKA_COMPILED_PLUGIN` registration need no runtime dimension
+  dispatch. Keep identical component IDs across dimensions; specialize parameter
+  shapes at compile time.
+- Only matching targets receive the registered sources, include directories,
+  link libraries, and provenance records. Top-level CMake commands outside
+  `pyquokka_add_source_plugin` (such as `find_package`) still run at configure
+  time.
 
-Rebuild the PyQuokka wheel with that directory included:
+Rebuild a customized `pyquokka` wheel containing one or more extra directories
+(passed as a semicolon-separated CMake list):
 
 ```bash
 CMAKE_ARGS="-DPYQUOKKA_EXTRA_PLUGIN_DIRS=/absolute/path/to/my-plugin" \
   python -m pip install . --no-build-isolation --no-deps --force-reinstall
 ```
 
-Multiple directories are passed as a semicolon-separated CMake list. The
-result is one customized `pyquokka` wheel that replaces the stock build; it is
-not a separately installable plugin wheel. Use `pyquokka components list
---dimension 2` to inspect the 2D catalog, or `ComponentCatalog(2)` in Python.
-Resolving a component absent from the selected catalog fails at simulation
-compilation.
+The output replaces the stock `pyquokka` wheel; there is no separately
+installable plugin wheel. Inspect the resulting catalog with
+`pyquokka components list --dimension 2` or `ComponentCatalog(2)` in Python.
+Resolving a component absent from the selected dimension's catalog fails at
+simulation compilation.
 
-The stock `pip install pyquokka` wheel compiles the base Method-of-Lines
-operators, integrators, and diagnostic sources from this repository.
+## Provenance and restart impact
 
-Operator Tasks must call `.method_of_lines()`. Their callback evaluates a
-spatial right-hand side from the supplied stage state; it must not embed a
-predictor-corrector or CTU time update. Integrator plugins compose these Tasks
-without knowing their physics identities.
-
-## Stock ideal-gas hydro operator
-
-`org.pyquokka.hydro:euler_hllc` provides a Quokka-derived, PLM-HLLC
-Transport Flux for an ideal gamma-law Euler gas. It owns and exposes separate
-`density`, three-component `momentum`, and `total_energy` Fields. Parameters
-are `gamma` (default `5/3`) and steerable `cfl` (default `0.4`).
-
-This first hydro component supports periodic one- and two-dimensional CPU
-cases. Its primitive-variable PLM reconstruction uses Quokka's default Sweby
-limiter. It intentionally does not yet provide Quokka's PPM reconstruction,
-dual-energy update, first-order flux correction, retry policy, passive
-scalars, physical boundary conditions, MHD, dust, or radiation coupling. The
-stock hydro examples compose it with SSP-RK2.
-
-Numerical code derived from Quokka is tracked in the plugin build identity and
-retains the upstream MIT license in `LICENSES/Quokka-MIT.txt`.
-
-## Provenance and restart
-
-The build identity covers the source-interface headers, compiled plugin source
-files, compiler, dimension, precision, backend, and AMReX version. Checkpoints
-also record the installed native-extension hash, compiled component IDs,
-execution-plan hash, and simulation-script hash. A mismatch is rejected before
-field data are read.
-
-## Integrator scheduling
-
-Use `schedule.subcycled_amr(ExplicitMethod::forward_euler())` or
-`schedule.subcycled_amr(ExplicitMethod::ssprk2())` in an integrator expansion
-callback to select stage algebra while sharing the supported AMR schedule.
-Custom `ExplicitMethod` stages use the same entry point. The builder takes its
-hierarchy configuration from the callback's `IntegratorContext` and supports
-zero to twenty fine levels with ratio-two subcycling. Each nested child step
-is stored once between `BeginSubcycle` and `EndSubcycle` with a fixed repeat
-count of two. The builder emits the complete coarse step, including
-synchronization, diagnostics, steering, and checkpoint ordering;
-do not append another coarse-step wrapper around this call.
+The backend build identity hashes the source-interface headers, **all** compiled
+plugin source files (including comments), compiler, AMReX version, dimension,
+precision, and backend. Checkpoints also record the installed native-extension
+SHA-256, compiled component IDs, Execution Plan hash, and simulation-script
+hash. Any mismatch is rejected before field data are read—so even a comment edit
+in a compiled plugin changes the build identity and invalidates existing
+checkpoints.

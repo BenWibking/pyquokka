@@ -1,11 +1,10 @@
-# Heterogeneous physics execution
+# Proposal: Heterogeneous physics execution
 
-Status: proposal for review
-
-This document proposes the next architecture step for PyQuokka's native
-physics execution. It is not an accepted contract and does not describe the
-current source interface. Accepted behavior remains documented in
-`architecture.md` and ADR 0001.
+> **Status: Proposal for review (not implemented).** This document proposes a
+> possible next architecture step for PyQuokka's native physics execution. It is
+> **not** an accepted specification and does not describe the current source
+> interface. Accepted behavior is documented in [Architecture](architecture.md)
+> and [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md).
 
 The proposal addresses three limitations of the prototype:
 
@@ -101,7 +100,8 @@ The following prototype invariants remain load-bearing:
 ## Proposed terminology
 
 Four terms in this document are provisional. If this design is accepted, they
-should be added to `CONTEXT.md` and used consistently in the implementation.
+should be added to [`CONTEXT.md`](https://github.com/BenWibking/pyquokka/blob/main/CONTEXT.md)
+and used consistently in the implementation.
 
 **Local Update**:
 A finite-time, cell-local transformation of a declared set of evolved Fields.
@@ -935,7 +935,10 @@ declarations and plan hashing rather than opaque callback behavior.
 - Review this proposal.
 - Decide whether `Local Update`, `Evolution Partition`, `Level Interval`, and
   `Level Step` are the final terms.
-- Amend `CONTEXT.md`, `architecture.md`, and ADR 0001 only after acceptance.
+- Amend [`CONTEXT.md`](https://github.com/BenWibking/pyquokka/blob/main/CONTEXT.md),
+  [Architecture](architecture.md), and
+  [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md) only after
+  acceptance.
 - Decide the initial named semantic update intents.
 
 ### Stage 1: generalize bindings over current storage

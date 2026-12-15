@@ -1,0 +1,15 @@
+# Architecture decision records
+
+Architecture Decision Records (ADRs) capture consequential design decisions,
+their context, and their tradeoffs. Unlike [Design Proposals](../developer/proposals.md),
+accepted ADRs define binding architectural invariants.
+
+If code, documentation, or a proposal contradicts an ADR, flag the conflict
+explicitly rather than silently overriding it.
+
+## Index
+
+| ADR | Status | Summary |
+| --- | --- | --- |
+| [ADR 0001: Separate Transport Fluxes and Local Sources](0001-separate-transport-fluxes-and-local-sources.md) | Accepted | Distinguishes refluxed face-centered Transport Fluxes from zero-footprint, cell-centered Local Sources; only the runtime stage update creates next state. |
+| [ADR 0002: Bounded AMR subcycles](0002-bounded-amr-subcycles.md) | Proposed for domain review (implemented for stock integrators) | Represents ratio-2 AMR subcycles up to `max_level=20` as structured, counted `BeginSubcycle`/`EndSubcycle` loops so plan size and hashing grow linearly. |

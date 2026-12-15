@@ -1,19 +1,23 @@
-# Nix Setup (macOS and Linux)
+# Nix and Lix setup (macOS and Linux)
 
-PyQuokka's reproducible development shell and CI checks are defined in
+PyQuokka's reproducible shell, packages, and CI checks are defined in
 [`flake.nix`](https://github.com/BenWibking/pyquokka/blob/main/flake.nix), with
 prebuilt binaries for AMReX, MPICH, and the toolchain hosted on Cachix
 (`https://pyquokka.cachix.org`).
 
 We recommend installing **[Lix](https://lix.systems)**, a community-run,
 drop-in implementation of Nix. Its installer works identically on macOS and
-Linux, enables `nix-command` and `flakes` out of the box, lets you configure
-the PyQuokka binary cache in the same install command (no manual `nix.conf`
-edits or daemon restarts), and includes a built-in uninstaller.
+Linux, enables `nix-command` and `flakes` out of the box, configures the
+PyQuokka binary cache in the same install command (no manual `nix.conf` edits or
+daemon restarts), and includes a built-in uninstaller.
 
----
+> **Already have Nix or Lix installed?** Skip to
+> [Existing Nix or Lix installations](#existing-nix-or-lix-installations).
+>
+> **Running on an HPC cluster?** You do not need Nix on the cluster—see
+> [HPC and containers (Apptainer)](user/hpc-and-containers.md).
 
-## 1. Install Lix (Apple Silicon macOS and Linux)
+## Install Lix (Apple Silicon macOS and Linux)
 
 PyQuokka supports **macOS on Apple Silicon (`aarch64-darwin`)** and **Linux
 (`x86_64-linux`, `aarch64-linux`)**. Intel Macs (`x86_64-darwin`) are not
@@ -68,12 +72,7 @@ Close and reopen your terminal (or start a new login shell) so `nix` is on
 > `/etc/nixos/configuration.nix` instead (see
 > [NixOS configuration](#nixos-configuration) below).
 
-> **Already have Nix or Lix installed?** Skip to
-> [Existing Nix or Lix installations](#3-existing-nix-or-lix-installations).
-
----
-
-## 2. Verify and Build PyQuokka
+## Verify and build PyQuokka
 
 *(Optional)* Confirm that Nix/Lix sees `nix-command`, `flakes`, both
 `cache.nixos.org` and `pyquokka.cachix.org`, and the PyQuokka signing key:
@@ -97,21 +96,19 @@ nix develop
 make
 ```
 
-The installer configures the cache and signing key in `/etc/nix/nix.conf`.
-The flake does not request these settings, so `nix develop` needs neither a
-flake trust prompt nor `--trust-user`. If you installed Nix or Lix another
-way, [configure the cache once](#3-existing-nix-or-lix-installations).
+The installer configures the cache and signing key in `/etc/nix/nix.conf`. The
+flake does not request these settings, so `nix develop` needs neither a flake
+trust prompt nor `--trust-user`. If you installed Nix or Lix another way,
+[configure the cache once](#existing-nix-or-lix-installations).
 
 On first use, Nix/Lix should download store paths (`copying path ... from
 'https://pyquokka.cachix.org'`) rather than building `mpich` or `amrex` from
 source. The shell automatically selects a local virtual environment under
-`build/` that inherits the pinned Nix packages. No manual activation or pip
+`build/` that inherits the pinned Nix packages; no manual activation or `pip`
 commands are needed. `make` installs both 1D and 2D backends in editable mode.
-Use `make 1d` or `make 2d` only if you want to install a single backend.
+Use `make 1d` or `make 2d` if you only want to build a single dimension locally.
 
----
-
-## 3. Existing Nix or Lix Installations
+## Existing Nix or Lix installations
 
 If you already have Nix or Lix installed without flakes or the PyQuokka binary
 cache configured, append the settings to `/etc/nix/nix.conf` (always using the
@@ -157,9 +154,9 @@ sudo launchctl kickstart -k system/org.nixos.nix-daemon
 sudo systemctl restart nix-daemon
 ```
 
-Then verify with `nix config show` in [Step 2](#2-verify-and-build-pyquokka).
-*(On Nix versions older than 2.20, use `nix show-config` instead of
-`nix config show`.)*
+Then verify with `nix config show` in
+[Verify and build PyQuokka](#verify-and-build-pyquokka). *(On Nix versions older
+than 2.20, use `nix show-config` instead of `nix config show`.)*
 
 ### NixOS configuration
 
@@ -178,45 +175,41 @@ nix.settings = {
 };
 ```
 
----
-
-## 4. Optional: Auto-load with `direnv`
+## Optional: auto-load with `direnv`
 
 The repository includes `.envrc` (`use flake`). If you have `direnv` and
 `nix-direnv` installed, run `direnv allow` once in the repository root after
-completing Steps 1–2. Then use `make` without entering `nix develop` first.
+completing setup and your initial build. You can then run `make`, `pyquokka`,
+and `pytest` directly without entering `nix develop` first.
+
 Do not run `direnv allow` while a manual `nix develop` is actively building, as
 concurrent Nix evaluations can contend on the eval cache or store locks.
 
----
-
-## 5. Uninstalling Lix
+## Uninstalling Lix
 
 If you installed via the Lix installer above, you can cleanly remove Lix (the
-daemon, build users, shell hooks, and `/nix` store/APFS volume) at any time
-with:
+daemon, build users, shell hooks, and `/nix` store or APFS volume) at any time:
 
 ```bash
 /nix/nix-installer uninstall
 ```
 
----
-
-## Troubleshooting Common Footguns
+## Troubleshooting
 
 ### `error: experimental Nix feature 'nix-command' (or 'flakes') is disabled`
 
 `nix-command` and `flakes` are not yet active in your existing Nix
 configuration. Add `extra-experimental-features = nix-command flakes` to
 `/etc/nix/nix.conf` and restart `nix-daemon` (see
-[Existing Nix or Lix installations](#3-existing-nix-or-lix-installations)).
+[Existing Nix or Lix installations](#existing-nix-or-lix-installations)).
 
 ### `warning: ignoring untrusted substituter 'https://pyquokka.cachix.org', you are not a trusted user`
 
 The daemon does not trust the cache requested by your client. Check that the
-cache URL and signing key are configured for the daemon, not just in
-`~/.config/nix/nix.conf`. Follow the [existing installation instructions](#3-existing-nix-or-lix-installations)
-to configure and restart the daemon, then retry `nix develop`.
+cache URL and signing key are configured for the daemon in `/etc/nix/nix.conf`,
+not only in `~/.config/nix/nix.conf`. Follow
+[Existing Nix or Lix installations](#existing-nix-or-lix-installations) and
+restart the daemon, then retry `nix develop`.
 
 ### Standard packages start building from source (`cache.nixos.org` missing)
 

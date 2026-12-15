@@ -1,80 +1,63 @@
 # Introduction
 
-PyQuokka is an executable prototype of a typed physics-graph compiler and a
-native adaptive-mesh-refinement runtime built on AMReX. A simulation case uses
-Python to select compiled C++ physics operators, integrators, and diagnostics
-and to provide small leaf callbacks; the native compiler validates those
-declarations and lowers them into an inspectable, deterministic Execution Plan.
-C++ then owns the distributed mesh state, time integration, AMR subcycling and
-synchronization, diagnostics, and checkpoints. The project is exploring
-whether explicit semantic Fields, resource effects, and a constrained runtime
-program can make multiphysics composition safer without moving
-performance-critical execution into Python. It is currently a deliberately
-limited prototype rather than a replacement for production Quokka.
+PyQuokka is an experimental next-generation prototype of
+[Quokka](https://quokka-astro.github.io/quokka/) built on
+[AMReX](https://amrex-codes.github.io/amrex/). It combines a Python simulation
+interface with a native C++ physics-graph compiler and adaptive-mesh-refinement
+(AMR) runtime:
 
-## Suggested first steps
+- **Python describes the problem.** One Python script selects the spatial
+  dimension, domain, AMR settings, compiled C++ physics components, time
+  integrator, diagnostics, initial conditions, refinement criteria, and live
+  steering callbacks.
+- **C++ compiles and runs the simulation.** The native compiler validates every
+  contract and lowers the case into a deterministic, inspectable **Execution
+  Plan**. The C++ runtime then owns all distributed AMReX mesh state, time
+  integration, AMR subcycling and synchronization, diagnostics, plotfiles, and
+  checkpoints.
 
-1. **Install and configure Lix/Nix (one-time per machine).** Follow the
-   [Nix setup guide](nix-setup.md) to install Lix (a drop-in Nix implementation
-   with flakes enabled by default) and configure the `pyquokka` Cachix binary
-   cache in a single command on macOS or Linux. Skipping cache setup causes Nix
-   to ignore `pyquokka.cachix.org` and compile MPICH and AMReX from source.
+> **Prototype status:** PyQuokka is an active experimental prototype exploring
+> whether explicit semantic `Field` declarations, typed resource effects, and a
+> constrained native execution program make multiphysics AMR composition safer
+> without moving performance-critical work into Python. It is **not yet a
+> production replacement for Quokka**.
 
-2. **Build both native backends.** From the repository root:
+## Choose your path
 
-   ```bash
-   nix develop
-   make
-   ```
+This documentation is split into three parts:
 
-   The shell provides a local Python environment backed by Nix. `make`
-   installs PyQuokka in editable mode with its test bindings. Rerun it after
-   changing native code; Python-only edits need no rebuild.
+| Audience | Start here | What it covers |
+| --- | --- | --- |
+| **Simulation users** | [User Guide — Quick start](user/quickstart.md) | Installing locally with Nix/Lix or running on HPC via Apptainer, writing Python simulation cases, built-in physics components, CLI commands, plotfiles, and checkpoint/restart. |
+| **Contributors & plugin authors** | [Developer Guide — Architecture](architecture.md) | Compiler stages, runtime ownership boundaries, [domain vocabulary](developer/glossary.md), comparison with Quokka/Uintah/Parthenon, building & testing, authoring C++ source plugins, and accepted ADRs. |
+| **Architecture reviewers** | [Design Proposals](developer/proposals.md) | Unaccepted proposals for future capabilities (heterogeneous execution, Local Updates, stronger compile-time contracts). These are **not** specifications and do not describe current behavior. |
 
-3. **Inspect a compiled case before running it.** This prints the Execution
-   Plan for the AMR advection example and exposes the distinction between the
-   Python case description and the native program that will execute:
+## Current prototype scope
 
-   ```bash
-   pyquokka inspect examples/advection_amr.py --stage execution
-   ```
+### Implemented today
 
-4. **Run the smallest examples.** Start with scalar advection, then try the
-   ideal-gas Euler/HLLC acoustic-wave case:
+- **Backends:** 1D and 2D double-precision CPU builds with MPI-distributed AMReX
+  state; both dimensions ship in one installation and are selected at runtime by
+  the Python case file.
+- **Mesh and AMR:** Periodic Cartesian domains and bounded ratio-2 AMR
+  subcycling (`max_level` 0–20) with static or dynamic regridding.
+- **Built-in components:**
+  - Operators: scalar upwind advection (`org.pyquokka.advection:upwind`) and
+    Quokka-derived ideal-gas Euler/HLLC hydrodynamics
+    (`org.pyquokka.hydro:euler_hllc`, PLM with Sweby limiter).
+  - Integrators: subcycled Forward Euler
+    (`org.pyquokka.integrator:subcycled_forward_euler`) and SSP-RK2
+    (`org.pyquokka.integrator:ssprk2`).
+  - Diagnostics: composite conserved-mass reduction
+    (`org.pyquokka.diagnostic:conserved_mass`).
+- **Workflows:** Compiler stage inspection (`pyquokka inspect`), offline
+  interactive Execution Plan flowcharts (`pyquokka flowchart`), synchronized
+  AMReX plotfiles, live steering at safe points, and exact-provenance
+  checkpoint/restart.
 
-   ```bash
-   pyquokka run examples/advection_amr.py
-   pyquokka run examples/hydro_acoustic.py
-   ```
+### Deferred (not yet implemented)
 
-   Their case descriptions are
-   [`examples/advection_amr.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/advection_amr.py)
-   and
-   [`examples/hydro_acoustic.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/hydro_acoustic.py).
-
-5. **Build the mental model.** Read [Architecture](architecture.md) for the
-   implemented ownership boundaries and runtime invariants. Then use
-   [How PyQuokka differs from Quokka, Uintah, and Parthenon](architecture-comparison.md)
-   to place those choices in context. The pages marked “proposal for review”
-   describe possible future designs, not current behavior.
-
-6. **Trace one component end to end.** Read [Plugin authoring](plugin-authoring.md),
-   find the component selected by an example, and follow its Field and Task
-   declarations into the inspected plan. This is the most direct route to
-   understanding which responsibilities belong to a physics component and
-   which belong to the compiler and runtime.
-
-7. **Run the test suite before changing contracts.** Run the Python tests in
-   your active environment or run the full hermetic Nix check suite:
-
-   ```bash
-   python -m pytest -q
-   # or run all 1D/2D C++, Python, and docs checks via Nix:
-   nix flake check
-   ```
-
-   Both dimensions are installed together. The first simulation you compile
-   selects the AMReX backend for that Python process. Use a new process to
-   change dimensions, not a new build. For example, run
-   `pyquokka inspect examples/hydro_richtmeyer_meshkov.py --stage execution`
-   to inspect a 2D case.
+3D builds, non-periodic physical boundary conditions, production GPU execution,
+implicit solvers, non-subcycled AMR schedules, PPM reconstruction, dual energy,
+first-order flux correction and timestep retry, passive scalars, MHD, dust,
+radiation, particles, and checkpoint migration.
