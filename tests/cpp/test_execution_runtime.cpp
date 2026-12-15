@@ -9,6 +9,7 @@
 #include <pyquokka/source/v1/plugin.hpp>
 
 #include <AMReX.H>
+#include <AMReX_BoxIterator.H>
 #include <AMReX_Gpu.H>
 #include <AMReX_GpuLaunch.H>
 #include <AMReX_MultiFab.H>
@@ -25,6 +26,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -434,6 +436,97 @@ pyquokka::runtime::AmrHierarchy make_hierarchy() {
       std::move(callbacks));
 }
 
+amrex::Real linear_profile(amrex::Geometry const &geometry,
+                           amrex::IntVect const &cell) {
+  amrex::Real value = 1.0;
+  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+    value += static_cast<amrex::Real>(axis + 1) *
+             (geometry.ProbLo(axis) +
+              (static_cast<amrex::Real>(cell[axis]) + 0.5) *
+                  geometry.CellSize(axis));
+  }
+  return value;
+}
+
+pyquokka::runtime::AmrHierarchy make_linear_hierarchy(int ghost_cells) {
+  pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+  callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &geometry,
+                            amrex::MultiFab &state) {
+    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+      auto const values = state.array(iterator);
+      for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+        values(cell()) = linear_profile(geometry, cell());
+      }
+    }
+  };
+  // Tagging the same region on every level gives the tightest nesting.
+  callbacks.tag_cells = [](int, amrex::Geometry const &geometry,
+                           amrex::MultiFab const &, amrex::TagBoxArray &tags) {
+    auto const quarter = geometry.Domain().length(0) / 4;
+    tags.setVal(amrex::TagBox::SET,
+                amrex::Box(amrex::IntVect(quarter),
+                           amrex::IntVect(3 * quarter - 1)),
+                0);
+  };
+  return pyquokka::runtime::AmrHierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(64), 3, 2, 1, ghost_cells, uniform_array<int>(1)},
+      std::move(callbacks));
+}
+
+// Conservative-linear interpolation is exact for linear data, so every fine
+// ghost has a known value. With only one coarse cell of nesting, as in AMReX's
+// default, the slope stencil at level 2 reads unset memory and both checks
+// fail. The minimized counterexample is max_level=3 with the region [1/4, 3/4)
+// tagged on every level.
+void test_fine_ghost_fill_is_properly_nested() {
+  for (int ghost_cells = 1; ghost_cells <= 4; ++ghost_cells) {
+    auto hierarchy = make_linear_hierarchy(ghost_cells);
+    hierarchy.initialize_from_scratch(0.0);
+    assert(hierarchy.level_count() == 4);
+    for (int pass = 0; pass < 2; ++pass) {
+      // Level 1 sits on a fully covered base grid; deeper levels do not.
+      for (int level = 1; level < hierarchy.level_count(); ++level) {
+        auto const &fine_boxes = hierarchy.box_array(level);
+        for (int index = 0; index < static_cast<int>(fine_boxes.size());
+             ++index) {
+          auto const stencil = amrex::grow(
+              amrex::coarsen(amrex::grow(fine_boxes[index], ghost_cells), 2),
+              1);
+          assert(hierarchy.box_array(level - 1).contains(stencil));
+        }
+
+        auto &fine = hierarchy.old_state(level);
+        for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
+          auto const values = fine.array(iterator);
+          for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+            if (!iterator.validbox().contains(cell())) {
+              values(cell()) = std::numeric_limits<amrex::Real>::quiet_NaN();
+            }
+          }
+        }
+        pyquokka::runtime::fill_patch_two_levels(
+            fine, 0.0, hierarchy.old_state(level - 1), 0.0,
+            hierarchy.new_state(level - 1), 1.0, 0.0,
+            hierarchy.geometry(level - 1), hierarchy.geometry(level), 2);
+        for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
+          auto const values = fine.const_array(iterator);
+          for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+            amrex::Real const expected =
+                linear_profile(hierarchy.geometry(level), cell());
+            assert(std::abs(values(cell()) - expected) < 1.0e-13);
+          }
+        }
+      }
+      // Regridding must preserve the same margin.
+      hierarchy.regrid_level(0, 0.0);
+      assert(hierarchy.level_count() == 4);
+    }
+    hierarchy.clear();
+  }
+}
+
 pyquokka::runtime::AmrHierarchy make_periodic_sine_hierarchy(int cells) {
   pyquokka::runtime::AmrHierarchyCallbacks callbacks;
   callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &geometry,
@@ -701,6 +794,7 @@ int main(int argc, char **argv) {
   {
     test_local_source_stage_update();
     test_ssprk2_stage_execution();
+    test_fine_ghost_fill_is_properly_nested();
     auto hierarchy = make_hierarchy();
     hierarchy.initialize_from_scratch(0.0);
     assert(hierarchy.level_count() == 2);

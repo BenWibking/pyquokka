@@ -117,6 +117,11 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
   if (!callbacks_.initialize) {
     amrex::Abort("AMR initialization callback is required");
   }
+  // Filling fine ghosts reads the coarse cells beneath them plus one more for
+  // the conservative-linear slope. AMReX leaves coarse cells outside the parent
+  // level unset, so proper nesting must cover that entire stencil.
+  int const ratio = config_.refinement_ratio;
+  SetNProper((config_.ghost_cells + ratio - 1) / ratio + 1);
 }
 
 void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
