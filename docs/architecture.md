@@ -122,6 +122,10 @@ Plan size grows linearly with `max_level`, but evolution cost does not:
 - On deep sparse meshes, prefer `@sim.refinement_policy(field=...)` (block-local
   tagging); coordinate-only policies currently allocate a full logical domain
   mask per tagged level.
+- Each level is nested inside its parent by at least
+  `ceil(ghost_cells / refinement_ratio) + 1` parent cells. This covers the
+  conservative-linear stencil used to fill fine ghosts; the parent may
+  therefore be refined slightly beyond its own tags.
 - Level step counters are 64-bit internally, while the AMReX plotfile interface
   still requires step counts to fit in a signed `int`.
 
