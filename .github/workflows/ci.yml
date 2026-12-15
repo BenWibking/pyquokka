@@ -55,6 +55,10 @@ jobs:
       - name: Run multi-rank MPI C++ and Python tests
         run: |
           nix develop --command bash -euo pipefail -c '
+            # Avoid unsupported RDMA devices on Azure-hosted Linux runners.
+            if [[ "$RUNNER_OS" == "Linux" ]]; then
+              export FI_PROVIDER=tcp
+            fi
             make
             cmake --build --preset all-tests
             ctest --preset all-release
