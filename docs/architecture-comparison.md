@@ -1,15 +1,16 @@
-# How PyQuokka differs from Quokka, Uintah, and Parthenon
+# Comparison with Quokka, Uintah, and Parthenon
 
-PyQuokka shares ideas and infrastructure with these projects, but its main
-abstraction is different. It treats a simulation as a set of typed physics
-declarations that a native compiler lowers into a deterministic AMR execution
-plan. The C++ runtime then owns that plan, the distributed mesh state, and the
-AMR lifecycle. Python selects a case and supplies leaf callbacks; it is not the
-simulation driver.
+PyQuokka shares ideas and infrastructure with Quokka, Uintah, and Parthenon, but
+its primary abstraction is different. It treats a simulation as a set of typed
+physics declarations that a native compiler lowers into a deterministic AMR
+**Execution Plan**. The C++ runtime then owns that plan, the distributed mesh
+state, and the AMR lifecycle. Python selects a case and supplies leaf callbacks;
+it is not the simulation driver.
 
 This page compares high-level design rather than physics coverage, performance,
 or production readiness. It describes the implemented PyQuokka architecture in
-[Architecture](architecture.md), not the proposals in the other design pages.
+[Architecture](architecture.md), not the unaccepted
+[Design Proposals](developer/proposals.md).
 
 ## At a glance
 
@@ -17,8 +18,8 @@ or production readiness. It describes the implemented PyQuokka architecture in
 | --- | --- | --- | --- | --- |
 | What is it? | A typed physics-graph compiler and an opinionated AMReX runtime | An astrophysical radiation-(magneto)hydrodynamics application built on AMReX | A general component and task-scheduling framework for structured-grid and particle multiphysics | An AMR application framework built around packages, mesh data, Kokkos kernels, and application-defined drivers |
 | How is an application assembled? | Python selects C++ source components from a catalog and submits one typed compile request | A C++ `problem_t` specializes traits and hooks, producing a problem-specific executable | Components register tasks and their data dependencies with a scheduler | Compiled packages register fields, parameters, and hooks; the downstream application supplies a driver and task collections |
-| What describes data? | A `Field` combines stable semantic identity with storage schema; `Resource`s identify versions and contribution kinds | Physics traits determine a compile-time packed component layout and indices in AMReX state arrays | A named `VarLabel` identifies a typed variable stored in a `DataWarehouse` | Named variables carry `Metadata` and are collected in `MeshBlockData` or `MeshData` |
-| How is work ordered? | The compiler validates declared resource effects and emits one authoritative execution plan | The order is expressed directly in the C++ simulation and integrator control flow | The scheduler derives a detailed distributed task graph from `requires`, `computes`, and `modifies` dependencies | The application explicitly connects tasks with `TaskID` dependencies inside ordered task regions |
+| What describes data? | A `Field` combines stable Semantic Type identity with storage schema; `Resource`s identify versions and contribution kinds | Physics traits determine a compile-time packed component layout and indices in AMReX state arrays | A named `VarLabel` identifies a typed variable stored in a `DataWarehouse` | Named variables carry `Metadata` and are collected in `MeshBlockData` or `MeshData` |
+| How is work ordered? | The compiler validates declared Resource effects and emits one authoritative Execution Plan | The order is expressed directly in the C++ simulation and integrator control flow | The scheduler derives a detailed distributed task graph from `requires`, `computes`, and `modifies` dependencies | The application explicitly connects tasks with `TaskID` dependencies inside ordered task regions |
 | Who owns time integration and AMR policy? | The generic native runtime; integrators describe stage algebra without naming physics | Quokka's `AMRSimulation` and `QuokkaSimulation` control flow | Framework schedulers and simulation components cooperate through task graphs and data warehouses | The downstream driver chooses the timestep/stage program using framework-provided driver bases and AMR machinery |
 | Extension boundary | Versioned C++ source interface compiled into the same native extension; no dynamic plugin ABI | C++ templates, traits, specializations, and problem hooks compiled into the executable | Framework components connected through Uintah ports and scheduler contracts | C++ packages and callbacks compiled into the downstream application |
 
@@ -44,16 +45,16 @@ particles, reflux, and other operations are called in an order encoded by the
 application.
 
 PyQuokka moves that composition one level earlier. A source component declares
-Fields, Tasks, parameters, capabilities, and resource effects. The native
+Fields, Tasks, parameters, capabilities, and Resource effects. The native
 compiler resolves those declarations into a Semantic Graph, a Resolved Graph,
 and finally an Execution Plan. `RunSession` interprets the plan and owns stage
 creation, timestep selection, subcycling, `FillPatch`, reflux, average-down,
 regridding, diagnostics, and checkpoint ordering.
 
 The declaration of PyQuokka's Euler operator makes that boundary concrete. The
-component describes the meaning of its state and the effects of its task, but
+component describes the meaning of its state and the effects of its Task, but
 does not update authoritative state or call AMR operations itself (abridged
-from [`plugins/hydro_euler.cpp`](../plugins/hydro_euler.cpp)):
+from [`plugins/hydro_euler.cpp`](https://github.com/BenWibking/pyquokka/blob/main/plugins/hydro_euler.cpp)):
 
 ```cpp
 Field density("org.pyquokka.hydro.mass_density.cell_average@1");
@@ -125,15 +126,15 @@ This has several consequences:
   extension point is a component declaration plus kernels, while the compiler
   and runtime retain control of storage and execution policy.
 - Quokka's `problem_t` produces a strongly specialized executable. PyQuokka
-  also compiles all executable physics, but a built wheel can select among its
+  also compiles all executable physics, but a built wheel selects among its
   compiled components by stable component ID at case-description time.
 - Quokka's state layout is an implementation-level packed array contract.
-  PyQuokka gives each Field a stable meaning independent of its eventual packed
-  allocation and exposes only resolved, callback-scoped views to kernels.
+  PyQuokka gives each Field a stable Semantic Type independent of its eventual
+  packed allocation and exposes only resolved, callback-scoped views to kernels.
 - Quokka can encode sophisticated, physics-specific algorithms directly in
   its driver. PyQuokka intentionally accepts less freedom at that seam so it
-  can validate composition, inspect the resulting plan, and verify restart
-  compatibility.
+  can validate composition, inspect the resulting Execution Plan, and verify
+  restart compatibility.
 
 PyQuokka is therefore not “Quokka controlled from Python.” It is an experiment
 in replacing a template-specialized multiphysics driver with a typed compiler
@@ -174,7 +175,7 @@ physical source.
 PyQuokka borrows the principle that data access should be explicit, but narrows
 and strengthens the vocabulary for finite-volume AMR:
 
-- A PyQuokka `Field` couples storage schema to a stable semantic type; a Uintah
+- A PyQuokka `Field` couples storage schema to a stable Semantic Type; a Uintah
   `VarLabel` primarily couples a global name to a variable type description.
 - PyQuokka `Resource`s distinguish accepted state, stage versions, Transport
   Fluxes, and Local Sources. Uintah commonly distinguishes versions through
@@ -247,15 +248,15 @@ In PyQuokka, plugins do not construct the outer timestep driver. Components
 declare what their Tasks consume or contribute, and an integrator declares
 generic stage algebra. The compiler binds them, and `RunSession` inserts and
 orders the AMR lifecycle operations. The component cannot independently choose
-to update the authoritative state, perform reflux, or checkpoint midway
-through an unsynchronized subcycle.
+to update authoritative state, perform reflux, or checkpoint midway through an
+unsynchronized subcycle.
 
 The state models also emphasize different concerns:
 
 - Parthenon `Metadata` is a rich set of storage and behavior flags used to
   select and organize variables, including sparse variables. PyQuokka starts
-  from a stable physical identity and represents each version or effect as a
-  Resource before binding it to AMReX storage.
+  from a stable Semantic Type identity and represents each version or effect as
+  a Resource before binding it to AMReX storage.
 - Parthenon exposes mesh-block and mesh-wide data containers as primary
   application interfaces. PyQuokka keeps `MultiFab`s authoritative inside
   `AmrHierarchy` and gives a kernel only the declared views valid for that
@@ -278,22 +279,22 @@ that:
 - a component reads only declared state and has enough ghost cells;
 - multiple contributions are accumulated rather than overwriting one another;
 - only the runtime creates the next state for an explicit stage;
-- conservative transport participates in reflux while physical sources do
-  not;
+- conservative transport participates in reflux while physical sources do not;
 - diagnostics and checkpoints observe synchronized hierarchy state; and
-- a restart matches the compiled components and canonical execution plan.
+- a restart matches the compiled components and canonical Execution Plan.
 
 That comes with real costs. Every new execution pattern must be represented in
-the source interface, compiler, plan, runtime, and checkpoint contract. Direct
-driver customization is easier in Quokka or a Parthenon application, and
-Uintah's general scheduler can express a broader class of dynamically ready
-work. PyQuokka is betting that a smaller execution language with stronger
-physics-aware contracts is the better foundation for composable AMR physics.
+the source interface, compiler, Execution Plan, runtime, and checkpoint
+contract. Direct driver customization is easier in Quokka or a Parthenon
+application, and Uintah's general scheduler can express a broader class of
+dynamically ready work. PyQuokka is betting that a smaller execution language
+with stronger physics-aware contracts is the better foundation for composable
+AMR physics.
 
 ## Further reading
 
-- [PyQuokka architecture](architecture.md)
-- [PyQuokka terminology](https://github.com/BenWibking/pyquokka/blob/main/CONTEXT.md)
+- [Architecture](architecture.md)
+- [Domain vocabulary](developer/glossary.md)
 - [Quokka developer onboarding](https://quokka-astro.github.io/quokka/developer_onboarding.html)
 - [Uintah project and documentation](https://uintah.utah.edu/)
 - [Parthenon documentation](https://parthenon-hpc-lab.github.io/parthenon/)

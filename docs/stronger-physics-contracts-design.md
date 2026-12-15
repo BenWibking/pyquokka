@@ -1,6 +1,12 @@
-# Stronger physics contracts
+# Proposal: Stronger physics contracts
 
-Status: proposal for review
+> **Status: Proposal for review (not implemented).** This document is **not** an
+> accepted specification and does not describe the current source interface. It
+> extends the direction proposed in
+> [Proposal: Heterogeneous physics execution](physics-execution-design.md),
+> retains [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md)'s
+> distinction between a Transport Flux and a Local Source, and retains the
+> ownership boundaries in [Architecture](architecture.md).
 
 This document proposes three related additions to PyQuokka's source interface
 and native execution model:
@@ -14,12 +20,6 @@ express through the normal authoring interface. In particular, the design
 targets inconsistent energy decomposition, incomplete coupled updates, stale
 or incorrectly staged state, insufficient ghost regions, and confusion between
 cell-, face-, and edge-centered data.
-
-This is not an accepted contract and does not describe the current source
-interface. It extends the direction proposed in
-`physics-execution-design.md`, retains ADR 0001's distinction between a
-Transport Flux and a Local Source, and retains the ownership boundaries in
-`architecture.md`.
 
 ## Decision summary
 
@@ -86,7 +86,8 @@ adding a parallel representation.
 ## Proposed terminology
 
 The following terms are provisional. If this proposal is accepted, they should
-be added to `CONTEXT.md` and used consistently in the implementation.
+be added to [`CONTEXT.md`](https://github.com/BenWibking/pyquokka/blob/main/CONTEXT.md)
+and used consistently in the implementation.
 
 **Canonical Physical Quantity**:
 A nominally identified physical value whose dimensions, frame, and measure are
@@ -198,7 +199,7 @@ EOS caller to silently pass `total - kinetic` in an MHD configuration.
 A canonical conversion remains a device-callable constitutive adapter when
 its result is consumed within one Task. It becomes a transient Resource only
 when the value crosses a Task boundary, following the seam test in
-`physics-execution-design.md`.
+[Proposal: Heterogeneous physics execution](physics-execution-design.md).
 
 ### Semantic compatibility
 
@@ -317,9 +318,9 @@ The native validator must reject a plan when:
 - a derived or diagnostic Field is advanced; or
 - a conservation ledger omits a declared transfer participant.
 
-ADR 0001 remains in force. A Transport Flux, Local Source, constrained update,
-and finite-time exchange are distinct effects with different authorities and
-runtime treatment.
+[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md) remains in
+force. A Transport Flux, Local Source, constrained update, and finite-time
+exchange are distinct effects with different authorities and runtime treatment.
 
 ## Addition 3: lifecycle and spatial typestates
 

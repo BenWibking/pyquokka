@@ -1,11 +1,29 @@
 # Summary
 
-- [Introduction](introduction.md)
-- [Nix Setup (macOS and Linux)](nix-setup.md)
+[Introduction](introduction.md)
+
+# User Guide
+
+- [Quick start](user/quickstart.md)
+  - [Nix and Lix setup (macOS and Linux)](nix-setup.md)
+  - [HPC and containers (Apptainer)](user/hpc-and-containers.md)
+- [Writing a simulation case](user/writing-simulations.md)
+- [Built-in components](user/built-in-components.md)
+- [CLI, outputs, and checkpoints](user/cli-and-outputs.md)
+
+# Developer Guide
+
 - [Architecture](architecture.md)
+- [Domain vocabulary](developer/glossary.md)
 - [Comparison with Quokka, Uintah, and Parthenon](architecture-comparison.md)
-- [Proposed heterogeneous physics execution](physics-execution-design.md)
-- [Proposed stronger physics contracts](stronger-physics-contracts-design.md)
-- [Plugin authoring](plugin-authoring.md)
-- [ADR 0001: Separate Transport Fluxes and Local Sources](adr/0001-separate-transport-fluxes-and-local-sources.md)
-- [ADR 0002: Bounded AMR subcycles](adr/0002-bounded-amr-subcycles.md)
+- [Building and testing](developer/building-and-testing.md)
+- [Plugin authoring and operator testing](plugin-authoring.md)
+- [Architecture decision records](adr/overview.md)
+  - [ADR 0001: Separate Transport Fluxes and Local Sources](adr/0001-separate-transport-fluxes-and-local-sources.md)
+  - [ADR 0002: Bounded AMR subcycles](adr/0002-bounded-amr-subcycles.md)
+
+# Design Proposals
+
+- [Unaccepted design proposals](developer/proposals.md)
+  - [Proposal: Heterogeneous physics execution](physics-execution-design.md)
+  - [Proposal: Stronger physics contracts](stronger-physics-contracts-design.md)

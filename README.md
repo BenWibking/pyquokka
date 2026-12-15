@@ -197,17 +197,36 @@ passive scalars, MHD, dust, and radiation.
 
 ## Documentation
 
-- [`docs/introduction.md`](docs/introduction.md) — Guided walkthrough for new
-  users
-- [`docs/nix-setup.md`](docs/nix-setup.md) — One-time Nix and Cachix setup for
-  macOS and Linux
+### User guide
+
+- [`docs/introduction.md`](docs/introduction.md) — Overview, audience map, and
+  prototype scope
+- [`docs/user/quickstart.md`](docs/user/quickstart.md) — First steps and
+  running the included 1D/2D examples
+- [`docs/nix-setup.md`](docs/nix-setup.md) — One-time Nix/Lix and Cachix setup
+  for macOS and Linux
+- [`docs/user/hpc-and-containers.md`](docs/user/hpc-and-containers.md) —
+  Running on HPC clusters with Apptainer and host MPICH ABI override
+- [`docs/user/writing-simulations.md`](docs/user/writing-simulations.md) —
+  Python simulation API, callbacks, refinement policies, and live steering
+- [`docs/user/built-in-components.md`](docs/user/built-in-components.md) —
+  Stock physics operators, time integrators, and diagnostics
+- [`docs/user/cli-and-outputs.md`](docs/user/cli-and-outputs.md) — CLI
+  reference, plotfiles, and exact-provenance checkpoint/restart
+
+### Developer guide
+
 - [`docs/architecture.md`](docs/architecture.md) — Compiler stages, ownership
   boundaries, and runtime execution model
+- [`docs/developer/glossary.md`](docs/developer/glossary.md) /
+  [`CONTEXT.md`](CONTEXT.md) — Authoritative domain vocabulary and invariants
 - [`docs/architecture-comparison.md`](docs/architecture-comparison.md) — How
   PyQuokka compares with Quokka, Uintah, and Parthenon
+- [`docs/developer/building-and-testing.md`](docs/developer/building-and-testing.md) —
+  CMake presets, C++/Python/Hypothesis/MPI test suites, and PR expectations
 - [`docs/plugin-authoring.md`](docs/plugin-authoring.md) — Writing compiled
   C++ source plugins and property-based operator tests
-- [`CONTEXT.md`](CONTEXT.md) — Domain vocabulary and invariants
+- [`docs/adr/overview.md`](docs/adr/overview.md) — Architecture Decision Records
 - [`RISKS.md`](RISKS.md) — Known risks and caveats in the prototype
 
 Build or preview the full documentation book locally with `mdbook build` or

@@ -1,6 +1,6 @@
 [book]
 title = "PyQuokka Documentation"
-description = "Architecture and source-plugin documentation for PyQuokka"
+description = "User and developer documentation for PyQuokka"
 authors = ["PyQuokka contributors"]
 language = "en"
 src = "docs"

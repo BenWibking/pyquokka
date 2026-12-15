@@ -1,0 +1,105 @@
+# Built-in components
+
+PyQuokka ships with a small set of compiled C++ source components in both the
+1D and 2D CPU double-precision backends. You can list and inspect the components
+compiled into your active installation at any time:
+
+```bash
+pyquokka components list --dimension 1
+pyquokka components list --dimension 2
+pyquokka components inspect org.pyquokka.hydro:euler_hllc --dimension 2
+```
+
+## Physics operators
+
+### `org.pyquokka.advection:upwind`
+
+First-order upwind scalar advection contributing a conservative face-centered
+Transport Flux.
+
+- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Stencil footprint:** `[-1, 1]` (1 ghost cell).
+- **Exposed Fields:**
+
+  | Handle attribute | Semantic Type ID | Components | Role |
+  | --- | --- | --- | --- |
+  | `.scalar` | `org.pyquokka.test.advected_scalar.cell_average@1` | 1 | Conserved, checkpointed cell average |
+
+- **Parameters:**
+
+  | Parameter | Type | Default | Steerable? | Notes |
+  | --- | --- | --- | --- | --- |
+  | `velocity` | real vector (`dimension`) | `(1.0,)` in 1D; `(1.0, 0.0)` in 2D | No | Constant advection velocity along each axis |
+  | `cfl` | real | `0.8` | Yes (`AFTER_COARSE_STEP`) | Must lie in `(0, 1]` |
+
+- **Example:**
+  [`examples/advection_amr.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/advection_amr.py)
+
+---
+
+### `org.pyquokka.hydro:euler_hllc`
+
+Quokka-derived ideal gamma-law Euler hydrodynamics operator using
+primitive-variable piecewise-linear (PLM) reconstruction with Quokka's default
+Sweby limiter and an HLLC Riemann solver. Contributes conservative face-centered
+Transport Fluxes for mass, momentum, and total energy.
+
+- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Stencil footprint:** `[-2, 2]` (2 ghost cells).
+- **Exposed Fields:**
+
+  | Handle attribute | Semantic Type ID | Components | Role |
+  | --- | --- | --- | --- |
+  | `.density` | `org.pyquokka.hydro.mass_density.cell_average@1` | 1 | Conserved, checkpointed mass density |
+  | `.momentum` | `org.pyquokka.hydro.momentum_density.cell_average@1` | **3** | Conserved, checkpointed 3-component momentum density (all 3 components are stored even in 1D and 2D) |
+  | `.total_energy` | `org.pyquokka.hydro.total_energy_density.cell_average@1` | 1 | Conserved, checkpointed total energy density |
+
+- **Parameters:**
+
+  | Parameter | Type | Default | Steerable? | Notes |
+  | --- | --- | --- | --- | --- |
+  | `gamma` | real | `5.0 / 3.0` | No | Adiabatic index (`gamma > 1`) |
+  | `cfl` | real | `0.4` | Yes (`AFTER_COARSE_STEP`) | Must lie in `(0, 1]` |
+
+- **Current limitations:** Periodic boundaries only. Intentionally does not yet
+  include Quokka's PPM reconstruction, dual-energy formalism, first-order flux
+  correction (FOFC), timestep retry, passive scalars, physical boundary
+  conditions, MHD, dust, or radiation coupling.
+- **Examples:**
+  [`examples/hydro_acoustic.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/hydro_acoustic.py)
+  (1D),
+  [`examples/hydro_richtmeyer_meshkov.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/hydro_richtmeyer_meshkov.py)
+  (2D). Recommended with `org.pyquokka.integrator:ssprk2`.
+
+## Time integrators
+
+Both stock integrators advance any compatible set of Method-of-Lines physics
+operators using bounded ratio-2 AMR subcycling (`max_level` 0–20) with reflux
+before average-down and synchronized diagnostics, steering, and checkpointing.
+Neither integrator takes parameters.
+
+| Component ID | Order | Method | Notes |
+| --- | --- | --- | --- |
+| `org.pyquokka.integrator:subcycled_forward_euler` | 1st | Explicit Forward Euler | Good match for first-order `advection:upwind` |
+| `org.pyquokka.integrator:ssprk2` | 2nd | Strong Stability Preserving RK2 (Heun / Shu–Osher) | Recommended for PLM `hydro:euler_hllc` |
+
+## Diagnostics
+
+### `org.pyquokka.diagnostic:conserved_mass`
+
+Computes the composite hierarchy-wide volume integral of a scalar Field across
+all uncovered cells (using AMR coverage masks so coarse cells covered by fine
+levels are not double-counted) and tracks the relative drift from the initial
+baseline. Baseline state persists across checkpoint/restart.
+
+- **Parameters:**
+
+  | Parameter | Type | Default | Steerable? | Notes |
+  | --- | --- | --- | --- | --- |
+  | `field` | `FieldRef` (scalar Field) | *(required)* | No | Target scalar Field (for example, `advection.scalar` or `hydro.density`) |
+  | `every` | integer | `1` | Yes (`AFTER_COARSE_STEP` via `SetDiagnosticInterval` or `SetParameter`) | Must be a positive integer |
+
+- **Emitted quantities:**
+  - `mass`: composite volume integral of `field` over the domain.
+  - `relative_mass_error`: relative difference from the step-0 baseline
+    (`|mass - baseline| / |baseline|`, or absolute difference if `baseline == 0`).
