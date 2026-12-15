@@ -91,8 +91,14 @@ def main():
         import numpy as np
 
         def bad_tag_shape(ctx):
-            ctx._tags = np.zeros((1,), dtype=np.bool_)
+            for block in ctx.blocks():
+                block._tags = np.zeros((1,), dtype=np.bool_)
         simulation._refinement_policy = bad_tag_shape
+    elif case == "coordinate_tag_reads_array":
+        def read_array(ctx):
+            for block in ctx.blocks():
+                _ = block.array
+        simulation._refinement_policy = read_array
     elif case == "steering":
         @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
         def steer(status):

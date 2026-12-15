@@ -163,8 +163,9 @@ def test_diagnostic_batches_follow_regridded_layouts(tmp_path, integrator):
 
     @simulation.refinement_policy
     def moving_region(ctx):
-        x = ctx.cell_centers(0)
-        ctx.tag_where((x >= region[0]) & (x < region[1]))
+        for block in ctx.blocks():
+            x = block.cell_centers(0)
+            block.tag_where((x >= region[0]) & (x < region[1]))
 
     @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
     def move_region(status):
@@ -248,7 +249,19 @@ def test_runtime_does_not_import_pyamrex(tmp_path: Path) -> None:
 def test_tag_mask_shape_mismatch_aborts(tmp_path: Path) -> None:
     from .test_fatal_errors import run_failure_case
 
-    run_failure_case(tmp_path, "bad_tag_shape", "refinement mask has an invalid shape")
+    run_failure_case(
+        tmp_path, "bad_tag_shape", "refinement block mask has an invalid shape"
+    )
+
+
+def test_coordinate_only_tagging_array_access_aborts(tmp_path: Path) -> None:
+    from .test_fatal_errors import run_failure_case
+
+    run_failure_case(
+        tmp_path,
+        "coordinate_tag_reads_array",
+        "block.array is unavailable unless refinement_policy binds a field",
+    )
 
 
 def test_dynamic_regrid_restart_equivalence_and_mesh_epoch(tmp_path: Path) -> None:
@@ -265,8 +278,9 @@ def test_dynamic_regrid_restart_equivalence_and_mesh_epoch(tmp_path: Path) -> No
 
         @simulation.refinement_policy
         def moving_region(ctx):
-            x = ctx.cell_centers(0)
-            ctx.tag_where((x >= region[0]) & (x < region[1]))
+            for block in ctx.blocks():
+                x = block.cell_centers(0)
+                block.tag_where((x >= region[0]) & (x < region[1]))
 
         @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
         def move_region(status):

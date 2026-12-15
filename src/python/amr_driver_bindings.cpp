@@ -279,61 +279,50 @@ private:
     context.attr("invalidate")();
   }
 
+  nb::list build_tagging_blocks(amrex::Geometry const &geometry,
+                                amrex::MultiFab const &state,
+                                amrex::TagBoxArray const &tags,
+                                FieldCallbackBinding const *binding,
+                                nb::object const &generation) const {
+    if (binding != nullptr) {
+      return build_field_blocks(geometry, state, *binding, "AMReXTaggingBlock",
+                                generation);
+    }
+    nb::list blocks;
+    auto const spacing = geometry.CellSizeArray();
+    auto block_type = driver_module_.attr("AMReXTaggingBlock");
+    for (amrex::MFIter iterator(tags); iterator.isValid(); ++iterator) {
+      auto const valid = iterator.validbox();
+      nb::list lower;
+      nb::list upper;
+      nb::list centers;
+      for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+        int const count = valid.length(axis);
+        lower.append(valid.smallEnd(axis));
+        upper.append(valid.bigEnd(axis));
+        centers.append(make_centers_array(count, config_.lower[axis],
+                                          valid.smallEnd(axis), spacing[axis]));
+      }
+      blocks.append(block_type(nb::none(), nb::tuple(centers),
+                               nb::make_tuple(nb::tuple(lower),
+                                              nb::tuple(upper)),
+                               generation));
+    }
+    return blocks;
+  }
+
   void tag_cells(int level, amrex::Geometry const &geometry,
                  amrex::MultiFab const &state, amrex::TagBoxArray &tags) {
     nb::gil_scoped_acquire acquire;
-    if (refinement_binding_) {
-      tag_field_blocks(level, geometry, state, tags, *refinement_binding_);
-      return;
-    }
-    auto const domain = geometry.Domain();
-    auto const spacing = geometry.CellSizeArray();
-    nb::list centers;
-    nb::list shape;
-    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-      int const cells = domain.length(axis);
-      shape.append(cells);
-      centers.append(make_centers_array(cells, config_.lower[axis],
-                                        domain.smallEnd(axis), spacing[axis]));
-    }
-    nb::object context = driver_module_.attr("_PolicyContext")(
-        nb::tuple(centers), nb::tuple(shape));
-    try {
-      refinement_policy_(context);
-      auto mask =
-          nb::cast<nb::ndarray<nb::ro, nb::device::cpu>>(context.attr("_tags"));
-      validate_mask_shape(mask, domain, "refinement mask has an invalid shape");
-      auto const *data = static_cast<bool const *>(mask.data());
-      for (amrex::BoxIterator cell(domain); cell.ok(); ++cell) {
-        auto const &index = cell();
-        std::int64_t offset = 0;
-        for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-          offset +=
-              static_cast<std::int64_t>(index[axis] - domain.smallEnd(axis)) *
-              mask.stride(axis);
-        }
-        if (data[offset]) {
-          tags.setVal(amrex::TagBox::SET, amrex::Box(index, index), 0);
-        }
-      }
-    } catch (std::exception const &error) {
-      amrex::Abort(std::string("Python mesh callback failed: ") + error.what());
-    } catch (...) {
-      amrex::Abort("Python mesh callback failed with an unknown exception");
-    }
-    context.attr("invalidate")();
-  }
-
-  void tag_field_blocks(int level, amrex::Geometry const &geometry,
-                        amrex::MultiFab const &state, amrex::TagBoxArray &tags,
-                        FieldCallbackBinding const &binding) {
     nb::object generation = driver_module_.attr("_LeaseGeneration")();
-    nb::list blocks = build_field_blocks(geometry, state, binding,
-                                         "AMReXTaggingBlock", generation);
+    FieldCallbackBinding const *binding =
+        refinement_binding_ ? &*refinement_binding_ : nullptr;
+    nb::list blocks =
+        build_tagging_blocks(geometry, state, tags, binding, generation);
     nb::object context = driver_module_.attr("AMReXTaggingContext")(
         nb::arg("level") = level, nb::arg("blocks") = blocks);
     try {
-      binding.callback(context);
+      refinement_policy_(context);
       std::size_t block_index = 0;
       for (amrex::MFIter iterator(tags); iterator.isValid(); ++iterator) {
         auto mask = nb::cast<nb::ndarray<nb::ro, nb::device::cpu>>(

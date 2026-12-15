@@ -166,12 +166,13 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
 
     @simulation.refinement_policy
     def fixed_refinement(ctx):
-        x = ctx.cell_centers(0)
-        mask = (x >= 0.25) & (x < 0.75)
-        for direction in range(1, dimension):
-            coordinate = ctx.cell_centers(direction)
-            mask = mask & (coordinate >= 0.25) & (coordinate < 0.75)
-        ctx.tag_where(mask)
+        for block in ctx.blocks():
+            x = block.cell_centers(0)
+            mask = (x >= 0.25) & (x < 0.75)
+            for direction in range(1, dimension):
+                coordinate = block.cell_centers(direction)
+                mask = mask & (coordinate >= 0.25) & (coordinate < 0.75)
+            block.tag_where(mask)
 
     result = simulation.run(stop_time=0.03)
     records = [

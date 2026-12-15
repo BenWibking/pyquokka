@@ -48,8 +48,9 @@ def initialize_scalar(ctx):
 
 @sim.refinement_policy
 def refine_middle(ctx):
-    x = ctx.cell_centers(0)
-    ctx.tag_where((x >= 0.25) & (x < 0.75))
+    for block in ctx.blocks():
+        x = block.cell_centers(0)
+        block.tag_where((x >= 0.25) & (x < 0.75))
 
 sim.run(stop_time=1.0)
 ```
@@ -128,8 +129,8 @@ amr = qk.AMR(
 > **Scaling note for deep meshes:** At `max_level=20`, a fully active level 20
 > takes `2^20 = 1,048,576` substeps per coarse step, and the refined logical
 > index space must fit in AMReX signed integer indices on every axis even for
-> inactive levels. See [Refinement policies](#refinement-policies) below for
-> choosing memory-efficient block-local tagging on deep sparse grids.
+> inactive levels. Refinement policies always tag active local blocks sparsely
+> on each MPI rank; see [Refinement policies](#refinement-policies) below.
 
 ## Selecting components and referencing Fields
 
@@ -210,45 +211,45 @@ def initialize_momentum(ctx):
 
 ## Refinement policies
 
-Register at most one refinement policy when `amr.max_level > 0`. PyQuokka
-supports two forms:
+Register at most one refinement policy when `amr.max_level > 0`. Every
+refinement policy tags cells block-by-block over the active local blocks owned
+by the current MPI rank, so tagging never allocates a full logical domain mask.
 
-### Field-based (block-local) tagging — recommended for deep or sparse meshes
+### Field-based tagging
 
-Pass `field=...` to inspect a Field block-by-block on the local MPI rank:
+Pass `field=...` to inspect a Field on each active local block:
 
 ```python
 @sim.refinement_policy(field=hydro.density)
 def refine_high_density(ctx):
     for block in ctx.blocks():
-        rho = block.array[..., 0]
+        rho = block.array
         block.tag_where(rho > 1.5)
 ```
 
-Inside a field-based policy:
-
-- `ctx.level`, `ctx.xp`, and `ctx.blocks()` are available.
-- `block.array` is **read-only**.
-- `block.cell_centers(direction)` has shape matching the block's spatial grid
-  (without a component axis).
-- `block.tag_where(mask)` marks cells to refine; `mask` must match the block's
-  spatial shape. Multiple calls to `tag_where` are OR-ed together.
-
 ### Coordinate-only tagging
 
-For simple geometric regions on shallow grids, omit `field`:
+For geometric refinement regions that do not depend on Field values, omit
+`field`:
 
 ```python
 @sim.refinement_policy
 def refine_middle(ctx):
-    x = ctx.cell_centers(0)
-    ctx.tag_where((x >= 0.25) & (x < 0.75))
+    for block in ctx.blocks():
+        x = block.cell_centers(0)
+        block.tag_where((x >= 0.25) & (x < 0.75))
 ```
 
-> **Memory caveat:** Coordinate-only policies currently allocate a full logical
-> domain mask for each tagged level. For deep sparse meshes, prefer
-> `@sim.refinement_policy(field=...)` so tagging operates only on active local
-> blocks.
+Inside any refinement policy:
+
+- `ctx.level`, `ctx.xp`, and `ctx.blocks()` are available.
+- `block.cell_centers(direction)` has shape matching the block's spatial grid
+  (without a component axis).
+- `block.valid_box` gives the `(lo, hi)` cell index bounds of the block.
+- `block.array` is **read-only** when `field=...` is bound; accessing
+  `block.array` when `field` is omitted raises `AttributeError`.
+- `block.tag_where(mask)` marks cells to refine; `mask` must match the block's
+  spatial shape. Multiple calls to `tag_where` are OR-ed together.
 
 ## Live steering
 
