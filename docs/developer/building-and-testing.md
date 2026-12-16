@@ -131,6 +131,10 @@ mdbook serve --open
 nix build .#docs
 ```
 
+Pushes to `main` that change the documentation publish it to
+<https://benwibking.github.io/pyquokka/> through
+[`.github/workflows/docs.yml`](https://github.com/BenWibking/pyquokka/blob/main/.github/workflows/docs.yml).
+
 ## Contribution and review checklist
 
 Before opening a pull request, read

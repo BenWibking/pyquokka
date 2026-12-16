@@ -9,5 +9,6 @@ src = "docs"
 build-dir = "book"
 
 [output.html]
+site-url = "/pyquokka/"
 git-repository-url = "https://github.com/BenWibking/pyquokka"
 
