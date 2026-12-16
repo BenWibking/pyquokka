@@ -230,5 +230,6 @@ passive scalars, MHD, dust, and radiation.
 - [`docs/adr/overview.md`](docs/adr/overview.md) — Architecture Decision Records
 - [`RISKS.md`](RISKS.md) — Known risks and caveats in the prototype
 
+The documentation is published at <https://benwibking.github.io/pyquokka/>.
 Build or preview the full documentation book locally with `mdbook build` or
 `mdbook serve --open`.
