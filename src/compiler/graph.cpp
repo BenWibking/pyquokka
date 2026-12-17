@@ -70,14 +70,15 @@ CompiledPlan compile(CompileInput const &input) {
         storage.begin(), storage.end(), [&](StorageBinding const &candidate) {
           return candidate.semantic_type_id == semantic_type_id;
         });
-    field_records.push_back({{"centering", field.centering},
-                             {"checkpoint_policy", field.checkpoint_policy},
-                             {"components", field.components},
-                             {"persistence", field.persistence},
-                             {"scalar_type", field.scalar_type},
-                             {"semantic_type_id", semantic_type_id},
-                             {"storage", binding->canonical()},
-                             {"transfer_policy", field.transfer_policy}});
+    field_records.push_back(
+        {{"centering", centering_name(field.layout)},
+         {"checkpoint_policy", checkpoint_policy_name(field.checkpoint_policy)},
+         {"components", field.components},
+         {"persistence", persistence_name(field.persistence)},
+         {"scalar_type", value_type_name(field.value_type)},
+         {"semantic_type_id", semantic_type_id},
+         {"storage", binding->canonical()},
+         {"transfer_policy", amr_policy_name(field.amr_policy)}});
   }
 
   Value::Array initial;

@@ -32,6 +32,8 @@ struct TaskContext {
   amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> lower_bound{};
   amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> upper_bound{};
   amrex::GpuArray<int, AMREX_SPACEDIM> periodic{};
+  HierarchyEpoch hierarchy_epoch{};
+  StageTimeId stage_time{};
 };
 
 struct NamedCellReadView {

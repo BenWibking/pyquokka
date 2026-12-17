@@ -34,16 +34,25 @@ CompileInput local_source_input() {
   ComponentContract source;
   source.component_id = "test:source";
   source.kind = "operator";
-  source.semantic_types.push_back({field_id,
-                                   "float64",
-                                   {},
-                                   "density",
-                                   "cell",
-                                   "cell_average",
-                                   "checkpointed",
-                                   "conserved"});
-  source.fields.push_back({field_id, "cell", 1, "float64", "checkpointed",
-                           "always", "conservative_cell_average"});
+  source.semantic_types.push_back(
+      {field_id,
+       pyquokka::ValueType::real64,
+       {},
+       pyquokka::DimensionSpec::mass_density(),
+       pyquokka::Layout::cell,
+       pyquokka::Sampling::cell_average,
+       pyquokka::Persistence::checkpointed,
+       pyquokka::Evolution::conserved,
+       pyquokka::Measure::proper,
+       pyquokka::Frame::none});
+  source.fields.push_back({field_id,
+                           pyquokka::Layout::cell,
+                           1,
+                           pyquokka::ValueType::real64,
+                           pyquokka::Persistence::checkpointed,
+                           pyquokka::Evolution::conserved,
+                           pyquokka::CheckpointPolicy::always,
+                           pyquokka::AmrPolicy::conservative_cell_average});
   source.owns.push_back(field_id);
   source.provides = {std::string("field:") + field_id,
                      std::string("effect:physical_source:") + field_id};
@@ -278,4 +287,59 @@ int main() {
       node(11, NodeOp::Diagnostics));
   expect_graph_failure(std::move(duplicate_diagnostics),
                        "control nodes must order");
+
+  // Structured metadata negative contract tests:
+  auto none_evolution = local_source_input();
+  none_evolution.components[0].contract.semantic_types[0].evolution =
+      pyquokka::Evolution::none;
+  none_evolution.components[0].contract.fields[0].evolution =
+      pyquokka::Evolution::none;
+  expect_contract_failure(std::move(none_evolution),
+                          "must declare a non-none evolution policy");
+
+  auto schema_descriptor_mismatch = local_source_input();
+  schema_descriptor_mismatch.components[0].contract.fields[0].evolution =
+      pyquokka::Evolution::carried;
+  expect_contract_failure(std::move(schema_descriptor_mismatch),
+                          "field schema disagrees with semantic descriptor");
+
+  auto incompatible_dimensions = local_source_input();
+  auto bad_desc = incompatible_dimensions.components[0].contract.semantic_types[0];
+  bad_desc.dimensions = pyquokka::DimensionSpec::energy_density();
+  incompatible_dimensions.components[1].contract.semantic_types.push_back(
+      bad_desc);
+  expect_contract_failure(std::move(incompatible_dimensions),
+                          "incompatible descriptors registered");
+
+  auto incompatible_measure = local_source_input();
+  auto comoving_desc =
+      incompatible_measure.components[0].contract.semantic_types[0];
+  comoving_desc.measure = pyquokka::Measure::comoving;
+  incompatible_measure.components[1].contract.semantic_types.push_back(
+      comoving_desc);
+  expect_contract_failure(std::move(incompatible_measure),
+                          "incompatible descriptors registered");
+
+  auto incompatible_frame = local_source_input();
+  auto particle_desc =
+      incompatible_frame.components[0].contract.semantic_types[0];
+  particle_desc.frame = pyquokka::Frame::particle;
+  incompatible_frame.components[1].contract.semantic_types.push_back(
+      particle_desc);
+  expect_contract_failure(std::move(incompatible_frame),
+                          "incompatible descriptors registered");
+
+  auto unsupported_face_layout = local_source_input();
+  unsupported_face_layout.components[0].contract.semantic_types[0].layout =
+      pyquokka::Layout::face_vector;
+  unsupported_face_layout.components[0].contract.fields[0].layout =
+      pyquokka::Layout::face_vector;
+  expect_contract_failure(std::move(unsupported_face_layout),
+                          "checkpointed float64 cell fields only");
+
+  auto unsupported_amr_policy = local_source_input();
+  unsupported_amr_policy.components[0].contract.fields[0].amr_policy =
+      pyquokka::AmrPolicy::divergence_preserving;
+  expect_contract_failure(std::move(unsupported_amr_policy),
+                          "does not implement field policy");
 }

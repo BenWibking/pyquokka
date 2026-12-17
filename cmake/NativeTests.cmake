@@ -79,4 +79,8 @@ function(pyquokka_add_native_tests suffix core amrex_target)
     audit_undeclared_flux_write "wrote undeclared flux component 1")
   pyquokka_abort_test(abort-audit-undeclared-source-write ${runtime}
     audit_undeclared_source_write "wrote undeclared local source component 1")
+  pyquokka_abort_test(abort-audit-stage-time-mismatch ${runtime}
+    audit_stage_time_mismatch "mismatched stage-time level")
+  pyquokka_abort_test(abort-stale-hierarchy-epoch ${runtime}
+    stale_hierarchy_epoch "synchronized hierarchy view epoch is stale")
 endfunction()

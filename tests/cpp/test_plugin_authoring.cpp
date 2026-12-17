@@ -23,10 +23,10 @@ int second_advances = 0;
 
 Plugin definition() {
   Field density("density");
-  density.dimensions("mass_per_volume")
-      .centering(Centering::cell, "cell_average")
+  density.dimensions(DimensionSpec::mass_density())
+      .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)
-      .conservation_role("conserved");
+      .evolution(Evolution::conserved);
   RealParameter cfl("cfl", 0.8);
   cfl.mutable_at("AFTER_COARSE_STEP");
   SemanticTypeParameter selected_field("field", "density");
@@ -132,9 +132,16 @@ int main(int argc, char **argv) {
   assert(first.fields().size() == 1);
   assert(first.fields()[0].id() == "density");
   assert(first.fields()[0].semantic_type().dimensions_value() ==
-         "mass_per_volume");
+         DimensionSpec::mass_density());
   assert(first.fields()[0].semantic_type().centering_value() ==
          Centering::cell);
+  assert(first.fields()[0].semantic_type().layout_value() == Layout::cell);
+  assert(first.fields()[0].semantic_type().sampling_value() ==
+         Sampling::cell_average);
+  assert(first.fields()[0].semantic_type().evolution_value() ==
+         Evolution::conserved);
+  assert(first.fields()[0].semantic_type().measure_value() == Measure::proper);
+  assert(first.fields()[0].semantic_type().frame_value() == Frame::none);
   assert(first.fields()[0].semantic_type().persistence_value() ==
          Persistence::checkpointed);
   assert(first.fields()[0].components() == 1);

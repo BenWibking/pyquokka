@@ -243,6 +243,9 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
                               plugin::TaskContext context,
                               plugin::RuntimeParameterSpan parameters) {
   auto const &component = require_component(invocation.component);
+  if (context.stage_time.valid() && context.stage_time.level != context.level) {
+    amrex::Abort("operator timestep invocation has mismatched stage-time level");
+  }
   require_read_bindings(invocation.reads, state);
 
   bool const audit = contract_auditing_enabled() && !invocation.reads.empty();
@@ -321,6 +324,9 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
     }
   }
   auto const &component = require_component(invocation.component);
+  if (context.stage_time.valid() && context.stage_time.level != context.level) {
+    amrex::Abort("operator invocation has mismatched stage-time level");
+  }
   require_read_bindings(invocation.reads, old_state);
   for (auto const &binding : invocation.flux_contributions) {
     for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {

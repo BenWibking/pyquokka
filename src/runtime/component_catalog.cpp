@@ -13,26 +13,6 @@
 namespace pyquokka::runtime {
 namespace {
 
-std::string centering_name(plugin::Centering value) {
-  switch (value) {
-  case plugin::Centering::cell:
-    return "cell";
-  case plugin::Centering::face:
-    return "face";
-  }
-  throw std::runtime_error("plugin contract has an invalid centering");
-}
-
-std::string persistence_name(plugin::Persistence value) {
-  switch (value) {
-  case plugin::Persistence::checkpointed:
-    return "checkpointed";
-  case plugin::Persistence::transient:
-    return "transient";
-  }
-  throw std::runtime_error("plugin contract has an invalid persistence");
-}
-
 std::string component_kind_name(plugin::ComponentKind kind) {
   switch (kind) {
   case plugin::ComponentKind::operator_component:
@@ -103,13 +83,15 @@ void append_unique(std::vector<std::string> const &source,
 compiler::SemanticType
 convert_semantic_type(plugin::SemanticType const &source) {
   return {source.id(),
-          source.scalar_type_value(),
+          source.value_type_value(),
           source.shape_value(),
           source.dimensions_value(),
-          centering_name(source.centering_value()),
+          source.layout_value(),
           source.sampling_value(),
-          persistence_name(source.persistence_value()),
-          source.conservation_role_value()};
+          source.persistence_value(),
+          source.evolution_value(),
+          source.measure_value(),
+          source.frame_value()};
 }
 
 compiler::ComponentContract build_contract(plugin::Component const &component) {
@@ -123,12 +105,13 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
     auto const &semantic = field.semantic_type();
     result.semantic_types.push_back(convert_semantic_type(semantic));
     result.fields.push_back({semantic.id(),
-                             centering_name(semantic.centering_value()),
+                             semantic.layout_value(),
                              field.components(),
-                             semantic.scalar_type_value(),
-                             persistence_name(semantic.persistence_value()),
+                             semantic.value_type_value(),
+                             semantic.persistence_value(),
+                             semantic.evolution_value(),
                              field.checkpoint_policy_value(),
-                             field.transfer_policy_value()});
+                             field.amr_policy_value()});
   }
   result.owns = component.owns();
   result.provides = component.provides_list();

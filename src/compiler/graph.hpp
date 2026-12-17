@@ -5,6 +5,8 @@
 
 #include "value.hpp"
 
+#include <pyquokka/contracts.hpp>
+
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -51,28 +53,45 @@ struct TaskContract {
 
 struct SemanticType {
   std::string id;
-  std::string scalar_type;
+  pyquokka::ValueType value_type = pyquokka::ValueType::real64;
   std::vector<int> shape;
-  std::string dimensions;
-  std::string centering;
-  std::string sampling;
-  std::string persistence;
-  std::string conservation_role;
+  pyquokka::DimensionSpec dimensions{};
+  pyquokka::Layout layout = pyquokka::Layout::cell;
+  pyquokka::Sampling sampling = pyquokka::Sampling::cell_average;
+  pyquokka::Persistence persistence = pyquokka::Persistence::transient;
+  pyquokka::Evolution evolution = pyquokka::Evolution::none;
+  pyquokka::Measure measure = pyquokka::Measure::proper;
+  pyquokka::Frame frame = pyquokka::Frame::none;
 
   bool operator==(SemanticType const &) const = default;
 };
 
 struct FieldSchema {
   std::string semantic_type_id;
-  std::string centering;
+  pyquokka::Layout layout = pyquokka::Layout::cell;
   int components = 0;
-  std::string scalar_type;
-  std::string persistence;
-  std::string checkpoint_policy;
-  std::string transfer_policy;
+  pyquokka::ValueType value_type = pyquokka::ValueType::real64;
+  pyquokka::Persistence persistence = pyquokka::Persistence::checkpointed;
+  pyquokka::Evolution evolution = pyquokka::Evolution::conserved;
+  pyquokka::CheckpointPolicy checkpoint_policy =
+      pyquokka::CheckpointPolicy::always;
+  pyquokka::AmrPolicy amr_policy =
+      pyquokka::AmrPolicy::conservative_cell_average;
 
   bool operator==(FieldSchema const &) const = default;
 };
+
+const char *value_type_name(pyquokka::ValueType value);
+const char *layout_name(pyquokka::Layout value);
+const char *centering_name(pyquokka::Layout value);
+const char *sampling_name(pyquokka::Sampling value);
+const char *persistence_name(pyquokka::Persistence value);
+const char *evolution_name(pyquokka::Evolution value);
+const char *measure_name(pyquokka::Measure value);
+const char *frame_name(pyquokka::Frame value);
+const char *checkpoint_policy_name(pyquokka::CheckpointPolicy value);
+const char *amr_policy_name(pyquokka::AmrPolicy value);
+std::string canonical_dimensions(pyquokka::DimensionSpec value);
 
 struct ParameterPolicy {
   std::string kind;

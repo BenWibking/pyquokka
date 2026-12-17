@@ -153,23 +153,122 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
                                                   "NativeGraphValidationError");
   nb::class_<SemanticType>(module, "SemanticType")
       .def_ro("id", &SemanticType::id)
-      .def_ro("scalar_type", &SemanticType::scalar_type)
+      .def_prop_ro("scalar_type",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::value_type_name(value.value_type));
+                   })
+      .def_prop_ro("value_type",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::value_type_name(value.value_type));
+                   })
       .def_prop_ro("shape", [](SemanticType const &value) {
         return vector_to_tuple(value.shape);
       })
-      .def_ro("dimensions", &SemanticType::dimensions)
-      .def_ro("centering", &SemanticType::centering)
-      .def_ro("sampling", &SemanticType::sampling)
-      .def_ro("persistence", &SemanticType::persistence)
-      .def_ro("conservation_role", &SemanticType::conservation_role);
+      .def_prop_ro("dimensions",
+                   [](SemanticType const &value) {
+                     return pyquokka::compiler::canonical_dimensions(
+                         value.dimensions);
+                   })
+      .def_prop_ro("dimension_exponents",
+                   [](SemanticType const &value) {
+                     nb::dict out;
+                     out["mass"] = static_cast<int>(value.dimensions.mass);
+                     out["length"] = static_cast<int>(value.dimensions.length);
+                     out["time"] = static_cast<int>(value.dimensions.time);
+                     out["temperature"] =
+                         static_cast<int>(value.dimensions.temperature);
+                     out["current"] =
+                         static_cast<int>(value.dimensions.current);
+                     return out;
+                   })
+      .def_prop_ro("centering",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::centering_name(value.layout));
+                   })
+      .def_prop_ro("layout",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::layout_name(value.layout));
+                   })
+      .def_prop_ro("sampling",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::sampling_name(value.sampling));
+                   })
+      .def_prop_ro("persistence",
+                   [](SemanticType const &value) {
+                     return std::string(pyquokka::compiler::persistence_name(
+                         value.persistence));
+                   })
+      .def_prop_ro("conservation_role",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::evolution_name(value.evolution));
+                   })
+      .def_prop_ro("evolution",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::evolution_name(value.evolution));
+                   })
+      .def_prop_ro("measure",
+                   [](SemanticType const &value) {
+                     return std::string(
+                         pyquokka::compiler::measure_name(value.measure));
+                   })
+      .def_prop_ro("frame", [](SemanticType const &value) {
+        return std::string(pyquokka::compiler::frame_name(value.frame));
+      });
   nb::class_<FieldSchema>(module, "FieldSchema")
       .def_ro("semantic_type_id", &FieldSchema::semantic_type_id)
-      .def_ro("centering", &FieldSchema::centering)
+      .def_prop_ro("centering",
+                   [](FieldSchema const &value) {
+                     return std::string(
+                         pyquokka::compiler::centering_name(value.layout));
+                   })
+      .def_prop_ro("layout",
+                   [](FieldSchema const &value) {
+                     return std::string(
+                         pyquokka::compiler::layout_name(value.layout));
+                   })
       .def_ro("components", &FieldSchema::components)
-      .def_ro("scalar_type", &FieldSchema::scalar_type)
-      .def_ro("persistence", &FieldSchema::persistence)
-      .def_ro("checkpoint_policy", &FieldSchema::checkpoint_policy)
-      .def_ro("transfer_policy", &FieldSchema::transfer_policy);
+      .def_prop_ro("scalar_type",
+                   [](FieldSchema const &value) {
+                     return std::string(
+                         pyquokka::compiler::value_type_name(value.value_type));
+                   })
+      .def_prop_ro("value_type",
+                   [](FieldSchema const &value) {
+                     return std::string(
+                         pyquokka::compiler::value_type_name(value.value_type));
+                   })
+      .def_prop_ro("persistence",
+                   [](FieldSchema const &value) {
+                     return std::string(pyquokka::compiler::persistence_name(
+                         value.persistence));
+                   })
+      .def_prop_ro("evolution",
+                   [](FieldSchema const &value) {
+                     return std::string(
+                         pyquokka::compiler::evolution_name(value.evolution));
+                   })
+      .def_prop_ro("checkpoint_policy",
+                   [](FieldSchema const &value) {
+                     return std::string(
+                         pyquokka::compiler::checkpoint_policy_name(
+                             value.checkpoint_policy));
+                   })
+      .def_prop_ro("transfer_policy",
+                   [](FieldSchema const &value) {
+                     return std::string(
+                         pyquokka::compiler::amr_policy_name(value.amr_policy));
+                   })
+      .def_prop_ro("amr_policy", [](FieldSchema const &value) {
+        return std::string(
+            pyquokka::compiler::amr_policy_name(value.amr_policy));
+      });
   nb::class_<TaskContract>(module, "TaskContract")
       .def_ro("id", &TaskContract::id)
       .def_prop_ro("reads", [](TaskContract const &value) {

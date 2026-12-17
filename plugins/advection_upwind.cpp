@@ -84,15 +84,16 @@ pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
   Field scalar("org.pyquokka.test.advected_scalar.cell_average@1");
-  scalar.dimensions("dimensionless")
-      .centering(Centering::cell, "cell_average")
+  scalar.dimensions(DimensionSpec::dimensionless())
+      .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)
-      .conservation_role("conserved");
+      .evolution(Evolution::conserved);
   SemanticType velocity_type("org.pyquokka.test.constant_advection_velocity@1");
   velocity_type.shape({AMREX_SPACEDIM})
-      .dimensions("length_per_time")
-      .centering(Centering::cell, "constant")
-      .persistence(Persistence::transient);
+      .dimensions(DimensionSpec::velocity())
+      .centering(Centering::cell, Sampling::constant)
+      .persistence(Persistence::transient)
+      .frame(Frame::grid);
   RealParameter cfl("cfl", 0.8);
   cfl.mutable_at("AFTER_COARSE_STEP");
 #if (AMREX_SPACEDIM == 1)

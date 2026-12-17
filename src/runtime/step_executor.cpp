@@ -37,7 +37,9 @@ struct ScopedPhaseTimer {
 
 plugin::TaskContext task_context(std::string_view task_id, int level,
                                  amrex::Real time, amrex::Real dt,
-                                 amrex::Geometry const &geometry) {
+                                 amrex::Geometry const &geometry,
+                                 pyquokka::HierarchyEpoch epoch,
+                                 pyquokka::StageTimeId stage_time) {
   amrex::GpuArray<int, AMREX_SPACEDIM> periodic{};
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
     periodic[axis] = geometry.isPeriodic(axis) ? 1 : 0;
@@ -49,7 +51,9 @@ plugin::TaskContext task_context(std::string_view task_id, int level,
           geometry.CellSizeArray(),
           geometry.ProbLoArray(),
           geometry.ProbHiArray(),
-          periodic};
+          periodic,
+          epoch,
+          stage_time};
 }
 
 amrex::Real face_area(amrex::Geometry const &geometry, int direction) {
@@ -139,8 +143,9 @@ TimestepSelection StepExecutor::select_timestep(
     }
     auto const &geometry = hierarchy.geometry(node.level);
     for (auto const &invocation : node.invocations) {
-      auto const context = task_context(invocation.task_id, node.level, time,
-                                        0.0, geometry);
+      auto const context = task_context(
+          invocation.task_id, node.level, time, 0.0, geometry,
+          hierarchy.epoch(), pyquokka::StageTimeId{node.level, 0, 0});
       double const level_constraint =
           operator_timestep(invocation, hierarchy.old_state(node.level),
                             context, parameters.view(invocation.instance_id));
@@ -320,6 +325,9 @@ std::uint64_t StepExecutor::execute_coarse_step(
         stage_flux[direction]->setVal(0.0);
       }
       scratch.source->setVal(0.0);
+      auto const stage_epoch = hierarchy.epoch();
+      pyquokka::StageTimeId const stage_time_id{
+          node.level, level_steps.at(level_index), node.stage_index};
       for (auto const &invocation : node.invocations) {
         scratch.source_scratch->setVal(0.0);
         amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> scratch_flux{};
@@ -328,11 +336,15 @@ std::uint64_t StepExecutor::execute_coarse_step(
           scratch_flux[direction] = scratch.flux_scratch[direction].get();
         }
         auto const &geometry = hierarchy.geometry(node.level);
-        auto const context = task_context(invocation.task_id, node.level,
-                                          stage_time, level_dt, geometry);
+        auto const context =
+            task_context(invocation.task_id, node.level, stage_time, level_dt,
+                         geometry, stage_epoch, stage_time_id);
         invoke_operator(invocation, stage_input, scratch_flux,
                         *scratch.source_scratch, context,
                         parameters.view(invocation.instance_id));
+        if (hierarchy.epoch() != stage_epoch) {
+          amrex::Abort("hierarchy epoch changed during operator stage");
+        }
         amrex::MultiFab::Add(*scratch.source, *scratch.source_scratch, 0, 0,
                              step_start.nComp(), 0);
         for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {

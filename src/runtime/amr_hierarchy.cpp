@@ -126,6 +126,7 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
 
 void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
   InitFromScratch(time);
+  ++epoch_.value;
 } catch (std::exception const &error) {
   amrex::Abort(std::string("hierarchy initialization failed: ") + error.what());
 } catch (...) {
@@ -143,6 +144,7 @@ void AmrHierarchy::clear() {
     ClearBoxArray(level);
   }
   SetFinestLevel(-1);
+  ++epoch_.value;
 }
 
 void AmrHierarchy::copy_old_to_new(int level) {
@@ -168,6 +170,8 @@ int AmrHierarchy::refinement_ratio() const noexcept {
 }
 
 int AmrHierarchy::ghost_cells() const noexcept { return config_.ghost_cells; }
+
+pyquokka::HierarchyEpoch AmrHierarchy::epoch() const noexcept { return epoch_; }
 
 amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>
 AmrHierarchy::cell_size(int level) const {
@@ -230,6 +234,7 @@ void AmrHierarchy::restore_layouts(
     allocate_uninitialized_level(level, layouts[index], mapping);
     SetFinestLevel(level);
   }
+  ++epoch_.value;
 }
 
 amrex::MultiFab &AmrHierarchy::old_state(int level) {
@@ -284,6 +289,7 @@ void AmrHierarchy::regrid_level(int coarse_level, amrex::Real time) {
     amrex::Abort("regrid coarse level is outside the hierarchy");
   }
   regrid(coarse_level, time);
+  ++epoch_.value;
 }
 
 void AmrHierarchy::MakeNewLevelFromScratch(
