@@ -1,3 +1,10 @@
+Status: Resolved in docs/physics-execution-design.md and docs/stronger-physics-contracts-design.md (kept as historical review record referenced by RISKS.md).
+- Gap 1: Adopted sequential-splitting cross-partition read rule (step-start or post-advance working version) and documented level-wide retry rollback tradeoff.
+- Gap 2: Ship CoupledStateReplacement first in Stage 3; reworded ThermodynamicChange to use algebraic EnergyFamily decomposition rather than a runtime EOS.
+- Gap 3: Local Updates cannot constrain dt; child-partition Explicit RHS constraints evaluate at parent Level Step start with a typed max_substeps cap triggering rejection/retry; post-update CFL check reuses each Task's .timestep() callback.
+- Gap 4: FOFC repair masks classified as runtime stage artifacts outside AllocationBinding/ValueType.
+- Leftovers: Reconciled Layout (face_vector + axis-tagged kernel views), Evolution (conserved/constrained/carried), Stage 3 apply_local_updates slot, cell-local face reads, and FOFC Local Source / cascade fallthrough to retry.
+
 Four open design gaps
 
 1. Cross-partition reads have no version rule. Every ResourceVersion in the plan is defined relative to one level's Level Step: interval-start, step-start, stage input, candidate. Those are all in one partition's clock. The Evolution Partitions section says a Task "declares the partition whose stage or candidate state it reads," singular. But the motivating case reads two. Radiation-matter coupling reads gas density and energy while advancing radiation on a finer clock. Nothing in the plan says which version of the gas Fields the radiation partition sees during its third substep, or whether that version is frozen or evolving.

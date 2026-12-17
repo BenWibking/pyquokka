@@ -223,6 +223,8 @@ passive scalars, MHD, dust, and radiation.
   [`CONTEXT.md`](CONTEXT.md) — Authoritative domain vocabulary and invariants
 - [`docs/architecture-comparison.md`](docs/architecture-comparison.md) — How
   PyQuokka compares with Quokka, Uintah, and Parthenon
+- [`docs/quokka-bug-classification.md`](docs/quokka-bug-classification.md) —
+  Historical Quokka bugs (2025–2026) and design lessons for PyQuokka contracts
 - [`docs/developer/building-and-testing.md`](docs/developer/building-and-testing.md) —
   CMake presets, C++/Python/Hypothesis/MPI test suites, and PR expectations
 - [`docs/plugin-authoring.md`](docs/plugin-authoring.md) — Writing compiled

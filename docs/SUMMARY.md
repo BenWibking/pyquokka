@@ -16,6 +16,7 @@
 - [Architecture](architecture.md)
 - [Domain vocabulary](developer/glossary.md)
 - [Comparison with Quokka, Uintah, and Parthenon](architecture-comparison.md)
+- [Quokka historical bug classification](quokka-bug-classification.md)
 - [Building and testing](developer/building-and-testing.md)
 - [Plugin authoring and operator testing](plugin-authoring.md)
 - [Architecture decision records](adr/overview.md)

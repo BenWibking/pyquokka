@@ -142,7 +142,7 @@ mechanism:
 | Data | Owner | Plan-visible | Checkpointed |
 | --- | --- | --- | --- |
 | Accepted evolved Field | `AmrHierarchy` | yes | according to Field policy |
-| Runtime stage or candidate version | `AmrHierarchy` | yes | no |
+| Runtime working, stage, or candidate version | `AmrHierarchy` | yes | no |
 | Primary or fallback Transport Flux contribution | current runtime invocation | yes | no |
 | Local Source contribution | current runtime invocation | yes | no |
 | First-order repair mask | current runtime stage | yes | no |
@@ -204,11 +204,15 @@ auto magnetic_field =
 
 The initial implementation needs these concepts:
 
-- `ValueType`: initially `real64`; integer plan-visible storage should be added
-  only with a concrete consumer;
-- `Layout`: cell and directional face;
+- `ValueType`: governs `Field` and `Resource` allocations bound through
+  `AllocationBinding` (initially `real64`; integer `Field` storage should be
+  added only with a concrete physics consumer; FOFC repair masks are a distinct
+  runtime stage artifact, not a `Field` or `Resource`);
+- `Layout`: cell and directional face (`Layout::cell()`,
+  `Layout::face_vector()`, and later `Layout::edge_vector()` for EMFs);
 - `Persistence`: checkpointed or runtime-only;
-- `Evolution`: conserved or constrained;
+- `Evolution`: `conserved`, `constrained`, or `carried` (passive scalars with
+  an explicit carry policy);
 - `AmrPolicy`: conservative cell average or divergence-preserving face-field
   transfer.
 
@@ -245,14 +249,18 @@ struct ResourceBinding {
 
 `ResourceVersion` initially distinguishes:
 
-- interval-start state, meaning the level's state at the start of the current
-  Level Interval, which children read for coarse-fine interpolation and which
-  the Level Interval commit swaps;
-- step-start state, meaning the level's last committed state and the start of
-  the current Level Step, which coincides with the interval-start state until
-  a Level Step commits within the Level Interval;
-- stage input;
-- private stage candidate.
+- `interval-start`: the level's state at the start of the current Level
+  Interval, which children read for coarse-fine interpolation and which the
+  Level Interval commit swaps;
+- `step-start`: the level's last committed state and the start of the current
+  Level Step, which coincides with `interval-start` until a Level Step commits
+  within the Level Interval;
+- `working`: a partition's latest published state within the current Level Step
+  (after an explicit advance or Local Update, before Level Step commit), which
+  sequentially split cross-partition consumers may read;
+- `stage-input`: the bound input version of an explicit stage;
+- `candidate`: a private provisional state written by an explicit stage or
+  Local Update before validation and publication.
 
 The compiler may pack compatible Fields into one allocation. Compatibility
 includes layout, value type, persistence, AMR policy, ghost requirements, and
@@ -456,25 +464,40 @@ A validator reports admissibility; it does not modify the candidate or select
 faces itself. Repair masks and fallback Transport Flux contributions are
 runtime-owned, plan-visible stage artifacts because the generic runtime must
 identify them for replacement and flux-register accounting. They are not
-Fields and are never checkpointed.
+`Field`s, never cross a Task seam, are never bound through `AllocationBinding`
+or governed by `ValueType`, and are never checkpointed.
 
-If the repaired candidate remains invalid on any rank, the stage is rejected
-and the Level Step rolls back to the last committed state. The level's retry
-policy, not the repair pass, then decides whether to continue the Level
-Interval with a halved Level Step.
+If the repaired candidate remains invalid on any rank—including when
+inadmissibility is induced by a `Local Source` (which flux correction cannot
+fix) or when a one-pass neighbor cascade creates new invalid cells (as in
+Quokka)—the stage is rejected and the Level Step rolls back to the last
+committed state. The level's retry policy, not the repair pass, then decides
+whether to continue the Level Interval with a halved Level Step.
 
 ### Local Update Task
 
-A Local Update Task is a finite-time transformation, not an explicit rate:
+A Local Update Task is a cell-local, finite-time transformation, not an
+explicit rate:
 
 ```cpp
 component.task(
     Task::local_update("DustDrag")
         .reads({gas_momentum, dust_momentum, magnetic_field})
         .updates({gas_momentum, dust_momentum, total_energy})
-        .footprint(0, 0)
         .attempt(dust_drag_update));
 ```
+
+Because a Local Update is cell-local by construction, it always has zero ghost
+width (no explicit `.footprint(0, 0)` declaration is needed). A cell-local read
+of a `Layout::face_vector()` Field (such as `magnetic_field` above) accesses
+the $2 \times \text{AMREX\_SPACEDIM}$ bounding faces of each cell, which
+likewise requires zero ghost cells.
+
+Local Update Tasks **cannot constrain `dt`** (they do not register a
+`.timestep()` callback). Stiff cooling, chemistry, and local coupling solvers
+rely on internal adaptive substepping and return `UpdateStatus::rejected` when
+a step cannot converge, delegating timestep subdivision to the Level Step retry
+policy.
 
 Expected adapters include:
 
@@ -522,16 +545,25 @@ immediately without rollback.
 
 An unrestricted `updates()` list can permit physically inconsistent changes,
 especially to momentum and total/internal energy. Before implementing Local
-Updates, the design should select the smallest set of named update intents
-needed by real operators. Likely candidates are:
+Updates, the design selects a small set of named update intents that constrain
+runtime commit behavior without putting an EOS or material model into the
+closed generic runtime:
 
-- `ThermodynamicChange`, which routes protected thermodynamic quantities
-  through the selected EOS;
-- `CoupledStateReplacement`, which atomically replaces a declared coupled set;
+- `CoupledStateReplacement` *(ships first in Stage 3)*: atomically replaces a
+  declared coupled write set with no runtime physics knowledge, matching
+  Quokka's current semantics and unblocking stiff solves, dust drag, and
+  radiation–matter coupling.
+- `ThermodynamicChange` *(gated on `EnergyFamily`)*: routes internal-energy
+  updates through a declared algebraic `EnergyFamily` decomposition
+  ($E_\mathrm{tot} = E_\mathrm{int} + E_\mathrm{kin} + E_\mathrm{mag}$, plus
+  any dual-energy auxiliary Field) rather than calling an EOS in the runtime.
+  The plugin writes only the internal-energy change, and the runtime recomposes
+  total energy and the auxiliary internal-energy Field while holding momentum
+  and magnetic field fixed.
 - later, `MechanicalSourceUpdate`, which couples momentum change to work.
 
-These intents should constrain the runtime commit implementation. They should
-not prescribe the nonlinear algorithm inside the plugin.
+These intents constrain the runtime commit implementation; they do not
+prescribe the nonlinear algorithm inside the plugin.
 
 ## Evolution Partitions
 
@@ -545,16 +577,36 @@ A coupled radiation-hydrodynamics simulation might declare:
 - a `radiation` partition containing radiation moments and radiation-matter
   coupling.
 
-Every evolved Field belongs to exactly one partition. A Task declares the
-partition whose stage or candidate state it reads. A Task that updates Fields
-from more than one partition is admitted only within a temporal method that
-explicitly couples those partitions.
+Every evolved Field belongs to exactly one partition. A Task declares its own
+partition and, when it reads Fields owned by another partition, explicitly
+declares a sequential-splitting cross-partition read rule (matching Quokka):
+
+- a Task may read another partition's Fields only as that partition's
+  `step-start` version **or** as its published `working` version after that
+  partition's advance completes in the same `Level Step` (this choice is
+  explicit plan data; gas state is never time-interpolated across child
+  substeps);
+- a coupled Local Update spanning partitions is admitted only within a temporal
+  method that explicitly couples those partitions, and writes the other
+  partition's `working` version, which becomes committed state at `Level Step`
+  commit.
+
+Because coupled partitions execute within one `Level Step`, a rejection inside a
+child partition's subcycle loop (for example, a radiation–matter coupling
+failure) rolls back the entire `Level Step`—including the already-completed
+parent/matter advance—and retries at a halved `Level Step`. This differs from
+Quokka, which counts radiation coupling failures and aborts rather than
+retrying hydro; the extra rollback cost is accepted to keep partition states
+consistent on every retry.
 
 The compiler enforces:
 
 - each evolved Field has exactly one temporal owner;
 - each explicit Task, including its fallback flux callback, has exactly one
   stage-state binding per stage;
+- when a Task selects another partition's `working` version, the producing
+  partition's advance is sequenced strictly before the consuming loop in the
+  same `Level Step`;
 - a partition cannot advance past a synchronization point required by a
   coupled partition;
 - an update spanning partitions is scheduled only in a declared coupled
@@ -593,9 +645,15 @@ stage:
    first-order flux-correction pass that evaluates fallback fluxes from the
    same stage input, synchronizes repair flags, and reconstructs the
    candidate from the unchanged stage inputs;
-7. accumulates the tableau-weighted, possibly repaired, stage Transport Flux
+7. optionally performs a **post-update CFL check** before publication by
+   re-evaluating each Explicit RHS Task's *same* `.timestep()` callback on the
+   provisional candidate (rejecting the stage if
+   `dt_used > cfl_tolerance * dt_candidate`, where `cfl_tolerance` is typed
+   plan data—providing Quokka's `isCflViolated` generically with no duplicate
+   signal-speed code);
+8. accumulates the tableau-weighted, possibly repaired, stage Transport Flux
    into the step's weighted flux;
-8. publishes the admissible stage candidate.
+9. publishes the admissible stage candidate.
 
 Forward Euler and SSP-RK2 remain expressible through the current coefficient
 model.
@@ -636,17 +694,23 @@ component supplies the ordered selection of Local Update capabilities.
 `subcycle` advances one partition through an interval owned by another
 partition. The runtime:
 
-1. evaluates all timestep constraints attached to the child partition;
-2. performs the required MPI reduction;
-3. chooses a deterministic positive integer number of substeps;
+1. at the start of each parent `Level Step`, evaluates all `.timestep()`
+   constraints attached to the child partition's `Explicit RHS` Tasks on the
+   child partition's current working state (`Local Update` Tasks do not
+   constrain `dt`);
+2. performs the required MPI reduction across ranks;
+3. chooses a deterministic positive integer number of substeps and compares it
+   against a typed plan cap (`max_substeps`); if the cap is exceeded, the
+   subcycle instruction returns `rejected` so the parent `Level Step` rolls
+   back and retries at a halved step rather than hard-aborting;
 4. adjusts the child timestep to land exactly on the parent endpoint;
 5. executes the child body for that number of substeps;
 6. verifies synchronization before leaving the loop.
 
-The loop definition is part of the plan hash. The selected iteration count is
-per-step execution state. Because checkpoints remain restricted to
-synchronized coarse-step nodes, partial-loop restart is not initially
-required.
+The loop definition and `max_substeps` cap are part of the plan hash. The
+selected iteration count is per-step execution state. Because checkpoints
+remain restricted to synchronized coarse-step nodes, partial-loop restart is
+not initially required.
 
 ### Subdivided retry
 
@@ -974,9 +1038,14 @@ Acceptance criteria:
 
 ### Stage 3: add Local Updates
 
-- Add the Local Update contract and callback views.
+- Add the Local Update contract and callback views (cell-local by construction,
+  no `.timestep()` hook).
 - Add private candidate initialization, status reduction, and publication.
-- Add the first named semantic update intent.
+- Add `CoupledStateReplacement` as the first named semantic update intent
+  (deferring `ThermodynamicChange` until `EnergyFamily` is specified).
+- Add a post-`explicit_advance` `apply_local_updates` slot in
+  `ScheduleBuilder::subcycled_amr` so Stage 3 can run Local Updates before
+  symmetric splitting arrives in Stage 7.
 - Add the Level Step commit instruction and Level Step rollback.
 - Do not add retry policy beyond rollback in this stage.
 
@@ -1179,13 +1248,11 @@ tests when a suitable backend is available.
 
 1. Are `Local Update`, `Evolution Partition`, `Level Interval`, and
    `Level Step` the right domain terms?
-2. Which semantic update intent should be implemented first:
-   `ThermodynamicChange` or `CoupledStateReplacement`?
-3. Should ordered Local Updates be selected by the Python compile request or
+2. Should ordered Local Updates be selected by the Python compile request or
    entirely by a compiled temporal component?
-4. Is a read-only `LevelLayout` sufficient for all plugin-private whole-level
+3. Is a read-only `LevelLayout` sufficient for all plugin-private whole-level
    scratch, or does a real operator need another piece of non-state metadata?
-5. Should runtime-only authoritative Fields be supported initially, or deferred
+4. Should runtime-only authoritative Fields be supported initially, or deferred
    until the hierarchy-gravity design provides a concrete adapter?
-6. Is source interface v1 still explicitly unreleased, allowing this migration
+5. Is source interface v1 still explicitly unreleased, allowing this migration
    to replace its current declarations in place?
