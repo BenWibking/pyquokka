@@ -12,13 +12,125 @@
 #include <AMReX_MultiFabUtil.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_PhysBCFunct.H>
+#include <AMReX_Reduce.H>
 
+#include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <string>
 
 namespace {
+
+// Distinctive quiet-NaN payload used by contract auditing so writes of any
+// finite value, infinity, or different NaN to an undeclared output slice are
+// detected.
+constexpr std::uint64_t audit_sentinel_bits = 0x7ff800000000cafeULL;
+
+[[nodiscard]] amrex::Real audit_sentinel_value() noexcept {
+  if constexpr (sizeof(amrex::Real) == sizeof(std::uint64_t)) {
+    return std::bit_cast<amrex::Real>(audit_sentinel_bits);
+  } else {
+    return std::numeric_limits<amrex::Real>::quiet_NaN();
+  }
+}
+
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool
+is_audit_sentinel(amrex::Real value) noexcept {
+  if constexpr (sizeof(amrex::Real) == sizeof(std::uint64_t)) {
+    return std::bit_cast<std::uint64_t>(value) == audit_sentinel_bits;
+  } else {
+    return std::isnan(value);
+  }
+}
+
+// -1 = unset (use env / build default), 0 = forced off, 1 = forced on.
+std::atomic<int> audit_override{-1};
+
+[[nodiscard]] std::optional<bool> parse_audit_env() noexcept {
+  char const *value = std::getenv("PYQUOKKA_AUDIT_CONTRACTS");
+  if (value == nullptr) {
+    return std::nullopt;
+  }
+  std::string_view const sv(value);
+  if (sv == "1" || sv == "true" || sv == "TRUE" || sv == "on" || sv == "ON") {
+    return true;
+  }
+  if (sv == "0" || sv == "false" || sv == "FALSE" || sv == "off" ||
+      sv == "OFF") {
+    return false;
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] amrex::MultiFab build_audited_read_state(
+    amrex::MultiFab const &state,
+    std::vector<pyquokka::compiler::ResourceBinding> const &reads) {
+  int max_read_ghost = 0;
+  for (auto const &binding : reads) {
+    max_read_ghost = std::max(max_read_ghost, binding.ghost_cells);
+  }
+  int const audit_ngrow = std::max(state.nGrow(), max_read_ghost + 1);
+  amrex::MultiFab audited(state.boxArray(), state.DistributionMap(),
+                          state.nComp(), audit_ngrow);
+  audited.setVal(audit_sentinel_value(), 0, state.nComp(), audit_ngrow);
+  for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+    auto const valid_box = iterator.validbox();
+    auto const src = state.const_array(iterator);
+    auto const dst = audited.array(iterator);
+    for (auto const &binding : reads) {
+      auto const region = amrex::grow(valid_box, binding.ghost_cells);
+      int const offset = binding.component_offset;
+      int const count = binding.components;
+      amrex::ParallelFor(
+          region, count,
+          [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
+            dst(i, j, k, offset + n) = src(i, j, k, offset + n);
+          });
+    }
+  }
+  amrex::Gpu::streamSynchronize();
+  return audited;
+}
+
+[[nodiscard]] bool has_non_finite_in_box(amrex::Array4<amrex::Real const> arr,
+                                         amrex::Box const &box, int offset,
+                                         int count) {
+  amrex::ReduceOps<amrex::ReduceOpMax> reduce_ops;
+  amrex::ReduceData<int> reduce_data(reduce_ops);
+  reduce_ops.eval(
+      box, count, reduce_data,
+      [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept
+          -> amrex::GpuTuple<int> {
+        return {!std::isfinite(arr(i, j, k, offset + n)) ? 1 : 0};
+      });
+  return amrex::get<0>(reduce_data.value()) != 0;
+}
+
+[[nodiscard]] bool has_modified_sentinel_in_box(
+    amrex::Array4<amrex::Real const> arr, amrex::Box const &box,
+    int component) {
+  amrex::ReduceOps<amrex::ReduceOpMax> reduce_ops;
+  amrex::ReduceData<int> reduce_data(reduce_ops);
+  reduce_ops.eval(
+      box, reduce_data,
+      [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
+          -> amrex::GpuTuple<int> {
+        return {!is_audit_sentinel(arr(i, j, k, component)) ? 1 : 0};
+      });
+  return amrex::get<0>(reduce_data.value()) != 0;
+}
+
+void zero_component_in_box(amrex::Array4<amrex::Real> arr,
+                           amrex::Box const &box, int component) {
+  amrex::ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    arr(i, j, k, component) = 0.0;
+  });
+}
 
 pyquokka::plugin::Component const &
 require_component(pyquokka::plugin::Component const *component) {
@@ -54,6 +166,38 @@ void require_read_bindings(
 } // namespace
 
 namespace pyquokka::runtime {
+
+bool contract_auditing_enabled() noexcept {
+  int const current = audit_override.load(std::memory_order_relaxed);
+  if (current >= 0) {
+    return current != 0;
+  }
+  if (auto const env = parse_audit_env()) {
+    return *env;
+  }
+#ifndef NDEBUG
+  return true;
+#else
+  return false;
+#endif
+}
+
+void set_contract_auditing(std::optional<bool> override_enabled) noexcept {
+  int const encoded = override_enabled ? (*override_enabled ? 1 : 0) : -1;
+  audit_override.store(encoded, std::memory_order_relaxed);
+}
+
+ScopedContractAudit::ScopedContractAudit(bool enabled) noexcept {
+  int const previous = audit_override.exchange(enabled ? 1 : 0,
+                                               std::memory_order_relaxed);
+  if (previous >= 0) {
+    previous_ = (previous != 0);
+  }
+}
+
+ScopedContractAudit::~ScopedContractAudit() noexcept {
+  set_contract_auditing(previous_);
+}
 
 void validate_operator_invocation(plugin::Component const *component,
                                   std::string_view task_id) {
@@ -101,6 +245,13 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
   auto const &component = require_component(invocation.component);
   require_read_bindings(invocation.reads, state);
 
+  bool const audit = contract_auditing_enabled() && !invocation.reads.empty();
+  std::optional<amrex::MultiFab> audited_state;
+  if (audit) {
+    audited_state.emplace(build_audited_read_state(state, invocation.reads));
+  }
+  amrex::MultiFab const &effective_state = audit ? *audited_state : state;
+
   amrex::Real constraint = std::numeric_limits<amrex::Real>::infinity();
   std::vector<plugin::NamedCellReadView> reads;
   reads.reserve(invocation.reads.size());
@@ -113,7 +264,8 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
             {binding.semantic_type_id,
              pyquokka::RealCellReadView(
                  amrex::grow(valid_box, binding.ghost_cells),
-                 state.const_array(*iterator, binding.component_offset),
+                 effective_state.const_array(*iterator,
+                                             binding.component_offset),
                  binding.components)});
       }
     }
@@ -141,7 +293,8 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
   if (invocation.reads.empty()) {
     evaluate(nullptr);
   } else {
-    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+    for (amrex::MFIter iterator(effective_state); iterator.isValid();
+         ++iterator) {
       evaluate(&iterator);
     }
   }
@@ -178,6 +331,35 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
     require_binding(binding, cell_source);
   }
 
+  bool const audit = contract_auditing_enabled();
+  std::optional<amrex::MultiFab> audited_state;
+  std::vector<bool> declared_flux;
+  std::vector<bool> declared_source;
+  if (audit) {
+    audited_state.emplace(build_audited_read_state(old_state, invocation.reads));
+    int const ncomp = old_state.nComp();
+    declared_flux.assign(static_cast<std::size_t>(ncomp), false);
+    declared_source.assign(static_cast<std::size_t>(ncomp), false);
+    for (auto const &binding : invocation.flux_contributions) {
+      for (int c = binding.component_offset;
+           c < binding.component_offset + binding.components; ++c) {
+        declared_flux[static_cast<std::size_t>(c)] = true;
+      }
+    }
+    for (auto const &binding : invocation.source_contributions) {
+      for (int c = binding.component_offset;
+           c < binding.component_offset + binding.components; ++c) {
+        declared_source[static_cast<std::size_t>(c)] = true;
+      }
+    }
+    amrex::Real const sentinel = audit_sentinel_value();
+    cell_source.setVal(sentinel);
+    for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+      face_flux[direction]->setVal(sentinel);
+    }
+  }
+  amrex::MultiFab const &effective_state = audit ? *audited_state : old_state;
+
   std::vector<plugin::NamedCellReadView> reads;
   std::vector<plugin::NamedFaceFluxView> flux_contributions;
   std::vector<plugin::NamedCellSourceView> source_contributions;
@@ -186,7 +368,7 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
                              AMREX_SPACEDIM);
   source_contributions.reserve(invocation.source_contributions.size());
 
-  for (amrex::MFIter iterator(old_state); iterator.isValid(); ++iterator) {
+  for (amrex::MFIter iterator(effective_state); iterator.isValid(); ++iterator) {
     auto const valid_box = iterator.validbox();
     reads.clear();
     flux_contributions.clear();
@@ -196,7 +378,8 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
       reads.push_back(
           {binding.semantic_type_id,
            pyquokka::RealCellReadView(
-               region, old_state.const_array(iterator, binding.component_offset),
+               region,
+               effective_state.const_array(iterator, binding.component_offset),
                binding.components)});
     }
     for (auto const &binding : invocation.flux_contributions) {
@@ -235,6 +418,61 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
                    std::to_string(context.level) + ", rank " +
                    std::to_string(amrex::ParallelDescriptor::MyProc()) +
                    ", status " + std::to_string(status));
+    }
+
+    if (audit) {
+      for (auto const &binding : invocation.flux_contributions) {
+        for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+          auto const flux_box = amrex::surroundingNodes(valid_box, direction);
+          if (has_non_finite_in_box(face_flux[direction]->const_array(iterator),
+                                    flux_box, binding.component_offset,
+                                    binding.components)) {
+            amrex::Abort(
+                "contract audit: task " + invocation.task_id +
+                " produced non-finite flux for " + binding.semantic_type_id +
+                " (direction " + std::to_string(direction) +
+                "; possible unwritten flux or out-of-footprint ghost read)");
+          }
+        }
+      }
+      for (auto const &binding : invocation.source_contributions) {
+        if (has_non_finite_in_box(cell_source.const_array(iterator), valid_box,
+                                  binding.component_offset,
+                                  binding.components)) {
+          amrex::Abort(
+              "contract audit: task " + invocation.task_id +
+              " produced non-finite local source for " +
+              binding.semantic_type_id +
+              " (possible unwritten source or out-of-footprint ghost read)");
+        }
+      }
+      int const ncomp = old_state.nComp();
+      for (int c = 0; c < ncomp; ++c) {
+        if (!declared_flux[static_cast<std::size_t>(c)]) {
+          for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+            auto const flux_box = amrex::surroundingNodes(valid_box, direction);
+            if (has_modified_sentinel_in_box(
+                    face_flux[direction]->const_array(iterator), flux_box, c)) {
+              amrex::Abort("contract audit: task " + invocation.task_id +
+                           " wrote undeclared flux component " +
+                           std::to_string(c) + " (direction " +
+                           std::to_string(direction) + ")");
+            }
+            zero_component_in_box(face_flux[direction]->array(iterator),
+                                  flux_box, c);
+          }
+        }
+        if (!declared_source[static_cast<std::size_t>(c)]) {
+          if (has_modified_sentinel_in_box(cell_source.const_array(iterator),
+                                           valid_box, c)) {
+            amrex::Abort("contract audit: task " + invocation.task_id +
+                         " wrote undeclared local source component " +
+                         std::to_string(c));
+          }
+          zero_component_in_box(cell_source.array(iterator), valid_box, c);
+        }
+      }
+      amrex::Gpu::streamSynchronize();
     }
   }
 }

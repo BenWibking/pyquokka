@@ -66,4 +66,17 @@ function(pyquokka_add_native_tests suffix core amrex_target)
 
   pyquokka_abort_test(abort-unsynchronized-read ${runtime}
     unsynchronized_read "hierarchy read precedes AMR synchronization")
+
+  pyquokka_abort_test(abort-audit-footprint-overread ${runtime}
+    audit_footprint_overread "produced non-finite flux")
+  pyquokka_abort_test(abort-audit-timestep-overread ${runtime}
+    audit_timestep_overread "invalid timestep")
+  pyquokka_abort_test(abort-audit-unwritten-flux ${runtime}
+    audit_unwritten_flux "produced non-finite flux")
+  pyquokka_abort_test(abort-audit-unwritten-source ${runtime}
+    audit_unwritten_source "produced non-finite local source")
+  pyquokka_abort_test(abort-audit-undeclared-flux-write ${runtime}
+    audit_undeclared_flux_write "wrote undeclared flux component 1")
+  pyquokka_abort_test(abort-audit-undeclared-source-write ${runtime}
+    audit_undeclared_source_write "wrote undeclared local source component 1")
 endfunction()

@@ -15,11 +15,32 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
 namespace pyquokka::runtime {
+
+// Contract sentinel auditing: poisons out-of-footprint read ghosts, undeclared
+// read components, and output contribution buffers with quiet NaN before
+// invoking operator callbacks, then verifies declared outputs are finite and
+// undeclared output components were not written. Enabled by default in Debug
+// builds (!NDEBUG), or when PYQUOKKA_AUDIT_CONTRACTS=1 or overridden via
+// set_contract_auditing().
+[[nodiscard]] bool contract_auditing_enabled() noexcept;
+void set_contract_auditing(std::optional<bool> override_enabled) noexcept;
+
+class ScopedContractAudit {
+public:
+  explicit ScopedContractAudit(bool enabled) noexcept;
+  ~ScopedContractAudit() noexcept;
+  ScopedContractAudit(ScopedContractAudit const &) = delete;
+  ScopedContractAudit &operator=(ScopedContractAudit const &) = delete;
+
+private:
+  std::optional<bool> previous_;
+};
 
 void validate_operator_invocation(plugin::Component const *component,
                                   std::string_view task_id);
