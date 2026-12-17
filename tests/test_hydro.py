@@ -191,3 +191,119 @@ def test_euler_hllc_rejects_nonperiodic_domain(tmp_path: Path) -> None:
     run_failure_case(
         tmp_path, "nonperiodic", "periodic boundaries", extra_args=(str(dimension),)
     )
+
+
+@pytest.mark.amrex
+def test_stock_operators_pass_contract_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dimension = int(build_identity()["dimension"])
+    cells = tuple(16 for _ in range(dimension))
+    velocity = (1.0,) if dimension == 1 else (1.0, 0.5)
+
+    def run_advection(output_dir: Path) -> list[str]:
+        sim = qk.Simulation(
+            dimension=dimension,
+            domain=qk.Domain(
+                cells=cells,
+                lower=tuple(0.0 for _ in range(dimension)),
+                upper=tuple(1.0 for _ in range(dimension)),
+                periodic=tuple(True for _ in range(dimension)),
+            ),
+            amr=qk.AMR(
+                max_level=1,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=8,
+            ),
+            output_directory=output_dir,
+        )
+        advection = sim.add(
+            "org.pyquokka.advection:upwind", velocity=velocity, cfl=0.5
+        )
+        sim.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        @sim.initial_condition(advection.scalar)
+        def init_scalar(ctx):
+            for block in ctx.blocks():
+                x = block.cell_centers(0)
+                block.array[...] = 1.0 + 0.2 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
+
+        @sim.refinement_policy
+        def refine_center(ctx):
+            for block in ctx.blocks():
+                x = block.cell_centers(0)
+                mask = (x >= 0.25) & (x < 0.75)
+                for direction in range(1, dimension):
+                    coordinate = block.cell_centers(direction)
+                    mask = mask & (coordinate >= 0.25) & (coordinate < 0.75)
+                block.tag_where(mask)
+
+        res = sim.run(stop_time=0.05)
+        return [level.fingerprint for level in res.state.levels]
+
+    def run_hydro(output_dir: Path) -> list[str]:
+        gamma = 1.4
+        sim = qk.Simulation(
+            dimension=dimension,
+            domain=qk.Domain(
+                cells=cells,
+                lower=tuple(0.0 for _ in range(dimension)),
+                upper=tuple(1.0 for _ in range(dimension)),
+                periodic=tuple(True for _ in range(dimension)),
+            ),
+            amr=qk.AMR(
+                max_level=1,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=8,
+            ),
+            output_directory=output_dir,
+        )
+        hydro = sim.add("org.pyquokka.hydro:euler_hllc", gamma=gamma, cfl=0.4)
+        sim.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        @sim.initial_condition(hydro.density)
+        def init_rho(ctx):
+            for block in ctx.blocks():
+                x = block.cell_centers(0)
+                block.array[...] = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
+
+        @sim.initial_condition(hydro.momentum)
+        def init_mom(ctx):
+            for block in ctx.blocks():
+                x = block.cell_centers(0)[..., 0]
+                rho = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
+                block.array[...] = 0.0
+                block.array[..., 0] = rho * 0.4
+
+        @sim.initial_condition(hydro.total_energy)
+        def init_energy(ctx):
+            for block in ctx.blocks():
+                x = block.cell_centers(0)
+                rho = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
+                block.array[...] = 1.0 / (gamma - 1.0) + 0.5 * rho * 0.16
+
+        @sim.refinement_policy
+        def refine_center(ctx):
+            for block in ctx.blocks():
+                x = block.cell_centers(0)
+                mask = (x >= 0.25) & (x < 0.75)
+                for direction in range(1, dimension):
+                    coordinate = block.cell_centers(direction)
+                    mask = mask & (coordinate >= 0.25) & (coordinate < 0.75)
+                block.tag_where(mask)
+
+        res = sim.run(stop_time=0.03)
+        return [level.fingerprint for level in res.state.levels]
+
+    monkeypatch.setenv("PYQUOKKA_AUDIT_CONTRACTS", "0")
+    adv_plain = run_advection(tmp_path / "adv_plain")
+    hydro_plain = run_hydro(tmp_path / "hydro_plain")
+
+    monkeypatch.setenv("PYQUOKKA_AUDIT_CONTRACTS", "1")
+    adv_audited = run_advection(tmp_path / "adv_audited")
+    hydro_audited = run_hydro(tmp_path / "hydro_audited")
+
+    assert adv_audited == adv_plain
+    assert hydro_audited == hydro_plain

@@ -752,6 +752,196 @@ amrex::Real run_periodic_sine(std::filesystem::path const &output_directory,
 
 } // namespace
 
+void test_contract_sentinel_auditing() {
+  using namespace pyquokka::plugin;
+  using pyquokka::compiler::InvocationBinding;
+  using pyquokka::compiler::ResourceBinding;
+  using pyquokka::runtime::ScopedContractAudit;
+
+  bool const baseline = pyquokka::runtime::contract_auditing_enabled();
+  {
+    ScopedContractAudit const enable(true);
+    assert(pyquokka::runtime::contract_auditing_enabled());
+  }
+  assert(pyquokka::runtime::contract_auditing_enabled() == baseline);
+
+  amrex::Box const domain(amrex::IntVect(0), amrex::IntVect(15));
+  amrex::BoxArray boxes(domain);
+  boxes.maxSize(8);
+  amrex::DistributionMapping dmap(boxes);
+  amrex::RealBox const real_box(uniform_array(0.0), uniform_array(1.0));
+  amrex::Array<int, AMREX_SPACEDIM> const periodic = uniform_array(1);
+  amrex::Geometry const geometry(domain, real_box,
+                                 amrex::CoordSys::cartesian, periodic);
+
+  // Two-component bundle with ghost width 1 so both declared-slice checks and
+  // undeclared-component checks are exercised simultaneously.
+  amrex::MultiFab state(boxes, dmap, 2, 1);
+  state.setVal(2.0, 0, 1, 1);
+  state.setVal(5.0, 1, 1, 1);
+  state.FillBoundary(geometry.periodicity());
+
+  amrex::Array<std::unique_ptr<amrex::MultiFab>, AMREX_SPACEDIM> flux_storage{};
+  amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> flux_ptrs{};
+  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+    auto const face_boxes =
+        amrex::convert(boxes, amrex::IntVect::TheDimensionVector(direction));
+    flux_storage[direction] =
+        std::make_unique<amrex::MultiFab>(face_boxes, dmap, 2, 0);
+    flux_ptrs[direction] = flux_storage[direction].get();
+  }
+  amrex::MultiFab source(boxes, dmap, 2, 0);
+
+  static Component const audit_component = [] {
+    Component c = Component::operator_component("test:audit");
+    c.task(
+        Task("audit_flux")
+            .method_of_lines()
+            .timestep([](OperatorInvocation const &invocation) {
+              auto const &view = invocation.reads()[0].view;
+              auto const arr = view.array();
+              auto const box = amrex::grow(view.region(), -1);
+              if (failure_case == "audit_timestep_overread") {
+                amrex::Real probe = 0.0;
+                for (amrex::BoxIterator bi(box); bi.ok(); ++bi) {
+                  auto const iv = bi();
+                  // Reads 2 cells left while declaring ghost_cells = 1.
+                  probe += arr(iv[0] - 2,
+                               AMREX_SPACEDIM > 1 ? iv[1] : 0, 0);
+                }
+                return std::abs(probe) + 0.1;
+              }
+              return amrex::Real{0.1};
+            })
+            .evaluate_rhs([](OperatorInvocation const &invocation) {
+              auto const &read_view = invocation.reads()[0].view;
+              auto const old = read_view.array();
+              for (auto const &entry : invocation.fluxes()) {
+                auto const flux = entry.view.array();
+                auto const faces = entry.view.region();
+                if (failure_case == "audit_unwritten_flux" &&
+                    entry.view.direction() == 0) {
+                  continue;
+                }
+                amrex::ParallelFor(faces, [=](int i, int j, int k) noexcept {
+                  if (failure_case == "audit_footprint_overread" &&
+                      entry.view.direction() == 0) {
+                    // Reads 2 cells left while declaring ghost_cells = 1.
+                    flux(i, j, k) = old(i - 2, j, k);
+                  } else if (entry.view.direction() == 0) {
+                    flux(i, j, k) = old(i - 1, j, k);
+                  } else {
+                    flux(i, j, k) = 0.0;
+                  }
+                  if (failure_case == "audit_undeclared_flux_write" &&
+                      entry.view.direction() == 0) {
+                    // Component 1 is undeclared in this 2-component bundle.
+                    flux(i, j, k, 1) = 42.0;
+                  }
+                });
+              }
+              amrex::Gpu::streamSynchronize();
+              return 0;
+            }));
+    c.task(
+        Task("audit_source")
+            .method_of_lines()
+            .timestep([](OperatorInvocation const &) {
+              return amrex::Real{0.1};
+            })
+            .evaluate_rhs([](OperatorInvocation const &invocation) {
+              auto const &src_view = invocation.sources()[0].view;
+              if (failure_case == "audit_unwritten_source") {
+                return 0;
+              }
+              auto const out = src_view.array();
+              amrex::ParallelFor(
+                  src_view.region(), [=](int i, int j, int k) noexcept {
+                    out(i, j, k) = 3.0;
+                    if (failure_case == "audit_undeclared_source_write") {
+                      out(i, j, k, 1) = 99.0;
+                    }
+                  });
+              amrex::Gpu::streamSynchronize();
+              return 0;
+            }));
+    return c;
+  }();
+
+  InvocationBinding flux_binding;
+  flux_binding.instance_id = "audit";
+  flux_binding.task_id = "audit_flux";
+  flux_binding.component = &audit_component;
+  flux_binding.reads.push_back(
+      ResourceBinding{"test.field0@1", "cell_state", 0, 1, 1});
+  flux_binding.flux_contributions.push_back(
+      ResourceBinding{"test.field0@1", "face_flux", 0, 1, 0});
+
+  InvocationBinding source_binding;
+  source_binding.instance_id = "audit";
+  source_binding.task_id = "audit_source";
+  source_binding.component = &audit_component;
+  source_binding.source_contributions.push_back(
+      ResourceBinding{"test.field0@1", "cell_source", 0, 1, 0});
+
+  amrex::GpuArray<int, AMREX_SPACEDIM> periodic_gpu{};
+  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+    periodic_gpu[axis] = 1;
+  }
+  TaskContext const context{"audit_flux",
+                            0,
+                            0.0,
+                            0.01,
+                            geometry.CellSizeArray(),
+                            geometry.ProbLoArray(),
+                            geometry.ProbHiArray(),
+                            periodic_gpu};
+  TaskContext const source_context{"audit_source",
+                                   0,
+                                   0.0,
+                                   0.01,
+                                   geometry.CellSizeArray(),
+                                   geometry.ProbLoArray(),
+                                   geometry.ProbHiArray(),
+                                   periodic_gpu};
+  RuntimeParameterSpan const empty_params{};
+
+  ScopedContractAudit const enable(true);
+  if (failure_case == "audit_timestep_overread") {
+    (void)pyquokka::runtime::operator_timestep(flux_binding, state, context,
+                                               empty_params);
+  }
+  if (failure_case == "audit_footprint_overread" ||
+      failure_case == "audit_unwritten_flux" ||
+      failure_case == "audit_undeclared_flux_write") {
+    pyquokka::runtime::invoke_operator(flux_binding, state, flux_ptrs, source,
+                                       context, empty_params);
+  }
+  if (failure_case == "audit_unwritten_source" ||
+      failure_case == "audit_undeclared_source_write") {
+    pyquokka::runtime::invoke_operator(source_binding, state, flux_ptrs, source,
+                                       source_context, empty_params);
+  }
+
+  // Positive path: valid flux and source invocations pass auditing and leave
+  // undeclared output components cleanly zeroed.
+  assert(pyquokka::runtime::operator_timestep(flux_binding, state, context,
+                                              empty_params) == 0.1);
+  pyquokka::runtime::invoke_operator(flux_binding, state, flux_ptrs, source,
+                                     context, empty_params);
+  assert(flux_storage[0]->min(0) == 2.0 && flux_storage[0]->max(0) == 2.0);
+  assert(flux_storage[0]->min(1) == 0.0 && flux_storage[0]->max(1) == 0.0);
+  assert(source.min(0) == 0.0 && source.max(0) == 0.0);
+  assert(source.min(1) == 0.0 && source.max(1) == 0.0);
+
+  pyquokka::runtime::invoke_operator(source_binding, state, flux_ptrs, source,
+                                     source_context, empty_params);
+  assert(source.min(0) == 3.0 && source.max(0) == 3.0);
+  assert(source.min(1) == 0.0 && source.max(1) == 0.0);
+  assert(flux_storage[0]->min(0) == 0.0 && flux_storage[0]->max(0) == 0.0);
+  assert(flux_storage[0]->min(1) == 0.0 && flux_storage[0]->max(1) == 0.0);
+}
+
 int main(int argc, char **argv) {
   failure_case = argc > 1 ? argv[1] : "";
   test_json_parser();
@@ -792,6 +982,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   {
+    test_contract_sentinel_auditing();
     test_local_source_stage_update();
     test_ssprk2_stage_execution();
     test_fine_ghost_fill_is_properly_nested();
