@@ -4,6 +4,8 @@
 
 #include "flux_register.hpp"
 
+#include <pyquokka/contracts.hpp>
+
 #include <AMReX_AmrCore.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_TagBox.H>
@@ -51,6 +53,7 @@ public:
   [[nodiscard]] int maximum_level() const noexcept;
   [[nodiscard]] int refinement_ratio() const noexcept;
   [[nodiscard]] int ghost_cells() const noexcept;
+  [[nodiscard]] pyquokka::HierarchyEpoch epoch() const noexcept;
   [[nodiscard]] amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>
   cell_size(int level) const;
   [[nodiscard]] std::optional<std::pair<int, int>> fine_coarse_bounds() const;
@@ -102,6 +105,7 @@ private:
       std::array<std::unique_ptr<amrex::MultiFab>, AMREX_SPACEDIM>;
   std::vector<FaceFluxStorage> face_flux_;
   std::vector<std::unique_ptr<FluxRegister>> flux_registers_;
+  pyquokka::HierarchyEpoch epoch_{0};
 };
 
 } // namespace pyquokka::runtime

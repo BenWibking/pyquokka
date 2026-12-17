@@ -82,7 +82,10 @@ std::vector<StorageBinding>
 plan_storage(std::vector<ComponentInstance> const &instances,
              std::map<std::string, FieldSchema> const &fields) {
   std::vector<StorageBinding> result;
-  std::map<std::tuple<std::string, std::string, std::string>, int> offsets;
+  std::map<std::tuple<pyquokka::Layout, pyquokka::ValueType,
+                      pyquokka::Persistence>,
+           int>
+      offsets;
   for (auto const &[semantic_type_id, field] : fields) {
     int footprint = 0;
     std::string reason = "no stencil consumers";
@@ -105,14 +108,16 @@ plan_storage(std::vector<ComponentInstance> const &instances,
       }
     }
     auto const group =
-        std::make_tuple(field.centering, field.scalar_type, field.persistence);
+        std::make_tuple(field.layout, field.value_type, field.persistence);
     int const offset = offsets[group];
     offsets[group] += field.components;
     result.push_back(StorageBinding{
         semantic_type_id,
-        field.centering == "cell" && field.persistence == "checkpointed"
+        field.layout == pyquokka::Layout::cell &&
+                field.persistence == pyquokka::Persistence::checkpointed
             ? "cell_state"
-            : field.centering + "_" + field.persistence,
+            : std::string(centering_name(field.layout)) + "_" +
+                  persistence_name(field.persistence),
         offset, field.components, footprint, reason});
   }
   return result;

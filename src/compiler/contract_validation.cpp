@@ -156,7 +156,7 @@ void validate_initial_conditions_and_refinement(
     std::map<std::string, FieldSchema> const &fields) {
   std::set<std::string> persistent;
   for (auto const &[semantic_type_id, field] : fields) {
-    if (field.persistence == "checkpointed") {
+    if (field.persistence == pyquokka::Persistence::checkpointed) {
       persistent.insert(semantic_type_id);
     }
   }
@@ -268,15 +268,22 @@ ValidatedContracts validate_contracts(CompileInput const &input) {
       validated.semantic_types[descriptor.id] = descriptor;
     }
     for (auto const &field : instance.contract.fields) {
-      if (field.scalar_type != "float64" || field.centering != "cell" ||
-          field.persistence != "checkpointed") {
+      if (field.value_type != pyquokka::ValueType::real64 ||
+          field.layout != pyquokka::Layout::cell ||
+          field.persistence != pyquokka::Persistence::checkpointed) {
         throw ContractFailure(
             "the native runtime currently supports checkpointed float64 "
             "cell fields only: " +
             field.semantic_type_id);
       }
-      if (field.checkpoint_policy != "always" ||
-          field.transfer_policy != "conservative_cell_average") {
+      if (field.evolution == pyquokka::Evolution::none) {
+        throw ContractFailure(
+            "evolved field must declare a non-none evolution policy: " +
+            field.semantic_type_id);
+      }
+      if (field.checkpoint_policy != pyquokka::CheckpointPolicy::always ||
+          field.amr_policy !=
+              pyquokka::AmrPolicy::conservative_cell_average) {
         throw ContractFailure(
             "the native runtime does not implement field policy for " +
             field.semantic_type_id);
@@ -287,9 +294,19 @@ ValidatedContracts validate_contracts(CompileInput const &input) {
                               field.semantic_type_id);
       }
       validated.fields[field.semantic_type_id] = field;
-      if (!validated.semantic_types.contains(field.semantic_type_id)) {
+      auto const semantic_it =
+          validated.semantic_types.find(field.semantic_type_id);
+      if (semantic_it == validated.semantic_types.end()) {
         throw ContractFailure("field " + field.semantic_type_id +
                               " has no semantic descriptor");
+      }
+      if (semantic_it->second.value_type != field.value_type ||
+          semantic_it->second.layout != field.layout ||
+          semantic_it->second.persistence != field.persistence ||
+          semantic_it->second.evolution != field.evolution) {
+        throw ContractFailure("field schema disagrees with semantic "
+                              "descriptor for " +
+                              field.semantic_type_id);
       }
     }
     for (auto const &owned : instance.contract.owns) {

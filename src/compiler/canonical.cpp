@@ -13,6 +13,137 @@
 
 namespace pyquokka::compiler {
 
+const char *value_type_name(pyquokka::ValueType value) {
+  switch (value) {
+  case pyquokka::ValueType::real64:
+    return "float64";
+  }
+  return "unknown";
+}
+
+const char *layout_name(pyquokka::Layout value) {
+  switch (value) {
+  case pyquokka::Layout::cell:
+    return "cell";
+  case pyquokka::Layout::face_vector:
+    return "face_vector";
+  }
+  return "unknown";
+}
+
+const char *centering_name(pyquokka::Layout value) {
+  switch (value) {
+  case pyquokka::Layout::cell:
+    return "cell";
+  case pyquokka::Layout::face_vector:
+    return "face";
+  }
+  return "unknown";
+}
+
+const char *sampling_name(pyquokka::Sampling value) {
+  switch (value) {
+  case pyquokka::Sampling::cell_average:
+    return "cell_average";
+  case pyquokka::Sampling::face_average:
+    return "face_average";
+  case pyquokka::Sampling::constant:
+    return "constant";
+  case pyquokka::Sampling::composite_reduction:
+    return "composite_reduction";
+  }
+  return "unknown";
+}
+
+const char *persistence_name(pyquokka::Persistence value) {
+  switch (value) {
+  case pyquokka::Persistence::checkpointed:
+    return "checkpointed";
+  case pyquokka::Persistence::transient:
+    return "transient";
+  }
+  return "unknown";
+}
+
+const char *evolution_name(pyquokka::Evolution value) {
+  switch (value) {
+  case pyquokka::Evolution::none:
+    return "none";
+  case pyquokka::Evolution::conserved:
+    return "conserved";
+  case pyquokka::Evolution::constrained:
+    return "constrained";
+  case pyquokka::Evolution::carried:
+    return "carried";
+  }
+  return "unknown";
+}
+
+const char *measure_name(pyquokka::Measure value) {
+  switch (value) {
+  case pyquokka::Measure::proper:
+    return "proper";
+  case pyquokka::Measure::comoving:
+    return "comoving";
+  }
+  return "unknown";
+}
+
+const char *frame_name(pyquokka::Frame value) {
+  switch (value) {
+  case pyquokka::Frame::none:
+    return "none";
+  case pyquokka::Frame::grid:
+    return "grid";
+  case pyquokka::Frame::particle:
+    return "particle";
+  }
+  return "unknown";
+}
+
+const char *checkpoint_policy_name(pyquokka::CheckpointPolicy value) {
+  switch (value) {
+  case pyquokka::CheckpointPolicy::always:
+    return "always";
+  case pyquokka::CheckpointPolicy::never:
+    return "never";
+  }
+  return "unknown";
+}
+
+const char *amr_policy_name(pyquokka::AmrPolicy value) {
+  switch (value) {
+  case pyquokka::AmrPolicy::conservative_cell_average:
+    return "conservative_cell_average";
+  case pyquokka::AmrPolicy::divergence_preserving:
+    return "divergence_preserving";
+  }
+  return "unknown";
+}
+
+std::string canonical_dimensions(pyquokka::DimensionSpec value) {
+  std::string out;
+  auto append_term = [&](char const *symbol, std::int8_t exponent) {
+    if (exponent == 0) {
+      return;
+    }
+    if (!out.empty()) {
+      out.push_back('*');
+    }
+    out += symbol;
+    if (exponent != 1) {
+      out.push_back('^');
+      out += std::to_string(static_cast<int>(exponent));
+    }
+  };
+  append_term("M", value.mass);
+  append_term("L", value.length);
+  append_term("T", value.time);
+  append_term("Theta", value.temperature);
+  append_term("I", value.current);
+  return out.empty() ? "1" : out;
+}
+
 const char *node_op_name(NodeOp op) {
   switch (op) {
   case NodeOp::BeginSubcycle:

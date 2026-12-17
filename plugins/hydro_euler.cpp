@@ -211,23 +211,23 @@ pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
   Field density("org.pyquokka.hydro.mass_density.cell_average@1");
-  density.dimensions("mass_per_volume")
-      .centering(Centering::cell, "cell_average")
+  density.dimensions(DimensionSpec::mass_density())
+      .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)
-      .conservation_role("conserved");
+      .evolution(Evolution::conserved);
 
   Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
   momentum.shape({3})
-      .dimensions("mass_per_area_per_time")
-      .centering(Centering::cell, "cell_average")
+      .dimensions(DimensionSpec::momentum_density())
+      .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)
-      .conservation_role("conserved");
+      .evolution(Evolution::conserved);
 
   Field total_energy("org.pyquokka.hydro.total_energy_density.cell_average@1");
-  total_energy.dimensions("energy_per_volume")
-      .centering(Centering::cell, "cell_average")
+  total_energy.dimensions(DimensionSpec::energy_density())
+      .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)
-      .conservation_role("conserved");
+      .evolution(Evolution::conserved);
 
   RealParameter gamma("gamma", 5.0 / 3.0);
   RealParameter cfl("cfl", 0.4);

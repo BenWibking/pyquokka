@@ -41,6 +41,34 @@ def test_component_contracts_are_readonly_native_views() -> None:
     with pytest.raises(AttributeError):
         contract.kind = "diagnostic"  # type: ignore[misc]
 
+    hydro_contract = catalog.resolve("org.pyquokka.hydro:euler_hllc").contract
+    semantics_by_id = {s.id: s for s in hydro_contract.semantic_types}
+    density = semantics_by_id["org.pyquokka.hydro.mass_density.cell_average@1"]
+    assert density.value_type == "float64"
+    assert density.scalar_type == "float64"
+    assert density.dimensions == "M*L^-3"
+    assert density.dimension_exponents == {
+        "mass": 1,
+        "length": -3,
+        "time": 0,
+        "temperature": 0,
+        "current": 0,
+    }
+    assert density.layout == "cell"
+    assert density.centering == "cell"
+    assert density.sampling == "cell_average"
+    assert density.evolution == "conserved"
+    assert density.conservation_role == "conserved"
+    assert density.measure == "proper"
+    assert density.frame == "none"
+
+    energy = semantics_by_id[
+        "org.pyquokka.hydro.total_energy_density.cell_average@1"
+    ]
+    assert energy.dimensions == "M*L^-1*T^-2"
+    assert hydro_contract.fields[0].amr_policy == "conservative_cell_average"
+    assert hydro_contract.fields[0].evolution == "conserved"
+
 
 def test_build_identity_versions_the_source_interface_and_plugin_sources() -> None:
     identity = build_identity()

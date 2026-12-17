@@ -895,7 +895,9 @@ void test_contract_sentinel_auditing() {
                             geometry.CellSizeArray(),
                             geometry.ProbLoArray(),
                             geometry.ProbHiArray(),
-                            periodic_gpu};
+                            periodic_gpu,
+                            pyquokka::HierarchyEpoch{1},
+                            pyquokka::StageTimeId{0, 0, 0}};
   TaskContext const source_context{"audit_source",
                                    0,
                                    0.0,
@@ -903,8 +905,17 @@ void test_contract_sentinel_auditing() {
                                    geometry.CellSizeArray(),
                                    geometry.ProbLoArray(),
                                    geometry.ProbHiArray(),
-                                   periodic_gpu};
+                                   periodic_gpu,
+                                   pyquokka::HierarchyEpoch{1},
+                                   pyquokka::StageTimeId{0, 0, 0}};
   RuntimeParameterSpan const empty_params{};
+
+  if (failure_case == "audit_stage_time_mismatch") {
+    TaskContext bad_context = context;
+    bad_context.stage_time = pyquokka::StageTimeId{1, 0, 0};
+    pyquokka::runtime::invoke_operator(flux_binding, state, flux_ptrs, source,
+                                       bad_context, empty_params);
+  }
 
   ScopedContractAudit const enable(true);
   if (failure_case == "audit_timestep_overread") {
@@ -987,7 +998,73 @@ int main(int argc, char **argv) {
     test_ssprk2_stage_execution();
     test_fine_ghost_fill_is_properly_nested();
     auto hierarchy = make_hierarchy();
+    auto const epoch_initial = hierarchy.epoch();
     hierarchy.initialize_from_scratch(0.0);
+    auto const epoch_after_init = hierarchy.epoch();
+    assert(epoch_after_init > epoch_initial);
+    hierarchy.regrid_level(0, 0.0);
+    auto const epoch_after_regrid = hierarchy.epoch();
+    assert(epoch_after_regrid > epoch_after_init);
+    if (failure_case == "stale_hierarchy_epoch") {
+      using pyquokka::compiler::BoundNode;
+      using pyquokka::compiler::NodeOp;
+      pyquokka::compiler::ExecutionPlan stale_plan;
+      stale_plan.bound_nodes = {
+          BoundNode{NodeOp::BeginCoarseStep, -1},
+          BoundNode{NodeOp::ZeroFluxRegister, 0},
+          BoundNode{NodeOp::FillGhosts, 0},
+          BoundNode{NodeOp::Advance,
+                    0,
+                    std::nullopt,
+                    1.0,
+                    false,
+                    std::nullopt,
+                    {operator_invocation(&test_operator_component())}},
+          BoundNode{NodeOp::FillPatch, 1, 0.0},
+          BoundNode{NodeOp::Advance,
+                    1,
+                    std::nullopt,
+                    0.5,
+                    false,
+                    std::nullopt,
+                    {operator_invocation(&test_operator_component())}},
+          BoundNode{NodeOp::CommitFineSubstep, 1},
+          BoundNode{NodeOp::FillPatch, 1, 0.5},
+          BoundNode{NodeOp::Advance,
+                    1,
+                    std::nullopt,
+                    0.5,
+                    false,
+                    std::nullopt,
+                    {operator_invocation(&test_operator_component())}},
+          BoundNode{NodeOp::CommitFineSubstep, 1},
+          BoundNode{NodeOp::Reflux, 0},
+          BoundNode{NodeOp::AverageDown, 0},
+          BoundNode{NodeOp::Diagnostics, -1},
+      };
+      stale_plan.parameters = {
+          {"operator", "cfl", "real", 0.8, std::nullopt},
+          {"operator",
+           "velocity",
+           "real_vector",
+           pyquokka::compiler::Value::Array{1.0},
+           std::nullopt},
+      };
+      pyquokka::runtime::ParameterStore store(stale_plan);
+      std::vector<std::int64_t> steps(2, 0);
+      std::vector<std::int64_t> regrids(2, -1);
+      pyquokka::runtime::StepExecutor executor;
+      pyquokka::runtime::StepCallbacks cb;
+      cb.on_diagnostics =
+          [&](std::vector<pyquokka::compiler::InvocationBinding> const &,
+              pyquokka::runtime::SynchronizedHierarchyView const &view) {
+            assert(view.hierarchy_epoch() == hierarchy.epoch());
+            hierarchy.regrid_level(0, view.time());
+            (void)view.state(0);
+          };
+      (void)executor.execute_coarse_step(stale_plan, hierarchy, store, steps,
+                                         regrids, 0.01, 1, 0.01, cb);
+    }
     assert(hierarchy.level_count() == 2);
     assert(hierarchy.flux_register() != nullptr);
     assert((hierarchy.fine_coarse_bounds() == std::pair{16, 48}));
@@ -1191,7 +1268,9 @@ int main(int argc, char **argv) {
     assert(identity_rejected);
     assert(hierarchy.old_state(0).min(0) == 7.0);
 
+    auto const epoch_before_clear = hierarchy.epoch();
     hierarchy.clear();
+    assert(hierarchy.epoch() > epoch_before_clear);
     assert(hierarchy.level_count() == 0);
     std::filesystem::remove_all(checkpoint_root);
 

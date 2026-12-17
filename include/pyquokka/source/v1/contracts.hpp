@@ -22,8 +22,19 @@
 
 namespace pyquokka::plugin {
 
+using pyquokka::AmrPolicy;
 using pyquokka::Centering;
+using pyquokka::CheckpointPolicy;
+using pyquokka::DimensionSpec;
+using pyquokka::Evolution;
+using pyquokka::Frame;
+using pyquokka::HierarchyEpoch;
+using pyquokka::Layout;
+using pyquokka::Measure;
 using pyquokka::Persistence;
+using pyquokka::Sampling;
+using pyquokka::StageTimeId;
+using pyquokka::ValueType;
 
 enum class ComponentKind : std::uint8_t {
   operator_component,
@@ -66,27 +77,28 @@ class SemanticType {
 public:
   explicit SemanticType(std::string id) : id_(std::move(id)) {}
   [[nodiscard]] std::string const &id() const noexcept { return id_; }
-  [[nodiscard]] std::string const &scalar_type_value() const noexcept {
-    return scalar_type_;
+  [[nodiscard]] ValueType value_type_value() const noexcept {
+    return value_type_;
   }
   [[nodiscard]] std::vector<int> const &shape_value() const noexcept {
     return shape_;
   }
-  [[nodiscard]] std::string const &dimensions_value() const noexcept {
+  [[nodiscard]] DimensionSpec dimensions_value() const noexcept {
     return dimensions_;
   }
+  [[nodiscard]] Layout layout_value() const noexcept { return layout_; }
   [[nodiscard]] Centering centering_value() const noexcept {
-    return centering_;
+    return layout_ == Layout::cell ? Centering::cell : Centering::face;
   }
-  [[nodiscard]] std::string const &sampling_value() const noexcept {
-    return sampling_;
-  }
+  [[nodiscard]] Sampling sampling_value() const noexcept { return sampling_; }
   [[nodiscard]] Persistence persistence_value() const noexcept {
     return persistence_;
   }
-  [[nodiscard]] std::string const &conservation_role_value() const noexcept {
-    return conservation_role_;
+  [[nodiscard]] Evolution evolution_value() const noexcept {
+    return evolution_;
   }
+  [[nodiscard]] Measure measure_value() const noexcept { return measure_; }
+  [[nodiscard]] Frame frame_value() const noexcept { return frame_; }
   [[nodiscard]] Resource resource() const { return Resource(id_); }
   [[nodiscard]] Resource next() const { return Resource("next:" + id_); }
   [[nodiscard]] Resource flux() const { return Resource("flux:" + id_); }
@@ -95,41 +107,56 @@ public:
   }
   operator Resource() const { return resource(); }
 
-  SemanticType &scalar_type(std::string value) {
-    scalar_type_ = std::move(value);
+  SemanticType &value_type(ValueType value) noexcept {
+    value_type_ = value;
     return *this;
   }
   SemanticType &shape(std::initializer_list<int> value) {
     shape_ = value;
     return *this;
   }
-  SemanticType &dimensions(std::string value) {
-    dimensions_ = std::move(value);
+  SemanticType &dimensions(DimensionSpec value) noexcept {
+    dimensions_ = value;
     return *this;
   }
-  SemanticType &centering(Centering value, std::string sampling) {
-    centering_ = value;
-    sampling_ = std::move(sampling);
+  SemanticType &layout(Layout value, Sampling sampling) noexcept {
+    layout_ = value;
+    sampling_ = sampling;
     return *this;
   }
-  SemanticType &persistence(Persistence value) {
+  SemanticType &centering(Centering value, Sampling sampling) noexcept {
+    layout_ = value == Centering::cell ? Layout::cell : Layout::face_vector;
+    sampling_ = sampling;
+    return *this;
+  }
+  SemanticType &persistence(Persistence value) noexcept {
     persistence_ = value;
     return *this;
   }
-  SemanticType &conservation_role(std::string value) {
-    conservation_role_ = std::move(value);
+  SemanticType &evolution(Evolution value) noexcept {
+    evolution_ = value;
+    return *this;
+  }
+  SemanticType &measure(Measure value) noexcept {
+    measure_ = value;
+    return *this;
+  }
+  SemanticType &frame(Frame value) noexcept {
+    frame_ = value;
     return *this;
   }
 
 private:
   std::string id_;
-  std::string scalar_type_ = "float64";
-  std::string dimensions_;
-  std::string sampling_;
-  std::string conservation_role_ = "none";
+  ValueType value_type_ = ValueType::real64;
+  DimensionSpec dimensions_{};
   std::vector<int> shape_;
-  Centering centering_ = Centering::cell;
+  Layout layout_ = Layout::cell;
+  Sampling sampling_ = Sampling::cell_average;
   Persistence persistence_ = Persistence::transient;
+  Evolution evolution_ = Evolution::none;
+  Measure measure_ = Measure::proper;
+  Frame frame_ = Frame::none;
 };
 
 class Capability {
@@ -168,7 +195,8 @@ private:
 class Field {
 public:
   explicit Field(std::string id) : semantic_type_(std::move(id)) {
-    semantic_type_.persistence(Persistence::checkpointed);
+    semantic_type_.persistence(Persistence::checkpointed)
+        .evolution(Evolution::conserved);
   }
   [[nodiscard]] std::string const &id() const noexcept {
     return semantic_type_.id();
@@ -177,11 +205,11 @@ public:
     return semantic_type_;
   }
   [[nodiscard]] int components() const noexcept { return components_; }
-  [[nodiscard]] std::string const &checkpoint_policy_value() const noexcept {
+  [[nodiscard]] CheckpointPolicy checkpoint_policy_value() const noexcept {
     return checkpoint_policy_;
   }
-  [[nodiscard]] std::string const &transfer_policy_value() const noexcept {
-    return transfer_policy_;
+  [[nodiscard]] AmrPolicy amr_policy_value() const noexcept {
+    return amr_policy_;
   }
   [[nodiscard]] Resource resource() const { return semantic_type_.resource(); }
   [[nodiscard]] Resource next() const { return semantic_type_.next(); }
@@ -191,8 +219,8 @@ public:
   }
   operator Resource() const { return resource(); }
 
-  Field &scalar_type(std::string value) {
-    semantic_type_.scalar_type(std::move(value));
+  Field &value_type(ValueType value) noexcept {
+    semantic_type_.value_type(value);
     return *this;
   }
   Field &shape(std::initializer_list<int> value) {
@@ -208,35 +236,47 @@ public:
     components_ = components;
     return *this;
   }
-  Field &dimensions(std::string value) {
-    semantic_type_.dimensions(std::move(value));
+  Field &dimensions(DimensionSpec value) noexcept {
+    semantic_type_.dimensions(value);
     return *this;
   }
-  Field &centering(Centering value, std::string sampling) {
-    semantic_type_.centering(value, std::move(sampling));
+  Field &layout(Layout value, Sampling sampling) noexcept {
+    semantic_type_.layout(value, sampling);
     return *this;
   }
-  Field &persistence(Persistence value) {
+  Field &centering(Centering value, Sampling sampling) noexcept {
+    semantic_type_.centering(value, sampling);
+    return *this;
+  }
+  Field &persistence(Persistence value) noexcept {
     semantic_type_.persistence(value);
     return *this;
   }
-  Field &conservation_role(std::string value) {
-    semantic_type_.conservation_role(std::move(value));
+  Field &evolution(Evolution value) noexcept {
+    semantic_type_.evolution(value);
     return *this;
   }
-  Field &checkpoint_policy(std::string v) {
-    checkpoint_policy_ = std::move(v);
+  Field &measure(Measure value) noexcept {
+    semantic_type_.measure(value);
     return *this;
   }
-  Field &transfer_policy(std::string v) {
-    transfer_policy_ = std::move(v);
+  Field &frame(Frame value) noexcept {
+    semantic_type_.frame(value);
+    return *this;
+  }
+  Field &checkpoint_policy(CheckpointPolicy v) noexcept {
+    checkpoint_policy_ = v;
+    return *this;
+  }
+  Field &amr_policy(AmrPolicy v) noexcept {
+    amr_policy_ = v;
     return *this;
   }
 
 private:
   SemanticType semantic_type_;
-  std::string checkpoint_policy_ = "always";
-  std::string transfer_policy_ = "conservative_cell_average";
+  CheckpointPolicy checkpoint_policy_ = CheckpointPolicy::always;
+  AmrPolicy amr_policy_ = AmrPolicy::conservative_cell_average;
   int components_ = 1;
 };
 

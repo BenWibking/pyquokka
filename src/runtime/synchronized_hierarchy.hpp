@@ -20,10 +20,14 @@ public:
   SynchronizedHierarchyView &
   operator=(SynchronizedHierarchyView const &) = delete;
 
-  int level_count() const { return static_cast<int>(states_.size()); }
+  int level_count() const {
+    check_epoch();
+    return static_cast<int>(states_.size());
+  }
   double time() const { return time_; }
   int coarse_step() const { return coarse_step_; }
   int refinement_ratio() const { return refinement_ratio_; }
+  pyquokka::HierarchyEpoch hierarchy_epoch() const noexcept { return epoch_; }
   amrex::MultiFab const &state(int level) const {
     check_level(level);
     return *states_[level];
@@ -46,8 +50,8 @@ private:
   SynchronizedHierarchyView(AmrHierarchy const &hierarchy, int step,
                             double time, std::vector<std::int64_t> const &level_steps,
                             bool before_coarse_commit)
-      : time_(time), coarse_step_(step),
-        refinement_ratio_(hierarchy.refinement_ratio()),
+      : hierarchy_(&hierarchy), epoch_(hierarchy.epoch()), time_(time),
+        coarse_step_(step), refinement_ratio_(hierarchy.refinement_ratio()),
         fine_coarse_bounds_(hierarchy.fine_coarse_bounds()) {
     if (hierarchy.level_count() == 0 || step < 0 || !std::isfinite(time) ||
         time < 0 ||
@@ -67,12 +71,20 @@ private:
       amrex::Abort("synchronized hierarchy coarse step is inconsistent");
     }
   }
+  void check_epoch() const {
+    if (hierarchy_ == nullptr || hierarchy_->epoch() != epoch_) {
+      amrex::Abort("synchronized hierarchy view epoch is stale");
+    }
+  }
   void check_level(int level) const {
-    if (level < 0 || level >= level_count()) {
+    check_epoch();
+    if (level < 0 || level >= static_cast<int>(states_.size())) {
       amrex::Abort("synchronized hierarchy level is out of range");
     }
   }
 
+  AmrHierarchy const *hierarchy_;
+  pyquokka::HierarchyEpoch epoch_;
   double time_;
   int coarse_step_;
   int refinement_ratio_;

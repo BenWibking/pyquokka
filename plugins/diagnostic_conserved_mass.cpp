@@ -59,10 +59,10 @@ pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
   SemanticType mass("org.pyquokka.test.conserved_mass@1");
-  mass.dimensions("scalar")
-      .centering(Centering::cell, "composite_reduction")
+  mass.dimensions(DimensionSpec::mass_quantity())
+      .centering(Centering::cell, Sampling::composite_reduction)
       .persistence(Persistence::transient)
-      .conservation_role("diagnostic");
+      .evolution(Evolution::none);
   IntegerParameter every("every", 1);
   every.mutable_at("AFTER_COARSE_STEP");
   SemanticTypeParameter field("field");
