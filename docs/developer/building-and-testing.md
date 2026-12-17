@@ -11,7 +11,7 @@ yet, start with [Nix and Lix setup (macOS and Linux)](../nix-setup.md).
 
 | Path | Contents |
 | --- | --- |
-| `include/pyquokka/` | Public C++ headers, including `source/v1/` (source-plugin interface) and host-callable physics functions (`hydro/ideal_gas_hllc.hpp`). |
+| `include/pyquokka/` | Public C++ headers: structured contract types (`contracts.hpp`), typed views (`resolved_view.hpp`), `source/v1/` (source-plugin interface, nominal quantities, typed coordinates), domain constitutive seam (`physics/hydro.hpp`), and host-callable physics functions (`hydro/ideal_gas_hllc.hpp`). |
 | `src/common/` | Shared C++ value types and serialization utilities. |
 | `src/compiler/` | Native Semantic Graph, Resolved Graph, Execution Plan compiler, contract/schedule validators, and canonical hashing. |
 | `src/runtime/` | `AmrHierarchy`, `RunSession`, flux registers, checkpoint/restart, parameter store, diagnostics, and logging. |
@@ -61,6 +61,11 @@ cmake --build --preset all-tests
 ctest --preset all-release
 ```
 
+This runs the native compiler-contract, plugin-authoring, execution-runtime,
+hydro, abort/MPI-abort, contract-audit, and `zero-overhead-codegen` checks for
+both 1D and 2D. (Native C++ tests compile with `-UNDEBUG`, so debug contract
+sentinel auditing is enabled automatically.)
+
 For a single dimension (for example, 2D debug):
 
 ```bash
@@ -68,6 +73,10 @@ cmake --preset 2d-debug
 cmake --build --preset 2d-debug --target pyquokka_cpp_tests
 ctest --preset 2d-debug
 ```
+
+To enable NaN contract sentinel auditing during release-build Python tests or
+CLI runs, set `PYQUOKKA_AUDIT_CONTRACTS=1` in the environment (also exercised
+directly in `tests/test_hydro.py::test_stock_operators_pass_contract_audit`).
 
 ### Python unit and Hypothesis property tests
 
@@ -150,9 +159,9 @@ the [PR checklist](https://github.com/BenWibking/pyquokka/blob/main/.github/pull
 - **Report exact verification coverage:** State the dimensions, MPI rank counts,
   and AMR/regridding configurations you actually ran, along with any gaps.
 - **Flag Execution Plan or restart-identity changes:** Any change to canonical
-  serialization, source-interface headers, or compiled plugin sources—including
-  **comments** in `plugins/*.cpp`—changes the build identity and invalidates
-  existing checkpoints.
+  serialization, public headers under `include/pyquokka/`, or compiled plugin
+  sources—including **comments** in `plugins/*.cpp`—changes the build identity
+  and invalidates existing checkpoints.
 - **Obtain domain-expert review for numerical changes:** Property tests and
   independent accuracy/convergence checks are mandatory for every added or
   modified physics operator (see

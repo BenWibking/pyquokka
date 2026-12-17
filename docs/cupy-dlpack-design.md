@@ -4,9 +4,10 @@
 > accepted specification and does not describe PyQuokka's current compiler,
 > bindings, or runtime. Authoritative behavior is documented in
 > [Architecture](architecture.md), [Domain vocabulary](developer/glossary.md),
-> [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md), and
-> [ADR 0002](adr/0002-bounded-amr-subcycles.md). Production GPU execution and
-> 3D builds remain deferred in the current prototype.
+> [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md),
+> [ADR 0002](adr/0002-bounded-amr-subcycles.md), and
+> [ADR 0003](adr/0003-stronger-physics-contracts.md). Production GPU execution
+> and 3D builds remain deferred in the current prototype.
 
 This document proposes integrating **CuPy** and **DLPack** across PyQuokka's
 `nanobind` C++/Python boundary so user case files can run JIT-compiled and

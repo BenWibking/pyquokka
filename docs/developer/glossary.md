@@ -44,9 +44,25 @@ predictor.
 : A runtime-created version of the conserved Fields together with the time and
 affine coefficients needed to evaluate and combine a Method-of-Lines Operator.
 
+**Canonical Physical Quantity**
+: A nominally identified physical value (`Quantity<Meaning, Measure>`) whose
+meaning, measure, and frame are part of its compile-time contract at callback
+and constitutive boundaries. Equal scalar representations do not make two
+Canonical Physical Quantities interchangeable.
+
+**Lifecycle Predicate**
+: A plan-visible fact that must hold before an operation may execute or that an
+operation establishes, such as `GhostsValid`, `CandidateValidated`,
+`HierarchySynchronized`, or `CommittedStepStart`.
+
+**Hierarchy Epoch**
+: The identity of one hierarchy layout and ownership generation. Regridding
+advances the Hierarchy Epoch and invalidates views and attachments from earlier
+generations.
+
 **Execution Plan**
-: The authoritative ordered form containing resolved storage, invocations, and
-AMR lifecycle operations.
+: The authoritative ordered form containing resolved storage, per-axis ghost
+requirements, invocations, Lifecycle Predicates, and AMR lifecycle operations.
 
 ## Relationships
 
@@ -61,8 +77,13 @@ AMR lifecycle operations.
   contributes a **Local Source**.
 - A **Local Source** Task has zero spatial footprint and requires explicit
   physical-source authority.
+- Physics callbacks bind typed views over **Canonical Physical Quantities**
+  through a single typed registration builder rather than untyped view lookups.
+- The compiler validates **Lifecycle Predicates** and per-resource, per-axis
+  stencils when lowering **Tasks** into one **Execution Plan**.
 - The stage update is the sole creator of a Field's next **Resource**.
-- The compiler lowers **Tasks** into one **Execution Plan**.
+- Regridding advances the **Hierarchy Epoch**, invalidating stale synchronized
+  hierarchy views.
 
 ## Vocabulary hygiene
 
@@ -73,8 +94,7 @@ AMR lifecycle operations.
 - **Flagged ambiguity (`field`):** "field" previously meant only a storage
   schema; it now always means the combined semantic and storage declaration.
 - **Provisional terms in proposals:** Terms introduced inside the unaccepted
-  [Design Proposals](proposals.md) (such as `Local Update`, `Evolution
-  Partition`, `Level Interval`, `Level Step`, `Canonical Physical Quantity`,
-  `Effect Signature`, `Lifecycle Predicate`, `Hierarchy Epoch`) are
+  parts of [Design Proposals](proposals.md) (such as `Local Update`, `Evolution
+  Partition`, `Level Interval`, `Level Step`, `Effect Signature`) are
   **provisional** and are not yet part of `CONTEXT.md` or the implemented
   interface.

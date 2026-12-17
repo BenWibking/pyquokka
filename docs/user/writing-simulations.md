@@ -181,9 +181,10 @@ Inside the callback:
 - `ctx.blocks(include_ghosts=False)`: yields local `AMReXBlock` views for the
   valid cells owned by the current MPI rank (`include_ghosts=True` is rejected;
   the runtime fills ghost cells).
-- `block.array`: writable NumPy view of the block's valid cells. Its trailing
-  dimension is the number of Field components (1 for scalar Fields, 3 for
-  `hydro.momentum`).
+- `block.array`: writable NumPy view of the block's valid cells. Scalar Fields
+  have spatial shape only (`(nx,)` in 1D, `(nx, ny)` in 2D); multi-component
+  Fields append the component axis (for example, `(nx, 3)` in 1D or
+  `(nx, ny, 3)` in 2D for `hydro.momentum`).
 - `block.cell_centers(direction)`: 1D cell-center coordinates along axis
   `direction` (`0` for x, `1` for y), reshaped to broadcast cleanly against
   `block.array`.
@@ -207,7 +208,8 @@ def initialize_momentum(ctx):
 
 > **Callback-scoped leases:** Views returned by `ctx.blocks()` are leased only
 > for the duration of the callback. Retaining `block`, `block.array`, or `ctx`
-> and accessing it after the callback returns raises `LeaseExpiredError`.
+> and accessing it after the callback returns raises
+> `pyquokka.errors.LeaseExpiredError`.
 
 ## Refinement policies
 

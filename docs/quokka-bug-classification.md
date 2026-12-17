@@ -5,7 +5,8 @@ This document classifies real correctness bugs fixed in
 (**2025-06-16 through 2026-12-16**, spanning 772 commits on `development`) and
 maps them onto the bug classes targeted by PyQuokka's implemented architecture
 ([Architecture](architecture.md),
-[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md)) and its
+[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md),
+[ADR 0003](adr/0003-stronger-physics-contracts.md)) and its remaining
 unaccepted contract proposals
 ([Proposal: Stronger physics contracts](stronger-physics-contracts-design.md),
 [Proposal: Heterogeneous physics execution](physics-execution-design.md)).
@@ -33,10 +34,10 @@ property-based testing, convergence tests, and standalone kernel tests.
 
 | Bug class | Representative Quokka commits (2025-06 – 2026-12) | Root pattern | PyQuokka status |
 | --- | --- | --- | --- |
-| **1. Canonical physical quantities** | `#1420`, `#1481`, `#1629`, `#1635`, `#1886`, `#1960`, `#2044`, `#2157`, `#2158` | Raw `Real` / packed indices allow forgetting $E_\mathrm{mag}$ in energy recovery, mixing time points with durations, or mixing grid and particle frames. | **Partial:** `Field` separates semantic identity from storage, but callbacks still pass raw scalars; nominal `Quantity` types and authoritative conversions are proposed. |
-| **2. Schema-complete update effects** | `#1658`, `#1708`, `#1900`, `#1940`, `#1977`, `#2084`, `#2242`, `#2273`, `#2317` | Adding a physics component or scalar leaves transport, BCs, exchanges, CFL checks, initializers, or FOFC fallbacks silently incomplete. | **Partial:** `Transport Flux` vs. `Local Source` separation and contribution isolation are implemented; schema-complete `Effect Signature`s, `CarryPolicy`, exchanges, and fallback substitutability are proposed. |
-| **3. Lifecycle, staging, epochs, and restart** | `#1343`, `#1631`, `#1649`, `#1703`, `#1894`, `#1961`, `#2032`, `#2089`, `#2241`, `#2327` | Wrong stage time on face fields, missing admissibility/regrid ordering, detached post-regrid particle layouts, retry rollback leaks, and ghost/param drift on restart. | **Strong foundation:** runtime owns stage times, synchronized read views, side-effect-free plotfiles, and exact restart provenance; lifecycle predicates, `Hierarchy Epoch` tokens, and transactional retry are proposed. |
-| **4. Spatial layout, ghosts, and MPI** | `#1227`, `#1263`, `#1278`, `#1589`, `#1657`, `#1660`, `#1764`, `#1775`, `#1825`, `#1964`, `#2146` | Ad-hoc packed layouts, wrong axis/sign offsets on faces/edges/projections, uninitialized scratch or boundary ghosts, stream races, and rank-local MPI results. | **Partial:** packed offsets are hidden and scalar ghost widths are inferred (not yet runtime-audited); axis-typed layouts, per-resource stencils, and typed `HierarchyReduction` are proposed. |
+| **1. Canonical physical quantities** | `#1420`, `#1481`, `#1629`, `#1635`, `#1886`, `#1960`, `#2044`, `#2157`, `#2158` | Raw `Real` / packed indices allow forgetting $E_\mathrm{mag}$ in energy recovery, mixing time points with durations, or mixing grid and particle frames. | **Core implemented ([ADR 0003](adr/0003-stronger-physics-contracts.md)):** nominal `Quantity`/`Vec3Quantity` (`hydro::{Density, Momentum, TotalEnergy, InternalEnergy, Pressure}`, `AbsoluteTime`/`Duration`, `GridVelocity`/`ParticleVelocity`) and authoritative hydro conversions (`recover_internal_energy`, `ideal_gas_pressure`) are implemented; MHD (`mhd::TotalEnergy`), comoving adapters, and particle consumers remain deferred. |
+| **2. Schema-complete update effects** | `#1658`, `#1708`, `#1900`, `#1940`, `#1977`, `#2084`, `#2242`, `#2273`, `#2317` | Adding a physics component or scalar leaves transport, BCs, exchanges, CFL checks, initializers, or FOFC fallbacks silently incomplete. | **Partial ([ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md), [ADR 0003](adr/0003-stronger-physics-contracts.md)):** `Transport Flux` vs. `Local Source` separation, contribution isolation, and non-default-constructible fixed-arity effect bundles (`EulerFaceFlux`, `FluxOf<T>`, `RateOf<T>`) are implemented; schema-expanded `Effect Signature`s, `CarryPolicy`, exchanges, and fallback substitutability remain proposed. |
+| **3. Lifecycle, staging, epochs, and restart** | `#1343`, `#1631`, `#1649`, `#1703`, `#1894`, `#1961`, `#2032`, `#2089`, `#2241`, `#2327` | Wrong stage time on face fields, missing admissibility/regrid ordering, detached post-regrid particle layouts, retry rollback leaks, and ghost/param drift on restart. | **Core implemented ([ADR 0003](adr/0003-stronger-physics-contracts.md)):** runtime owns stage times (`StageTimeId`), plan-visible `Lifecycle Predicate`s (`GhostsValid`, `CandidateValidated`, `HierarchySynchronized`, `CommittedStepStart`), `HierarchyEpoch`-checked synchronized read views, side-effect-free plotfiles, and exact restart provenance; transactional retry and particle/potential attachment predicates remain proposed. |
+| **4. Spatial layout, ghosts, and MPI** | `#1227`, `#1263`, `#1278`, `#1589`, `#1657`, `#1660`, `#1764`, `#1775`, `#1825`, `#1964`, `#2146` | Ad-hoc packed layouts, wrong axis/sign offsets on faces/edges/projections, uninitialized scratch or boundary ghosts, stream races, and rank-local MPI results. | **Core implemented ([ADR 0003](adr/0003-stronger-physics-contracts.md)):** packed offsets are hidden behind `typed_task` views (`CellReadView`, axis-typed `FaceFluxView`/`DirectionalFluxView`), per-resource per-axis `Stencil`s lower to `ghost_axes`, debug/opt-in NaN contract auditing (`PYQUOKKA_AUDIT_CONTRACTS=1`) checks ghost/output boundaries, `GlobalCellIndex`/`LocalCellIndex` separate index spaces, and `DiagnosticInvocation` enforces `HierarchyReduction`/`IoProcessorResult`; face/edge evolved state views remain proposed for MHD. |
 | **5. Numerical & algorithmic defects (outside contracts)** | `#1372`, `#1485`, `#1720`, `#1875`, `#1997`, `#2085`, `#2246`, `#2338` | Wrong coefficients/formulas, EOS or weak-$B$ degeneracies, floating-point non-associativity breaking symmetry, and broken IEEE 754 NaN checks. | **Testing boundary:** contracts cannot prevent these; PyQuokka relies on Hypothesis property tests, FPE traps, symmetry/equivariance tests, and kernel unit tests. |
 
 ---
@@ -169,13 +170,14 @@ validity across regrids, atomic commit/rollback, and restart compatibility.
 ### Lessons for PyQuokka
 
 - **What PyQuokka already prevents today:**
-  - `RunSession` owns `Runge-Kutta Stage` creation and time bindings centrally, so plugins never pass raw `time` or `time + dt` arguments to `FillPatch`.
-  - Plotfiles, diagnostics, and checkpoints consume a borrowed, read-only `SynchronizedHierarchyView` that never mutates state or fills ghosts (`#1894`-style side-effect coupling is impossible).
+  - `RunSession` owns `Runge-Kutta Stage` creation and `StageTimeId` bindings centrally, so plugins never pass raw `time` or `time + dt` arguments to `FillPatch`.
+  - Schedule validation enforces plan-visible `Lifecycle Predicate`s (`GhostsValid`, `CandidateValidated`, `HierarchySynchronized`, `CommittedStepStart`).
+  - Plotfiles, diagnostics, and checkpoints consume a borrowed, read-only, `HierarchyEpoch`-checked `SynchronizedHierarchyView` that aborts if accessed after regridding and never mutates state or fills ghosts (`#1894`-style side-effect coupling is impossible).
   - Checkpoint verification checks build identity, canonical `Execution Plan` (including `max_level` and every parameter), and steering history *before* reading `Field` data (`#1649`, `#2032`).
 - **What must co-land in vertical slices with MHD, particles, or retry:**
   - Bind cell- and face-centered stage inputs to a single stage-time identity (`#1703`).
-  - Express `Admissible` and post-regrid potential/attachment preconditions as explicit plan-checked `Lifecycle Predicate`s and `Hierarchy Epoch` tokens (`#1631`, `#2089`, `#2327`).
-  - Drive regridding from per-`Field` `AmrPolicy` (so face-centered fields always preserve fine coverage via divergence-preserving two-level fill, `#2241`).
+  - Extend `Lifecycle Predicate`s and `HierarchyEpoch` enforcement to `Admissible`, post-regrid potential recalculation, and particle container attachments (`#1631`, `#2089`, `#2327`).
+  - Drive regridding from per-`Field` `AmrPolicy` (already a structured enum on `Field`, so face-centered fields will preserve fine coverage via divergence-preserving two-level fill, `#2241`).
   - Keep retry strictly transactional on private candidates, committing flux-register and particle updates only on `Level Step` acceptance (`#1343`).
 
 ---
@@ -207,18 +209,22 @@ hierarchy-global parallel reductions.
 
 ### Lessons for PyQuokka
 
-- **Hide packed layout completely.** PyQuokka's `Field` handles and `ResolvedView`
-  already prevent `#1278`-style component-offset collisions between physics
-  modules.
-- **Audit declared footprints in debug runs.** PyQuokka derives ghost width from
-  declared footprints, but as [`RISKS.md`](https://github.com/BenWibking/pyquokka/blob/main/RISKS.md#4-declared-contracts-are-not-checked-against-what-kernels-do)
-  notes, nothing yet checks that a kernel stays within its declared footprint or
-  initialized box; poisoning out-of-footprint ghosts and scratch regions with
-  NaN in debug tests would catch `#1825` and `#1660` immediately.
-- **Type spatial axes and hierarchy reductions.** Axis-tagged
-  `Face<Axis>`/`Edge<Axis, Axis>` views, explicit initialized-vs-scratch region
-  types, and runtime-owned `HierarchyReduction` / `IoProcessorResult` types
-  prevent `#1964`, `#1764`, and `#2146`-class mistakes.
+- **Hide packed layout completely.** PyQuokka's `Field` handles, `typed_task`
+  bindings, and concrete typed views (`CellReadView`, `FaceFluxView`,
+  `DirectionalFluxView`, `CellRateView`) prevent `#1278`-style component-offset
+  collisions between physics modules.
+- **Audit declared footprints in debug runs (implemented in [ADR 0003](adr/0003-stronger-physics-contracts.md)).**
+  PyQuokka derives per-axis ghost widths (`ghost_axes`) from per-resource
+  `Stencil`s, and debug builds (`!NDEBUG`) or release runs with
+  `PYQUOKKA_AUDIT_CONTRACTS=1` poison out-of-footprint read ghosts, undeclared
+  read components, and output contribution buffers with a quiet-NaN sentinel—catching
+  `#1825` and `#1660`-style uninitialized/overread bugs immediately.
+- **Type spatial axes, coordinates, and hierarchy reductions.** Axis-tagged
+  `FaceFluxView<FluxT, Axis>` / `DirectionalFluxView`, `for_each_axis`, typed
+  `GlobalCellIndex`/`LocalCellIndex`/`BoxCoordinates`/`LevelGeometry`, and
+  runtime-owned `HierarchyReduction` / `IoProcessorResult` diagnostic results
+  are implemented (`#1964`, `#1764`, `#2146`); face/edge evolved-field read
+  views (`FaceReadView`, `EdgeReadView`) will co-land with MHD.
 - **Exercise multi-box, multi-rank, and transpose/symmetry invariants in CI.**
   Single-box CPU runs miss `#1263` (multi-box GPU stream races), `#1964` (2D
   point-reflection asymmetry), `#1764` (non-`z` axis bugs), and `#2146`

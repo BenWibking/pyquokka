@@ -583,7 +583,7 @@ arbitrarily grow it.
   read's declared footprint (and stock components poison uninitialized
   plugin-private reconstruction scratch boxes) with `NaN` before invocation and
   checks that no `NaN` propagates into valid outputs (mitigating
-  [`RISKS.md`](https://github.com/BenWibking/pyquokka/blob/main/RISKS.md#4-declared-contracts-are-not-checked-against-what-kernels-do)).
+  [`RISKS.md`](https://github.com/BenWibking/pyquokka/blob/main/RISKS.md#4-declared-contracts-are-only-runtime-audited-when-enabled)).
 - **Direction and sign mistakes** in stencil offsets inside a kernel (such as
   straddling the wrong transverse face in EMF averaging) remain outside static
   layout types and are caught by **Hypothesis transpose, reflection, and

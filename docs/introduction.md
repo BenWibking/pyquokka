@@ -30,7 +30,7 @@ This documentation is split into three parts:
 | --- | --- | --- |
 | **Simulation users** | [User Guide — Quick start](user/quickstart.md) | Installing locally with Nix/Lix or running on HPC via Apptainer, writing Python simulation cases, built-in physics components, CLI commands, plotfiles, and checkpoint/restart. |
 | **Contributors & plugin authors** | [Developer Guide — Architecture](architecture.md) | Compiler stages, runtime ownership boundaries, [domain vocabulary](developer/glossary.md), comparison with Quokka/Uintah/Parthenon, building & testing, authoring C++ source plugins, and accepted ADRs. |
-| **Architecture reviewers** | [Design Proposals](developer/proposals.md) | Unaccepted proposals for future capabilities (heterogeneous execution, Local Updates, stronger compile-time contracts). These are **not** specifications and do not describe current behavior. |
+| **Architecture reviewers** | [Design Proposals](developer/proposals.md) | Proposals for future capabilities (heterogeneous execution, Local Updates, CuPy/DLPack GPU callbacks, and remaining physics-contract vertical slices beyond [ADR 0003](adr/0003-stronger-physics-contracts.md)). Unaccepted proposals are **not** specifications and do not describe current behavior. |
 
 ## Current prototype scope
 

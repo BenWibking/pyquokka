@@ -3,8 +3,10 @@
 > **Status: Proposal for review (not implemented).** This document proposes a
 > possible next architecture step for PyQuokka's native physics execution. It is
 > **not** an accepted specification and does not describe the current source
-> interface. Accepted behavior is documented in [Architecture](architecture.md)
-> and [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md).
+> interface. Accepted behavior is documented in [Architecture](architecture.md),
+> [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md),
+> [ADR 0002](adr/0002-bounded-amr-subcycles.md), and
+> [ADR 0003](adr/0003-stronger-physics-contracts.md).
 
 The proposal addresses three limitations of the prototype:
 
