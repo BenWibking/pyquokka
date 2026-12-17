@@ -1,0 +1,81 @@
+// ABOUTME: Canonical kernel pairs comparing raw amrex::Real / Array4 vs.
+// ABOUTME: nominal Quantity and typed view wrappers under -O2 optimization.
+#include <pyquokka/physics/hydro.hpp>
+#include <pyquokka/resolved_view.hpp>
+
+#include <cmath>
+
+extern "C" void raw_hydro_pressure_kernel(amrex::Real const *__restrict rho,
+                                          amrex::Real const *__restrict mx,
+                                          amrex::Real const *__restrict my,
+                                          amrex::Real const *__restrict mz,
+                                          amrex::Real const *__restrict etot,
+                                          amrex::Real gamma, int count,
+                                          amrex::Real *__restrict out) noexcept {
+  for (int i = 0; i < count; ++i) {
+    amrex::Real const d = rho[i];
+    amrex::Real const e = etot[i];
+    if (!(d > 0.0) || !std::isfinite(d) || !std::isfinite(e)) {
+      out[i] = -1.0;
+      continue;
+    }
+    amrex::GpuArray<amrex::Real, 3> const mom{mx[i], my[i], mz[i]};
+    amrex::Real const eint = e - 0.5 * pyquokka::hydro::squared_norm(mom) / d;
+    if (!(eint > 0.0) || !std::isfinite(eint) ||
+        !pyquokka::hydro::valid_gamma(gamma)) {
+      out[i] = -1.0;
+      continue;
+    }
+    amrex::Real const p = (gamma - 1.0) * eint;
+    out[i] = (p > 0.0 && std::isfinite(p)) ? p : -1.0;
+  }
+}
+
+extern "C" void typed_hydro_pressure_kernel(
+    amrex::Real const *__restrict rho, amrex::Real const *__restrict mx,
+    amrex::Real const *__restrict my, amrex::Real const *__restrict mz,
+    amrex::Real const *__restrict etot, amrex::Real gamma, int count,
+    amrex::Real *__restrict out) noexcept {
+  for (int i = 0; i < count; ++i) {
+    auto const d =
+        pyquokka::QuantityAccess::make<pyquokka::hydro::Density>(rho[i]);
+    auto const m = pyquokka::QuantityAccess::make<pyquokka::hydro::Momentum>(
+        amrex::GpuArray<amrex::Real, 3>{mx[i], my[i], mz[i]});
+    auto const e =
+        pyquokka::QuantityAccess::make<pyquokka::hydro::TotalEnergy>(etot[i]);
+    auto const eint = pyquokka::hydro::recover_internal_energy(e, m, d);
+    if (!eint.ok()) {
+      out[i] = -1.0;
+      continue;
+    }
+    auto const p =
+        pyquokka::hydro::ideal_gas_pressure(d, eint.value_unchecked(), gamma);
+    out[i] = p.ok() ? p.value_unchecked().raw() : -1.0;
+  }
+}
+
+extern "C" void raw_flux_view_kernel(amrex::Array4<amrex::Real const> state,
+                                     amrex::Array4<amrex::Real> flux,
+                                     amrex::Real speed, int lo,
+                                     int hi) noexcept {
+  int const shift = speed >= 0.0 ? -1 : 0;
+  for (int i = lo; i <= hi; ++i) {
+    flux(i, 0, 0, 0) = speed * state(i + shift, 0, 0, 0);
+  }
+}
+
+extern "C" void typed_flux_view_kernel(
+    pyquokka::CellReadView<pyquokka::hydro::Density> state,
+    pyquokka::FaceFluxView<pyquokka::FluxOf<pyquokka::hydro::Density>,
+                           pyquokka::Axis::x>
+        flux,
+    amrex::Real speed, int lo, int hi) noexcept {
+  int const shift = speed >= 0.0 ? -1 : 0;
+  for (int i = lo; i <= hi; ++i) {
+    auto const upwind = state.at(i + shift, 0, 0);
+    flux.store(
+        i, 0, 0,
+        pyquokka::FluxOf<pyquokka::hydro::Density>::from_raw(
+            speed * upwind.raw()));
+  }
+}

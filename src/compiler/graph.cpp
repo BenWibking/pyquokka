@@ -11,7 +11,8 @@ namespace pyquokka::compiler {
 
 CompiledPlan compile(CompileInput const &input) {
   auto const validated = detail::validate_contracts(input);
-  auto storage = detail::plan_storage(input.components, validated.fields);
+  auto storage =
+      detail::plan_storage(input.components, validated.fields, input.dimension);
   detail::validate_schedule(input.integrator_nodes, input.components,
                             input.mesh);
 
@@ -119,7 +120,8 @@ CompiledPlan compile(CompileInput const &input) {
   ExecutionPlan execution{0, input.mesh, std::move(storage),
                           std::move(runtime_parameters)};
   execution.bound_nodes =
-      bind_nodes(input.integrator_nodes, input.components, execution.storage);
+      bind_nodes(input.integrator_nodes, input.components, execution.storage,
+                 input.dimension);
   return CompiledPlan{SemanticGraph{std::move(semantic)}, std::move(resolved),
                       std::move(execution)};
 }

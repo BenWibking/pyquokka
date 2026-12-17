@@ -1,8 +1,15 @@
 # Proposal: Stronger physics contracts
 
-> **Status: Proposal for review (not implemented).** This document is **not** an
-> accepted specification and does not describe the current source interface. It
-> extends the direction proposed in
+> **Status: Core framework accepted and implemented ([ADR 0003](adr/0003-stronger-physics-contracts.md)); future physics vertical slices remain proposed.**
+> The core framework and Euler-hydro vertical slice (structured metadata,
+> `HierarchyEpoch`/`StageTimeId`, minimal nominal quantities, typed task
+> registration & views, per-resource per-axis stencils, plan-visible lifecycle
+> predicates, runtime-owned diagnostic reductions, and debug NaN sentinel
+> auditing) are accepted in [ADR 0003](adr/0003-stronger-physics-contracts.md)
+> and implemented. Phase 3 and Phase 5 extensions (effect signatures,
+> `EnergyFamily`, `CarryPolicy`, MHD, passive scalars, retry, particles, and
+> cosmology) remain proposed for vertical-slice co-landing with their concrete
+> physics consumers. This document extends
 > [Proposal: Heterogeneous physics execution](physics-execution-design.md),
 > retains [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md)'s
 > distinction between a Transport Flux and a Local Source, and retains the

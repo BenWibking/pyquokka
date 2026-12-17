@@ -122,7 +122,13 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
                   result.flux_contribute_authority);
     append_unique(task.source_contributions_list(),
                   result.source_contribute_authority);
-    result.tasks.push_back({task.id(), task.reads_list(), task.creates_list(),
+    std::vector<compiler::ReadStencilContract> read_stencils;
+    read_stencils.reserve(task.read_stencils().size());
+    for (auto const &entry : task.read_stencils()) {
+      read_stencils.push_back({entry.resource, entry.stencil});
+    }
+    result.tasks.push_back({task.id(), task.reads_list(),
+                            std::move(read_stencils), task.creates_list(),
                             task.flux_contributions_list(),
                             task.source_contributions_list(),
                             task.footprint_lower(), task.footprint_upper(),

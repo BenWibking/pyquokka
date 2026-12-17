@@ -342,4 +342,134 @@ int main() {
       pyquokka::AmrPolicy::divergence_preserving;
   expect_contract_failure(std::move(unsupported_amr_policy),
                           "does not implement field policy");
+
+  // Per-resource, per-axis stencil validation and storage derivation:
+  {
+    auto input = local_source_input();
+    auto &contract = input.components[0].contract;
+    constexpr char second_field_id[] = "test.second.cell_average@1";
+    auto second_desc = contract.semantic_types[0];
+    second_desc.id = second_field_id;
+    auto second_field = contract.fields[0];
+    second_field.semantic_type_id = second_field_id;
+    contract.semantic_types.push_back(second_desc);
+    contract.fields.push_back(second_field);
+    contract.owns.push_back(second_field_id);
+    contract.provides.push_back(std::string("field:") + second_field_id);
+    contract.provides[1] = std::string("flux:") + field_id;
+    contract.source_contribute_authority.clear();
+    contract.flux_contribute_authority.push_back(std::string("flux:") +
+                                                 field_id);
+    contract.tasks[0].source_contributions.clear();
+    contract.tasks[0].flux_contributions.push_back(std::string("flux:") +
+                                                   field_id);
+    contract.tasks[0].reads.push_back(second_field_id);
+#if PYQUOKKA_SPACEDIM == 1
+    auto const field_stencil = pyquokka::Stencil::cells({{-2, 2}});
+#else
+    auto const field_stencil = pyquokka::Stencil::cells({{-2, 2}, {-1, 1}});
+#endif
+    contract.tasks[0].read_stencils = {
+        {field_id, field_stencil},
+        {second_field_id, pyquokka::Stencil::zero()},
+    };
+    input.initial_conditions.emplace(second_field_id, "test.initialize");
+    input.mesh.max_level = 0;
+    input.integrator_nodes = {
+        node(0, NodeOp::BeginCoarseStep),
+        node(1, NodeOp::FillGhosts),
+        node(2, NodeOp::Advance),
+        node(3, NodeOp::Diagnostics),
+        node(4, NodeOp::SteeringSafePoint),
+        node(5, NodeOp::OptionalCheckpoint),
+        node(6, NodeOp::CommitCoarseStep),
+    };
+    auto compiled_stencils = compile(input);
+    auto find_storage = [&](std::string const &id) -> StorageBinding const & {
+      for (auto const &s : compiled_stencils.execution_plan.storage) {
+        if (s.semantic_type_id == id) {
+          return s;
+        }
+      }
+      assert(false && "missing storage binding");
+      return compiled_stencils.execution_plan.storage[0];
+    };
+    auto const &primary_storage = find_storage(field_id);
+    auto const &secondary_storage = find_storage(second_field_id);
+    assert(primary_storage.ghost_cells == 2);
+    assert(secondary_storage.ghost_cells == 0);
+#if PYQUOKKA_SPACEDIM == 1
+    assert((primary_storage.ghost_axes == std::vector<int>{2}));
+    assert((secondary_storage.ghost_axes == std::vector<int>{0}));
+#else
+    assert((primary_storage.ghost_axes == std::vector<int>{2, 1}));
+    assert((secondary_storage.ghost_axes == std::vector<int>{0, 0}));
+#endif
+    auto const &adv_inv =
+        compiled_stencils.execution_plan.bound_nodes[2].invocations[0];
+    assert(adv_inv.reads[0].ghost_axes == primary_storage.ghost_axes);
+    assert(adv_inv.reads[1].ghost_axes == secondary_storage.ghost_axes);
+  }
+
+  auto invalid_stencil_range = local_source_input();
+  invalid_stencil_range.components[0].contract.tasks[0].read_stencils = {
+      {field_id, pyquokka::Stencil::cells({{1, -1}})}};
+  expect_contract_failure(std::move(invalid_stencil_range),
+                          "invalid stencil range");
+
+  auto inactive_axis_stencil = local_source_input();
+  inactive_axis_stencil.components[0].contract.tasks[0].read_stencils = {
+      {field_id, pyquokka::Stencil::cells({{0, 0}, {0, 0}, {-1, 1}})}};
+  expect_contract_failure(std::move(inactive_axis_stencil),
+                          "stencil on an inactive axis");
+
+  auto nonzero_source_stencil = local_source_input();
+  nonzero_source_stencil.components[0].contract.tasks[0].read_stencils = {
+      {field_id, pyquokka::Stencil::cells({{-1, 1}})}};
+  expect_contract_failure(std::move(nonzero_source_stencil),
+                          "zero-width spatial footprint");
+
+  // Plan-visible lifecycle predicate tests:
+  {
+    auto const &bound = compiled.execution_plan.bound_nodes;
+    assert((bound[1].establishes_predicates ==
+            std::vector<std::string>{"GhostsValid(level=0)"}));
+    assert((bound[2].requires_predicates ==
+            std::vector<std::string>{"GhostsValid(level=0)"}));
+    assert((bound[2].establishes_predicates ==
+            std::vector<std::string>{"CandidateValidated(level=0)"}));
+    assert((bound[3].requires_predicates ==
+            std::vector<std::string>{"CandidateValidated(level=0)"}));
+    assert((bound[3].establishes_predicates ==
+            std::vector<std::string>{"GhostsValid(level=1)"}));
+    assert((bound[7].requires_predicates ==
+            std::vector<std::string>{"CandidateValidated(level=0)",
+                                     "HierarchySynchronized"}));
+  }
+
+  auto advance_without_ghosts = local_source_input();
+  advance_without_ghosts.integrator_nodes.erase(
+      advance_without_ghosts.integrator_nodes.begin() + 1);
+  expect_graph_failure(std::move(advance_without_ghosts),
+                       "requires GhostsValid before stage 0");
+
+  auto regrid_invalidates_ghosts = local_source_input();
+  regrid_invalidates_ghosts.integrator_nodes.insert(
+      regrid_invalidates_ghosts.integrator_nodes.begin() + 2,
+      node(2, NodeOp::MaybeRegrid, 0));
+  expect_graph_failure(std::move(regrid_invalidates_ghosts),
+                       "requires GhostsValid before stage 0");
+
+  auto fill_patch_before_coarse_advance = local_source_input();
+  std::swap(fill_patch_before_coarse_advance.integrator_nodes[2],
+            fill_patch_before_coarse_advance.integrator_nodes[3]);
+  expect_graph_failure(std::move(fill_patch_before_coarse_advance),
+                       "requires CandidateValidated on parent level 0");
+
+  auto commit_without_advance = local_source_input();
+  commit_without_advance.integrator_nodes.insert(
+      commit_without_advance.integrator_nodes.begin() + 6,
+      node(6, NodeOp::CommitFineSubstep, 1));
+  expect_graph_failure(std::move(commit_without_advance),
+                       "CommitFineSubstep on level 1 requires CandidateValidated");
 }

@@ -20,6 +20,8 @@ static_assert(PYQUOKKA_SOURCE_INTERFACE_VERSION == 1,
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -33,16 +35,46 @@ void register_compiled_plugin(plugin::Plugin (*factory)()) noexcept;
 
 namespace pyquokka::plugin {
 
+struct ReadStencil {
+  std::string resource;
+  Stencil stencil;
+
+  bool operator==(ReadStencil const &) const = default;
+};
+
 class Task {
 public:
   explicit Task(std::string id) : id_(std::move(id)) {}
 
   Task &reads(std::initializer_list<Resource> v) {
-    append(reads_, v);
+    for (auto const &x : v) {
+      reads_.push_back(x.wire_name());
+      read_stencils_.push_back(
+          {x.wire_name(),
+           isotropic_stencil(footprint_lower_, footprint_upper_)});
+      explicit_stencil_.push_back(false);
+    }
     return *this;
   }
   Task &reads(std::initializer_list<std::string_view> v) {
-    append(reads_, v);
+    for (auto x : v) {
+      std::string name(x);
+      reads_.push_back(name);
+      read_stencils_.push_back(
+          {std::move(name),
+           isotropic_stencil(footprint_lower_, footprint_upper_)});
+      explicit_stencil_.push_back(false);
+    }
+    return *this;
+  }
+  Task &reads(Resource const &resource, Stencil stencil) {
+    reads_.push_back(resource.wire_name());
+    read_stencils_.push_back({resource.wire_name(), stencil});
+    explicit_stencil_.push_back(true);
+    footprint_lower_ =
+        std::min(footprint_lower_, stencil.min_lower(AMREX_SPACEDIM));
+    footprint_upper_ =
+        std::max(footprint_upper_, stencil.max_upper(AMREX_SPACEDIM));
     return *this;
   }
   Task &creates(std::initializer_list<Resource> v) {
@@ -72,6 +104,12 @@ public:
   Task &footprint(int lower, int upper) {
     footprint_lower_ = lower;
     footprint_upper_ = upper;
+    auto const iso = isotropic_stencil(lower, upper);
+    for (std::size_t index = 0; index < read_stencils_.size(); ++index) {
+      if (!explicit_stencil_[index]) {
+        read_stencils_[index].stencil = iso;
+      }
+    }
     return *this;
   }
   Task &scope(Scope v) {
@@ -106,6 +144,10 @@ public:
   }
   [[nodiscard]] std::vector<std::string> const &reads_list() const noexcept {
     return reads_;
+  }
+  [[nodiscard]] std::vector<ReadStencil> const &
+  read_stencils() const noexcept {
+    return read_stencils_;
   }
   [[nodiscard]] std::vector<std::string> const &creates_list() const noexcept {
     return creates_;
@@ -156,6 +198,8 @@ private:
   std::string id_;
   std::string integration_form_;
   std::vector<std::string> reads_;
+  std::vector<ReadStencil> read_stencils_;
+  std::vector<bool> explicit_stencil_;
   std::vector<std::string> creates_;
   std::vector<std::string> flux_contributions_;
   std::vector<std::string> source_contributions_;
@@ -167,6 +211,234 @@ private:
   std::function<int(OperatorInvocation const &)> evaluate_rhs_;
   std::function<DiagnosticResults(DiagnosticInvocation const &)> diagnostic_;
 };
+
+// Single typed registration builder: declares serialized Task reads/stencils/
+// effects and binds hand-authored typed view structs in lockstep so callback
+// signatures and serialized Task contracts cannot drift.
+template <typename QuantityT> struct ReadBinding {
+  using quantity_type = QuantityT;
+  Field field;
+  Stencil stencil;
+
+  ReadBinding(Field f, Stencil s) : field(std::move(f)), stencil(s) {
+    if (field.components() != QuantityT::components) {
+      throw std::invalid_argument("typed read field component count mismatch: " +
+                                  field.id());
+    }
+  }
+};
+
+template <typename QuantityT> struct FluxBinding {
+  using quantity_type = QuantityT;
+  Field field;
+
+  explicit FluxBinding(Field f) : field(std::move(f)) {
+    if (field.components() != QuantityT::components) {
+      throw std::invalid_argument("typed flux field component count mismatch: " +
+                                  field.id());
+    }
+  }
+};
+
+template <typename QuantityT> struct SourceBinding {
+  using quantity_type = QuantityT;
+  Field field;
+
+  explicit SourceBinding(Field f) : field(std::move(f)) {
+    if (field.components() != QuantityT::components) {
+      throw std::invalid_argument(
+          "typed source field component count mismatch: " + field.id());
+    }
+  }
+};
+
+template <typename QuantityT>
+[[nodiscard]] ReadBinding<QuantityT>
+read_field(Field field, Stencil stencil = Stencil::zero()) {
+  return ReadBinding<QuantityT>(std::move(field), stencil);
+}
+
+template <typename QuantityT>
+[[nodiscard]] FluxBinding<QuantityT> flux_field(Field field) {
+  return FluxBinding<QuantityT>(std::move(field));
+}
+
+template <typename QuantityT>
+[[nodiscard]] SourceBinding<QuantityT> source_field(Field field) {
+  return SourceBinding<QuantityT>(std::move(field));
+}
+
+struct NoViews {};
+
+template <typename ReadViews = NoViews, typename FluxViews = NoViews,
+          typename SourceViews = NoViews>
+class TypedTaskBuilder {
+public:
+  explicit TypedTaskBuilder(Task task,
+                            std::function<ReadViews(OperatorInvocation const &)>
+                                bind_reads = {},
+                            std::function<FluxViews(OperatorInvocation const &)>
+                                bind_fluxes = {},
+                            std::function<SourceViews(OperatorInvocation const &)>
+                                bind_sources = {})
+      : task_(std::move(task)), bind_reads_(std::move(bind_reads)),
+        bind_fluxes_(std::move(bind_fluxes)),
+        bind_sources_(std::move(bind_sources)) {}
+
+  TypedTaskBuilder &&method_of_lines() && {
+    task_.method_of_lines();
+    return std::move(*this);
+  }
+
+  TypedTaskBuilder &&scope(Scope value) && {
+    task_.scope(value);
+    return std::move(*this);
+  }
+
+  template <typename NewReadViews, typename... Qs>
+  [[nodiscard]] TypedTaskBuilder<NewReadViews, FluxViews, SourceViews>
+  reads(ReadBinding<Qs>... bindings) && {
+    static_assert(std::is_same_v<ReadViews, NoViews>,
+                  "reads<Views>(...) may only be declared once per task");
+    Task updated = std::move(task_);
+    (updated.reads(bindings.field.resource(), bindings.stencil), ...);
+    auto field_tuple = std::make_tuple(std::move(bindings.field)...);
+    std::function<NewReadViews(OperatorInvocation const &)> binder =
+        [fields = std::move(field_tuple)](
+            OperatorInvocation const &invocation) -> NewReadViews {
+      return std::apply(
+          [&](auto const &...bound_fields) -> NewReadViews {
+            return NewReadViews{
+                detail::InvocationAccess::read_as<Qs>(invocation,
+                                                      bound_fields)...};
+          },
+          fields);
+    };
+    return TypedTaskBuilder<NewReadViews, FluxViews, SourceViews>(
+        std::move(updated), std::move(binder), std::move(bind_fluxes_),
+        std::move(bind_sources_));
+  }
+
+  template <typename NewFluxViews, typename... Qs>
+  [[nodiscard]] TypedTaskBuilder<ReadViews, NewFluxViews, SourceViews>
+  contributes_flux(FluxBinding<Qs>... bindings) && {
+    static_assert(
+        std::is_same_v<FluxViews, NoViews>,
+        "contributes_flux<Views>(...) may only be declared once per task");
+    Task updated = std::move(task_);
+    (updated.contributes_flux({bindings.field.flux()}), ...);
+    auto field_tuple = std::make_tuple(std::move(bindings.field)...);
+    std::function<NewFluxViews(OperatorInvocation const &)> binder =
+        [fields = std::move(field_tuple)](
+            OperatorInvocation const &invocation) -> NewFluxViews {
+      return std::apply(
+          [&](auto const &...bound_fields) -> NewFluxViews {
+            return NewFluxViews{detail::InvocationAccess::directional_flux_as<Qs>(
+                invocation, bound_fields)...};
+          },
+          fields);
+    };
+    return TypedTaskBuilder<ReadViews, NewFluxViews, SourceViews>(
+        std::move(updated), std::move(bind_reads_), std::move(binder),
+        std::move(bind_sources_));
+  }
+
+  template <typename NewSourceViews, typename... Qs>
+  [[nodiscard]] TypedTaskBuilder<ReadViews, FluxViews, NewSourceViews>
+  contributes_source(SourceBinding<Qs>... bindings) && {
+    static_assert(
+        std::is_same_v<SourceViews, NoViews>,
+        "contributes_source<Views>(...) may only be declared once per task");
+    Task updated = std::move(task_);
+    (updated.contributes_source({bindings.field.local_source()}), ...);
+    auto field_tuple = std::make_tuple(std::move(bindings.field)...);
+    std::function<NewSourceViews(OperatorInvocation const &)> binder =
+        [fields = std::move(field_tuple)](
+            OperatorInvocation const &invocation) -> NewSourceViews {
+      return std::apply(
+          [&](auto const &...bound_fields) -> NewSourceViews {
+            return NewSourceViews{detail::InvocationAccess::source_as<Qs>(
+                invocation, bound_fields)...};
+          },
+          fields);
+    };
+    return TypedTaskBuilder<ReadViews, FluxViews, NewSourceViews>(
+        std::move(updated), std::move(bind_reads_), std::move(bind_fluxes_),
+        std::move(binder));
+  }
+
+  template <typename Fn> TypedTaskBuilder &&timestep(Fn &&fn) && {
+    if constexpr (std::is_same_v<ReadViews, NoViews>) {
+      task_.timestep([callback = std::forward<Fn>(fn)](
+                         OperatorInvocation const &invocation) -> amrex::Real {
+        return callback(invocation.context(), invocation.parameters());
+      });
+    } else {
+      auto binder = bind_reads_;
+      task_.timestep([callback = std::forward<Fn>(fn),
+                      binder = std::move(binder)](
+                         OperatorInvocation const &invocation) -> amrex::Real {
+        ReadViews const views = binder(invocation);
+        return callback(invocation.context(), invocation.parameters(), views);
+      });
+    }
+    return std::move(*this);
+  }
+
+  template <typename Fn> TypedTaskBuilder &&evaluate_rhs(Fn &&fn) && {
+    auto r_binder = bind_reads_;
+    auto f_binder = bind_fluxes_;
+    auto s_binder = bind_sources_;
+    task_.evaluate_rhs([callback = std::forward<Fn>(fn),
+                        r_binder = std::move(r_binder),
+                        f_binder = std::move(f_binder),
+                        s_binder = std::move(s_binder)](
+                           OperatorInvocation const &invocation) -> int {
+      constexpr bool has_reads = !std::is_same_v<ReadViews, NoViews>;
+      constexpr bool has_fluxes = !std::is_same_v<FluxViews, NoViews>;
+      constexpr bool has_sources = !std::is_same_v<SourceViews, NoViews>;
+      if constexpr (has_reads && has_fluxes && has_sources) {
+        return callback(invocation.context(), invocation.parameters(),
+                        r_binder(invocation), f_binder(invocation),
+                        s_binder(invocation));
+      } else if constexpr (has_reads && has_fluxes) {
+        return callback(invocation.context(), invocation.parameters(),
+                        r_binder(invocation), f_binder(invocation));
+      } else if constexpr (has_reads && has_sources) {
+        return callback(invocation.context(), invocation.parameters(),
+                        r_binder(invocation), s_binder(invocation));
+      } else if constexpr (has_fluxes && has_sources) {
+        return callback(invocation.context(), invocation.parameters(),
+                        f_binder(invocation), s_binder(invocation));
+      } else if constexpr (has_reads) {
+        return callback(invocation.context(), invocation.parameters(),
+                        r_binder(invocation));
+      } else if constexpr (has_fluxes) {
+        return callback(invocation.context(), invocation.parameters(),
+                        f_binder(invocation));
+      } else if constexpr (has_sources) {
+        return callback(invocation.context(), invocation.parameters(),
+                        s_binder(invocation));
+      } else {
+        return callback(invocation.context(), invocation.parameters());
+      }
+    });
+    return std::move(*this);
+  }
+
+  [[nodiscard]] Task build() && { return std::move(task_); }
+  operator Task() && { return std::move(task_); }
+
+private:
+  Task task_;
+  std::function<ReadViews(OperatorInvocation const &)> bind_reads_;
+  std::function<FluxViews(OperatorInvocation const &)> bind_fluxes_;
+  std::function<SourceViews(OperatorInvocation const &)> bind_sources_;
+};
+
+[[nodiscard]] inline TypedTaskBuilder<> typed_task(std::string id) {
+  return TypedTaskBuilder<>(Task(std::move(id)));
+}
 
 class Component {
 public:
@@ -398,7 +670,7 @@ public:
                       name) == diagnostic_result_names_.end()) {
           amrex::Abort("diagnostic returned an unknown result");
         }
-        if (!named.emplace(name, value).second) {
+        if (!named.emplace(name, value.value()).second) {
           amrex::Abort("diagnostic returned a duplicate result");
         }
       }

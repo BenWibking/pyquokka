@@ -1,7 +1,10 @@
 #pragma once
 
+#include <array>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 
 namespace pyquokka {
 
@@ -78,6 +81,111 @@ struct StageTimeId {
   }
 
   constexpr bool operator==(StageTimeId const &) const noexcept = default;
+};
+
+struct AxisRange {
+  int lower = 0;
+  int upper = 0;
+
+  [[nodiscard]] constexpr int ghost_width() const noexcept {
+    int const low = lower < 0 ? -lower : lower;
+    int const high = upper < 0 ? -upper : upper;
+    return low > high ? low : high;
+  }
+
+  constexpr bool operator==(AxisRange const &) const noexcept = default;
+};
+
+struct Stencil {
+  std::array<AxisRange, 3> axes{};
+
+  static constexpr Stencil zero() noexcept { return {}; }
+
+  static constexpr Stencil isotropic(int radius, int dims = 3) noexcept {
+    return isotropic_range(-radius, radius, dims);
+  }
+
+  static constexpr Stencil isotropic_range(int lower, int upper,
+                                           int dims = 3) noexcept {
+    Stencil result{};
+    for (int axis = 0; axis < dims && axis < 3; ++axis) {
+      result.axes[static_cast<std::size_t>(axis)] = {lower, upper};
+    }
+    return result;
+  }
+
+  static constexpr Stencil
+  cells(std::initializer_list<AxisRange> ranges) noexcept {
+    Stencil result{};
+    std::size_t index = 0;
+    for (auto const &range : ranges) {
+      if (index < 3) {
+        result.axes[index++] = range;
+      }
+    }
+    return result;
+  }
+
+  [[nodiscard]] constexpr int axis_ghost_width(int axis) const noexcept {
+    if (axis < 0 || axis >= 3) {
+      return 0;
+    }
+    return axes[static_cast<std::size_t>(axis)].ghost_width();
+  }
+
+  [[nodiscard]] constexpr std::array<int, 3>
+  ghost_axes(int dims = 3) const noexcept {
+    std::array<int, 3> widths{0, 0, 0};
+    for (int axis = 0; axis < dims && axis < 3; ++axis) {
+      widths[static_cast<std::size_t>(axis)] = axis_ghost_width(axis);
+    }
+    return widths;
+  }
+
+  [[nodiscard]] constexpr int max_ghost_width(int dims = 3) const noexcept {
+    int width = 0;
+    for (int axis = 0; axis < dims && axis < 3; ++axis) {
+      int const candidate = axis_ghost_width(axis);
+      if (candidate > width) {
+        width = candidate;
+      }
+    }
+    return width;
+  }
+
+  [[nodiscard]] constexpr int min_lower(int dims = 3) const noexcept {
+    int low = 0;
+    for (int axis = 0; axis < dims && axis < 3; ++axis) {
+      int const candidate = axes[static_cast<std::size_t>(axis)].lower;
+      if (candidate < low) {
+        low = candidate;
+      }
+    }
+    return low;
+  }
+
+  [[nodiscard]] constexpr int max_upper(int dims = 3) const noexcept {
+    int high = 0;
+    for (int axis = 0; axis < dims && axis < 3; ++axis) {
+      int const candidate = axes[static_cast<std::size_t>(axis)].upper;
+      if (candidate > high) {
+        high = candidate;
+      }
+    }
+    return high;
+  }
+
+  [[nodiscard]] constexpr bool is_zero(int dims = 3) const noexcept {
+    for (int axis = 0; axis < dims && axis < 3; ++axis) {
+      auto const &range = axes[static_cast<std::size_t>(axis)];
+      if (range.lower != 0 || range.upper != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  constexpr bool operator==(Stencil const &) const noexcept = default;
 };
 
 } // namespace pyquokka

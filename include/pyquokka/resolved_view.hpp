@@ -95,6 +95,17 @@ public:
     return amrex::grow(region_, -ghost_cells);
   }
 
+  [[nodiscard]] amrex::Box
+  valid_box(amrex::IntVect const &ghost_axes) const noexcept {
+    return amrex::grow(region_, -ghost_axes);
+  }
+
+  [[nodiscard]] amrex::Box valid_box(Stencil const &stencil) const noexcept {
+    auto const widths = stencil.ghost_axes(AMREX_SPACEDIM);
+    return amrex::grow(
+        region_, -amrex::IntVect(AMREX_D_DECL(widths[0], widths[1], widths[2])));
+  }
+
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
   at(int i, int j, int k) const noexcept {
     if constexpr (QuantityT::components == 1) {
@@ -143,6 +154,52 @@ public:
 private:
   amrex::Box region_;
   amrex::Array4<amrex::Real> array_;
+};
+
+template <typename QuantityT> class DirectionalFluxView {
+public:
+  using quantity_type = QuantityT;
+  using flux_type = FluxOf<QuantityT>;
+
+#if AMREX_SPACEDIM == 1
+  explicit DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x) noexcept
+      : x_(x) {}
+#elif AMREX_SPACEDIM == 2
+  DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x,
+                      FaceFluxView<flux_type, Axis::y> y) noexcept
+      : x_(x), y_(y) {}
+#elif AMREX_SPACEDIM == 3
+  DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x,
+                      FaceFluxView<flux_type, Axis::y> y,
+                      FaceFluxView<flux_type, Axis::z> z) noexcept
+      : x_(x), y_(y), z_(z) {}
+#endif
+
+  template <Axis A>
+  [[nodiscard]] FaceFluxView<flux_type, A> const &axis() const noexcept {
+    if constexpr (A == Axis::x) {
+      return x_;
+    }
+#if AMREX_SPACEDIM >= 2
+    else if constexpr (A == Axis::y) {
+      return y_;
+    }
+#endif
+#if AMREX_SPACEDIM >= 3
+    else if constexpr (A == Axis::z) {
+      return z_;
+    }
+#endif
+  }
+
+private:
+  FaceFluxView<flux_type, Axis::x> x_;
+#if AMREX_SPACEDIM >= 2
+  FaceFluxView<flux_type, Axis::y> y_;
+#endif
+#if AMREX_SPACEDIM >= 3
+  FaceFluxView<flux_type, Axis::z> z_;
+#endif
 };
 
 template <typename RateT> class CellRateView {

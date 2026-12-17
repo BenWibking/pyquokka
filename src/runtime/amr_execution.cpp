@@ -67,12 +67,25 @@ std::atomic<int> audit_override{-1};
   return std::nullopt;
 }
 
+[[nodiscard]] amrex::IntVect
+ghost_intvect(pyquokka::compiler::ResourceBinding const &binding) noexcept {
+  if (binding.ghost_axes.size() == AMREX_SPACEDIM) {
+    return amrex::IntVect(
+        AMREX_D_DECL(binding.ghost_axes[0], binding.ghost_axes[1],
+                     binding.ghost_axes[2]));
+  }
+  return amrex::IntVect(binding.ghost_cells);
+}
+
 [[nodiscard]] amrex::MultiFab build_audited_read_state(
     amrex::MultiFab const &state,
     std::vector<pyquokka::compiler::ResourceBinding> const &reads) {
   int max_read_ghost = 0;
   for (auto const &binding : reads) {
-    max_read_ghost = std::max(max_read_ghost, binding.ghost_cells);
+    auto const gv = ghost_intvect(binding);
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      max_read_ghost = std::max(max_read_ghost, gv[axis]);
+    }
   }
   int const audit_ngrow = std::max(state.nGrow(), max_read_ghost + 1);
   amrex::MultiFab audited(state.boxArray(), state.DistributionMap(),
@@ -83,7 +96,7 @@ std::atomic<int> audit_override{-1};
     auto const src = state.const_array(iterator);
     auto const dst = audited.array(iterator);
     for (auto const &binding : reads) {
-      auto const region = amrex::grow(valid_box, binding.ghost_cells);
+      auto const region = amrex::grow(valid_box, ghost_intvect(binding));
       int const offset = binding.component_offset;
       int const count = binding.components;
       amrex::ParallelFor(
@@ -155,10 +168,14 @@ void require_binding(pyquokka::compiler::ResourceBinding const &binding,
 void require_read_bindings(
     std::vector<pyquokka::compiler::ResourceBinding> const &reads,
     amrex::MultiFab const &state) {
+  auto const allocated = state.nGrowVect();
   for (auto const &binding : reads) {
     require_binding(binding, state);
-    if (state.nGrow() < binding.ghost_cells) {
-      amrex::Abort("operator read exceeds allocated ghosts");
+    auto const required = ghost_intvect(binding);
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      if (allocated[axis] < required[axis]) {
+        amrex::Abort("operator read exceeds allocated ghosts");
+      }
     }
   }
 }
@@ -266,7 +283,7 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
         reads.push_back(
             {binding.semantic_type_id,
              pyquokka::RealCellReadView(
-                 amrex::grow(valid_box, binding.ghost_cells),
+                 amrex::grow(valid_box, ghost_intvect(binding)),
                  effective_state.const_array(*iterator,
                                              binding.component_offset),
                  binding.components)});
@@ -380,7 +397,7 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
     flux_contributions.clear();
     source_contributions.clear();
     for (auto const &binding : invocation.reads) {
-      auto const region = amrex::grow(valid_box, binding.ghost_cells);
+      auto const region = amrex::grow(valid_box, ghost_intvect(binding));
       reads.push_back(
           {binding.semantic_type_id,
            pyquokka::RealCellReadView(

@@ -205,6 +205,95 @@ void validate_synchronization_debt(std::vector<ResolvedNode> const &nodes,
   }
 }
 
+void validate_lifecycle_predicates(std::vector<ResolvedNode> const &nodes,
+                                   int max_level) {
+  std::vector<bool> ghosts_valid(static_cast<std::size_t>(max_level + 1),
+                                 false);
+  std::vector<bool> candidate_validated(static_cast<std::size_t>(max_level + 1),
+                                        false);
+  for (auto const &node : nodes) {
+    int const level = node.level.value_or(0);
+    auto const idx = static_cast<std::size_t>(level);
+    switch (node.op) {
+    case NodeOp::BeginCoarseStep:
+      std::fill(ghosts_valid.begin(), ghosts_valid.end(), false);
+      std::fill(candidate_validated.begin(), candidate_validated.end(), false);
+      break;
+    case NodeOp::MaybeRegrid:
+      for (std::size_t l = idx; l < ghosts_valid.size(); ++l) {
+        ghosts_valid[l] = false;
+      }
+      break;
+    case NodeOp::FillGhosts:
+      if (level != 0) {
+        throw GraphFailure("FillGhosts is only valid on coarse level 0");
+      }
+      ghosts_valid[0] = true;
+      break;
+    case NodeOp::FillPatch:
+      if (level <= 0) {
+        throw GraphFailure("FillPatch requires a fine level (> 0)");
+      }
+      if (!candidate_validated[idx - 1]) {
+        throw GraphFailure("FillPatch on level " + std::to_string(level) +
+                           " requires CandidateValidated on parent level " +
+                           std::to_string(level - 1));
+      }
+      ghosts_valid[idx] = true;
+      break;
+    case NodeOp::Advance:
+      if (node.stage_index == 0) {
+        if (!ghosts_valid[idx]) {
+          throw GraphFailure("Advance on level " + std::to_string(level) +
+                             " requires GhostsValid before stage 0");
+        }
+        ghosts_valid[idx] = false;
+      }
+      if (node.stage_index < 0 || node.stage_count <= 1 ||
+          node.stage_index + 1 >= node.stage_count) {
+        candidate_validated[idx] = true;
+      }
+      break;
+    case NodeOp::CommitFineSubstep:
+      if (level <= 0) {
+        throw GraphFailure("CommitFineSubstep requires a fine level (> 0)");
+      }
+      if (!candidate_validated[idx]) {
+        throw GraphFailure("CommitFineSubstep on level " +
+                           std::to_string(level) +
+                           " requires CandidateValidated");
+      }
+      candidate_validated[idx] = false;
+      ghosts_valid[idx] = false;
+      break;
+    case NodeOp::AverageDown:
+      ghosts_valid[idx] = false;
+      break;
+    case NodeOp::Diagnostics:
+    case NodeOp::OptionalCheckpoint:
+    case NodeOp::CommitCoarseStep:
+      if (!candidate_validated[0]) {
+        throw GraphFailure(std::string(node_op_name(node.op)) +
+                           " requires CandidateValidated on level 0");
+      }
+      for (std::size_t l = 1; l < candidate_validated.size(); ++l) {
+        if (candidate_validated[l]) {
+          throw GraphFailure(std::string(node_op_name(node.op)) +
+                             " precedes CommitFineSubstep on level " +
+                             std::to_string(l));
+        }
+      }
+      break;
+    case NodeOp::ZeroFluxRegister:
+    case NodeOp::Reflux:
+    case NodeOp::SteeringSafePoint:
+    case NodeOp::BeginSubcycle:
+    case NodeOp::EndSubcycle:
+      break;
+    }
+  }
+}
+
 } // namespace
 
 void validate_schedule(std::vector<ResolvedNode> const &nodes,
@@ -294,6 +383,7 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
 
   validate_synchronization_debt(nodes, max_level, has_fine_level,
                                 operator_contributes_flux);
+  validate_lifecycle_predicates(nodes, max_level);
 
   if (has_fine_level) {
     auto const average_down_positions = positions(NodeOp::AverageDown);

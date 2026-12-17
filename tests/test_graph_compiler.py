@@ -78,16 +78,18 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
     assert steering.canonical() == {
         "contributes": [],
         "creates": [],
+        "establishes": [],
         "index": 13,
         "kind": "SteeringSafePoint",
         "level": None,
         "metadata": {"safe_point": "AFTER_COARSE_STEP"},
         "produces": [],
         "reads": [],
-        "requires": [],
+        "requires": ["HierarchySynchronized"],
     }
     storage = compiled.execution_plan.storage[0]
     assert storage.ghost_cells == 1
+    assert storage.ghost_axes == (1,)
     assert "UpwindAdvance reads offsets [-1,1]" in storage.reason
     assert "after Reflux and AverageDown" in inspect_compiled(compiled, "memory")
 

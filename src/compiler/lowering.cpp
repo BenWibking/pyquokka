@@ -14,11 +14,78 @@
 namespace pyquokka::compiler {
 namespace {
 
+pyquokka::Stencil resolve_read_stencil(ComponentInstance const &instance,
+                                       TaskContract const &task,
+                                       std::string const &resource_name,
+                                       int dimension) {
+  std::string const resolved_target =
+      detail::resolve_resource(instance, resource_name);
+  bool found_any = false;
+  pyquokka::Stencil combined{};
+  for (auto const &entry : task.read_stencils) {
+    if (entry.resource == resource_name ||
+        detail::resolve_resource(instance, entry.resource) == resolved_target) {
+      if (!found_any) {
+        combined = entry.stencil;
+        found_any = true;
+      } else {
+        for (int axis = 0; axis < dimension && axis < 3; ++axis) {
+          auto &dst = combined.axes[static_cast<std::size_t>(axis)];
+          auto const &src = entry.stencil.axes[static_cast<std::size_t>(axis)];
+          dst.lower = std::min(dst.lower, src.lower);
+          dst.upper = std::max(dst.upper, src.upper);
+        }
+      }
+    }
+  }
+  if (found_any) {
+    return combined;
+  }
+  return pyquokka::Stencil::isotropic_range(task.footprint_lower,
+                                            task.footprint_upper, dimension);
+}
+
+std::vector<int> axes_vector(pyquokka::Stencil const &stencil, int dimension) {
+  std::vector<int> result(static_cast<std::size_t>(dimension), 0);
+  for (int axis = 0; axis < dimension && axis < 3; ++axis) {
+    result[static_cast<std::size_t>(axis)] = stencil.axis_ghost_width(axis);
+  }
+  return result;
+}
+
+std::string format_stencil_reason(std::string const &task_id,
+                                  pyquokka::Stencil const &stencil,
+                                  int dimension) {
+  bool isotropic = true;
+  auto const first = stencil.axes[0];
+  for (int axis = 1; axis < dimension && axis < 3; ++axis) {
+    if (stencil.axes[static_cast<std::size_t>(axis)] != first) {
+      isotropic = false;
+      break;
+    }
+  }
+  if (isotropic) {
+    return task_id + " reads offsets [" + std::to_string(first.lower) + "," +
+           std::to_string(first.upper) + "]";
+  }
+  std::string out = task_id + " reads axes [";
+  for (int axis = 0; axis < dimension && axis < 3; ++axis) {
+    if (axis > 0) {
+      out += ",";
+    }
+    auto const &range = stencil.axes[static_cast<std::size_t>(axis)];
+    out += "[" + std::to_string(range.lower) + "," +
+           std::to_string(range.upper) + "]";
+  }
+  out += "]";
+  return out;
+}
+
 ResourceBinding bind_resource(ComponentInstance const &instance,
                               std::string const &name,
                               std::vector<StorageBinding> const &storage,
                               std::string_view contribution_bundle = {},
-                              int read_ghost_cells = -1) {
+                              std::vector<int> read_ghost_axes = {}) {
   std::string const semantic_type_id = detail::semantic_type_id_from_resource(
       detail::resolve_resource(instance, name));
   auto const found = std::find_if(
@@ -28,33 +95,39 @@ ResourceBinding bind_resource(ComponentInstance const &instance,
   if (found == storage.end()) {
     throw GraphFailure("cannot bind runtime resource " + name);
   }
+  auto const axes =
+      read_ghost_axes.empty() ? found->ghost_axes : std::move(read_ghost_axes);
+  int max_ghost = 0;
+  for (int width : axes) {
+    max_ghost = std::max(max_ghost, width);
+  }
   return ResourceBinding{
       semantic_type_id,
       contribution_bundle.empty() ? found->bundle
                                   : std::string(contribution_bundle),
       found->component_offset, found->components,
-      read_ghost_cells >= 0 ? read_ghost_cells : found->ghost_cells};
+      axes.empty() ? found->ghost_cells : max_ghost, axes};
 }
 
 std::vector<InvocationBinding>
 bind_invocations(std::string_view kind,
                  std::vector<ComponentInstance> const &instances,
-                 std::vector<StorageBinding> const &storage) {
+                 std::vector<StorageBinding> const &storage, int dimension) {
   std::vector<InvocationBinding> result;
   for (auto const &instance : instances) {
     if (instance.role != kind) {
       continue;
     }
     for (auto const &task : instance.contract.tasks) {
-      int const task_ghost_cells = std::max(std::abs(task.footprint_lower),
-                                            std::abs(task.footprint_upper));
       InvocationBinding invocation;
       invocation.instance_id = instance.instance_id;
       invocation.task_id = task.id;
       invocation.component = instance.component;
       for (auto const &resource : task.reads) {
-        invocation.reads.push_back(
-            bind_resource(instance, resource, storage, {}, task_ghost_cells));
+        auto const stencil =
+            resolve_read_stencil(instance, task, resource, dimension);
+        invocation.reads.push_back(bind_resource(
+            instance, resource, storage, {}, axes_vector(stencil, dimension)));
       }
       for (auto const &resource : task.creates) {
         invocation.creates.push_back(
@@ -80,29 +153,36 @@ namespace detail {
 
 std::vector<StorageBinding>
 plan_storage(std::vector<ComponentInstance> const &instances,
-             std::map<std::string, FieldSchema> const &fields) {
+             std::map<std::string, FieldSchema> const &fields, int dimension) {
   std::vector<StorageBinding> result;
   std::map<std::tuple<pyquokka::Layout, pyquokka::ValueType,
                       pyquokka::Persistence>,
            int>
       offsets;
   for (auto const &[semantic_type_id, field] : fields) {
+    std::vector<int> ghost_axes(static_cast<std::size_t>(dimension), 0);
     int footprint = 0;
     std::string reason = "no stencil consumers";
     for (auto const &instance : instances) {
       for (auto const &task : instance.contract.tasks) {
-        bool const reads_field = std::any_of(
-            task.reads.begin(), task.reads.end(), [&](std::string const &read) {
-              return resolve_resource(instance, read) == semantic_type_id;
-            });
-        if (reads_field) {
-          int const width = std::max(std::abs(task.footprint_lower),
-                                     std::abs(task.footprint_upper));
-          if (width > footprint) {
-            footprint = width;
-            reason = task.id + " reads offsets [" +
-                     std::to_string(task.footprint_lower) + "," +
-                     std::to_string(task.footprint_upper) + "]";
+        for (auto const &read : task.reads) {
+          if (resolve_resource(instance, read) != semantic_type_id) {
+            continue;
+          }
+          auto const stencil =
+              resolve_read_stencil(instance, task, read, dimension);
+          bool widened = false;
+          for (int axis = 0; axis < dimension && axis < 3; ++axis) {
+            int const axis_width = stencil.axis_ghost_width(axis);
+            if (axis_width > ghost_axes[static_cast<std::size_t>(axis)]) {
+              ghost_axes[static_cast<std::size_t>(axis)] = axis_width;
+              widened = true;
+            }
+          }
+          int const width = stencil.max_ghost_width(dimension);
+          if (width > footprint || (widened && width >= footprint)) {
+            footprint = std::max(footprint, width);
+            reason = format_stencil_reason(task.id, stencil, dimension);
           }
         }
       }
@@ -118,7 +198,7 @@ plan_storage(std::vector<ComponentInstance> const &instances,
             ? "cell_state"
             : std::string(centering_name(field.layout)) + "_" +
                   persistence_name(field.persistence),
-        offset, field.components, footprint, reason});
+        offset, field.components, footprint, reason, std::move(ghost_axes)});
   }
   return result;
 }
@@ -128,15 +208,18 @@ plan_storage(std::vector<ComponentInstance> const &instances,
 std::vector<BoundNode>
 bind_nodes(std::vector<ResolvedNode> const &nodes,
            std::vector<ComponentInstance> const &instances,
-           std::vector<StorageBinding> const &storage) {
+           std::vector<StorageBinding> const &storage, int dimension) {
   std::vector<BoundNode> result;
   result.reserve(nodes.size());
   for (auto const &node : nodes) {
     BoundNode bound;
     bound.op = node.op;
     bound.repeat_count = node.repeat_count;
+    bound.requires_predicates = node.required_predicates();
+    bound.establishes_predicates = node.established_predicates();
     if (node.op == NodeOp::Advance) {
-      bound.invocations = bind_invocations("operator", instances, storage);
+      bound.invocations =
+          bind_invocations("operator", instances, storage, dimension);
       bound.stage_index = node.stage_index;
       bound.stage_count = node.stage_count;
       bound.start_weight = node.start_weight;
@@ -147,7 +230,8 @@ bind_nodes(std::vector<ResolvedNode> const &nodes,
         bound.time_offset = node.stage_time;
       }
     } else if (node.op == NodeOp::Diagnostics) {
-      bound.invocations = bind_invocations("diagnostic", instances, storage);
+      bound.invocations =
+          bind_invocations("diagnostic", instances, storage, dimension);
     }
     bound.level = node.level.value_or(0);
     if (node.time && node.stage_index < 0) {

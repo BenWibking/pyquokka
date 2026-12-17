@@ -2,7 +2,6 @@
 // Read RISKS.md and docs/plugin-authoring.md before adapting this code.
 
 #include <AMReX_ParReduce.H>
-#include <AMReX_ParallelDescriptor.H>
 
 #include <pyquokka/source/v1/plugin.hpp>
 
@@ -18,7 +17,7 @@ struct ConservedMassState {
 pyquokka::plugin::DiagnosticResults
 evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
          pyquokka::plugin::SemanticTypeParameter const &field) {
-  amrex::Real mass = 0.0;
+  amrex::Real local_mass = 0.0;
   for (std::size_t index = 0; index < invocation.level_count(); ++index) {
     auto const level = invocation.level(index);
     auto const values = level.read(field);
@@ -27,8 +26,8 @@ evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
     auto const data = values.multifab().const_arrays();
     auto const included = level.included().const_arrays();
     int const component = values.component_offset();
-    mass +=
-        level.cell_volume() *
+    local_mass +=
+        level.level_geometry().cell_volume() *
         amrex::ParReduce(amrex::TypeList<amrex::ReduceOpSum>{},
                          amrex::TypeList<amrex::Real>{}, values.multifab(),
                          amrex::IntVect(0),
@@ -40,19 +39,21 @@ evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
                                        : 0.0};
                          });
   }
-  amrex::ParallelDescriptor::ReduceRealSum(mass);
+  auto const mass = invocation.reduce_sum(local_mass);
 
   auto state = invocation.load_state<ConservedMassState>();
   if (state.initialized == 0.0) {
     state.initialized = 1.0;
-    state.baseline = mass;
+    state.baseline = mass.value();
   }
   amrex::Real const relative_error =
       state.baseline == 0.0
-          ? std::abs(mass - state.baseline)
-          : std::abs(mass - state.baseline) / std::abs(state.baseline);
+          ? std::abs(mass.value() - state.baseline)
+          : std::abs(mass.value() - state.baseline) / std::abs(state.baseline);
   invocation.store_state(state);
-  return {{"mass", mass}, {"relative_mass_error", relative_error}};
+  return {{"mass", mass},
+          {"relative_mass_error",
+           invocation.derived_from(mass, relative_error)}};
 }
 
 pyquokka::plugin::Plugin plugin_definition() {

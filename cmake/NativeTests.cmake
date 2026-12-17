@@ -88,4 +88,15 @@ function(pyquokka_add_native_tests suffix core amrex_target)
     audit_stage_time_mismatch "mismatched stage-time level")
   pyquokka_abort_test(abort-stale-hierarchy-epoch ${runtime}
     stale_hierarchy_epoch "synchronized hierarchy view epoch is stale")
+
+  string(REGEX REPLACE "d$" "" _dim "${suffix}")
+  add_test(NAME zero-overhead-codegen-${suffix}
+    COMMAND ${Python_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_zero_overhead.py"
+      "${CMAKE_CXX_COMPILER}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/zero_overhead_kernel.cpp"
+      "${_dim}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "$<TARGET_PROPERTY:${amrex_target},INTERFACE_INCLUDE_DIRECTORIES>")
+  set_tests_properties(zero-overhead-codegen-${suffix} PROPERTIES TIMEOUT 40)
 endfunction()

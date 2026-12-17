@@ -366,8 +366,12 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
       })
       .def_prop_ro("contributes",
                    [](ResolvedNode const &) { return nb::tuple(); })
-      .def_prop_ro("requires",
-                   [](ResolvedNode const &) { return nb::tuple(); })
+      .def_prop_ro("requires", [](ResolvedNode const &value) {
+        return vector_to_tuple(value.required_predicates());
+      })
+      .def_prop_ro("establishes", [](ResolvedNode const &value) {
+        return vector_to_tuple(value.established_predicates());
+      })
       .def_prop_ro("produces", [](ResolvedNode const &value) {
         return nb::cast(value.logical_creates());
       })
@@ -414,6 +418,10 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
               &pyquokka::compiler::StorageBinding::component_offset)
       .def_ro("components", &pyquokka::compiler::StorageBinding::components)
       .def_ro("ghost_cells", &pyquokka::compiler::StorageBinding::ghost_cells)
+      .def_prop_ro("ghost_axes",
+                   [](pyquokka::compiler::StorageBinding const &value) {
+                     return vector_to_tuple(value.ghost_axes);
+                   })
       .def_ro("reason", &pyquokka::compiler::StorageBinding::reason)
       .def("canonical", [](pyquokka::compiler::StorageBinding const &value) {
         return value_to_python(value.canonical());
@@ -468,7 +476,11 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
       .def_ro("component_offset",
               &pyquokka::compiler::ResourceBinding::component_offset)
       .def_ro("components", &pyquokka::compiler::ResourceBinding::components)
-      .def_ro("ghost_cells", &pyquokka::compiler::ResourceBinding::ghost_cells);
+      .def_ro("ghost_cells", &pyquokka::compiler::ResourceBinding::ghost_cells)
+      .def_prop_ro("ghost_axes",
+                   [](pyquokka::compiler::ResourceBinding const &value) {
+                     return vector_to_tuple(value.ghost_axes);
+                   });
   nb::class_<pyquokka::compiler::InvocationBinding>(module, "InvocationBinding")
       .def_ro("instance_id",
               &pyquokka::compiler::InvocationBinding::instance_id)
@@ -488,6 +500,14 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
       .def_prop_ro("level", [](pyquokka::compiler::BoundNode const &value) {
         return value.level;
       })
+      .def_prop_ro("requires_predicates",
+                   [](pyquokka::compiler::BoundNode const &value) {
+                     return vector_to_tuple(value.requires_predicates);
+                   })
+      .def_prop_ro("establishes_predicates",
+                   [](pyquokka::compiler::BoundNode const &value) {
+                     return vector_to_tuple(value.establishes_predicates);
+                   })
       .def_prop_ro(
           "time_offset",
           [](pyquokka::compiler::BoundNode const &value) -> nb::object {

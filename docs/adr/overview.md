@@ -13,3 +13,4 @@ explicitly rather than silently overriding it.
 | --- | --- | --- |
 | [ADR 0001: Separate Transport Fluxes and Local Sources](0001-separate-transport-fluxes-and-local-sources.md) | Accepted | Distinguishes refluxed face-centered Transport Fluxes from zero-footprint, cell-centered Local Sources; only the runtime stage update creates next state. |
 | [ADR 0002: Bounded AMR subcycles](0002-bounded-amr-subcycles.md) | Proposed for domain review (implemented for stock integrators) | Represents ratio-2 AMR subcycles up to `max_level=20` as structured, counted `BeginSubcycle`/`EndSubcycle` loops so plan size and hashing grow linearly. |
+| [ADR 0003: Hybrid Physics Contracts and Guarded Callback Seams](0003-stronger-physics-contracts.md) | Accepted | Adopts minimal nominal quantities, typed task registration & views, per-resource per-axis stencils, plan-visible lifecycle predicates, runtime-owned diagnostic reductions, and debug NaN sentinel auditing. |
