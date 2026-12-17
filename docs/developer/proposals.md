@@ -31,3 +31,8 @@ decisions must be recorded as ADRs rather than inferred from proposal text.
   Explores nominal C++ physical quantity types, schema-complete effect
   signatures, carry policies, conservation ledgers, and lifecycle/spatial
   typestates on top of the heterogeneous execution direction.
+- **[Proposal: CuPy and DLPack GPU callback integration](../cupy-dlpack-design.md)** —
+  Explores zero-copy DLPack array views and CuPy GPU execution across NVIDIA
+  CUDA and AMD ROCm/HIP for refinement tagging (including JIT kernels), Field
+  initialization, custom Python diagnostics, and future pure-SoA particle
+  initialization.
