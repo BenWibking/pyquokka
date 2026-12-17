@@ -124,6 +124,25 @@ public:
     return named.view;
   }
 
+  template <typename QuantityT>
+  [[nodiscard]] pyquokka::CellReadView<QuantityT>
+  read_as(Field const &v) const {
+    return pyquokka::CellReadView<QuantityT>(read(v));
+  }
+
+  template <typename QuantityT, pyquokka::Axis A>
+  [[nodiscard]] pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>
+  flux_as(Field const &v) const {
+    return pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>(
+        flux(v, static_cast<int>(A)));
+  }
+
+  template <typename QuantityT>
+  [[nodiscard]] pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>
+  source_as(Field const &v) const {
+    return pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>(source(v));
+  }
+
   template <class Handle> [[nodiscard]] auto get(Handle const &handle) const {
     return parameters_.get(handle);
   }
