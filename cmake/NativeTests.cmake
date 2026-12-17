@@ -45,7 +45,12 @@ function(pyquokka_add_native_tests suffix core amrex_target)
   set(_expected_missing_task "missing task id")
   set(_expected_parameter_kind "parameter kind mismatch")
   set(_expected_diagnostic_state "diagnostic state size mismatch")
-  foreach(_scenario unknown_task missing_task parameter_kind diagnostic_state)
+  set(_expected_typed_read_component_mismatch
+      "invalid typed CellReadView binding")
+  set(_expected_typed_flux_component_mismatch
+      "invalid typed FaceFluxView binding")
+  foreach(_scenario unknown_task missing_task parameter_kind diagnostic_state
+      typed_read_component_mismatch typed_flux_component_mismatch)
     pyquokka_abort_test(abort-plugin-${_scenario} ${authoring}
       ${_scenario} "${_expected_${_scenario}}")
   endforeach()

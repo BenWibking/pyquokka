@@ -1,10 +1,12 @@
 #pragma once
 
+#include <AMReX.H>
 #include <AMReX_Array4.H>
 #include <AMReX_Box.H>
 #include <AMReX_REAL.H>
 
 #include <pyquokka/contracts.hpp>
+#include <pyquokka/source/v1/quantity.hpp>
 
 #include <type_traits>
 #include <utility>
@@ -72,5 +74,105 @@ using RealCellWriteView =
     ResolvedView<amrex::Real, Centering::cell, AccessMode::create>;
 using RealFaceFluxView =
     ResolvedView<amrex::Real, Centering::face, AccessMode::contribute>;
+
+// Concrete typed views over resolved AMReX arrays. Structural checks (view
+// validity, component count, axis) run once at view construction rather than
+// inside physics callbacks.
+template <typename QuantityT> class CellReadView {
+public:
+  using quantity_type = QuantityT;
+
+  explicit CellReadView(RealCellReadView const &view)
+      : region_(view.region()), array_(view.array()) {
+    if (!view.ok() || view.components() != QuantityT::components) {
+      amrex::Abort("invalid typed CellReadView binding");
+    }
+  }
+
+  [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
+
+  [[nodiscard]] amrex::Box valid_box(int ghost_cells) const noexcept {
+    return amrex::grow(region_, -ghost_cells);
+  }
+
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
+  at(int i, int j, int k) const noexcept {
+    if constexpr (QuantityT::components == 1) {
+      return QuantityAccess::make<QuantityT>(array_(i, j, k, 0));
+    } else {
+      amrex::GpuArray<amrex::Real, QuantityT::components> values{};
+      for (int c = 0; c < QuantityT::components; ++c) {
+        values[c] = array_(i, j, k, c);
+      }
+      return QuantityAccess::make<QuantityT>(values);
+    }
+  }
+
+private:
+  amrex::Box region_;
+  amrex::Array4<amrex::Real const> array_;
+};
+
+template <typename FluxT, Axis A> class FaceFluxView {
+public:
+  using flux_type = FluxT;
+  static constexpr Axis axis = A;
+
+  explicit FaceFluxView(RealFaceFluxView const &view)
+      : region_(view.region()), array_(view.array()) {
+    if (!view.ok() || view.components() != FluxT::components ||
+        view.direction() != static_cast<int>(A)) {
+      amrex::Abort("invalid typed FaceFluxView binding");
+    }
+  }
+
+  [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+  store(int i, int j, int k, FluxT const &flux) const noexcept {
+    if constexpr (FluxT::components == 1) {
+      array_(i, j, k, 0) = flux.raw();
+    } else {
+      auto const &values = flux.raw();
+      for (int c = 0; c < FluxT::components; ++c) {
+        array_(i, j, k, c) = values[c];
+      }
+    }
+  }
+
+private:
+  amrex::Box region_;
+  amrex::Array4<amrex::Real> array_;
+};
+
+template <typename RateT> class CellRateView {
+public:
+  using rate_type = RateT;
+
+  explicit CellRateView(RealCellWriteView const &view)
+      : region_(view.region()), array_(view.array()) {
+    if (!view.ok() || view.components() != RateT::components) {
+      amrex::Abort("invalid typed CellRateView binding");
+    }
+  }
+
+  [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+  store(int i, int j, int k, RateT const &rate) const noexcept {
+    if constexpr (RateT::components == 1) {
+      array_(i, j, k, 0) = rate.raw();
+    } else {
+      auto const &values = rate.raw();
+      for (int c = 0; c < RateT::components; ++c) {
+        array_(i, j, k, c) = values[c];
+      }
+    }
+  }
+
+private:
+  amrex::Box region_;
+  amrex::Array4<amrex::Real> array_;
+};
 
 } // namespace pyquokka

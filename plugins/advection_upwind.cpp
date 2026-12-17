@@ -4,12 +4,17 @@
 #include <AMReX_Gpu.H>
 #include <AMReX_GpuLaunch.H>
 
+#include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/source/v1/plugin.hpp>
 
 #include <cmath>
 #include <limits>
 
 namespace {
+
+using pyquokka::Axis;
+using pyquokka::FluxOf;
+using pyquokka::hydro::AdvectedScalar;
 
 amrex::Real
 dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
@@ -43,38 +48,36 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
   auto const velocity = invocation.get(velocity_parameter);
   auto const cfl = invocation.get(cfl_parameter);
   auto const &context = invocation.context();
-  auto const &old_state = invocation.read(scalar);
-  auto const &first_flux = invocation.flux(scalar, 0);
+  auto const old_state = invocation.read_as<AdvectedScalar>(scalar);
+  auto const first_flux = invocation.flux_as<AdvectedScalar, Axis::x>(scalar);
   auto const valid_box = amrex::enclosedCells(first_flux.region(), 0);
-  if (!old_state.ok() || !first_flux.ok() ||
-      !old_state.region().contains(amrex::grow(valid_box, 1)) ||
+  if (!old_state.region().contains(amrex::grow(valid_box, 1)) ||
       context.dt < 0.0 || cfl <= 0.0 || cfl > 1.0) {
     amrex::Abort("invalid advection state, flux, or timestep binding");
   }
 
-  auto const old = old_state.array();
-  amrex::GpuArray<amrex::Array4<amrex::Real>, AMREX_SPACEDIM> flux{};
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    auto const &view = invocation.flux(scalar, direction);
-    if (view.region() != amrex::surroundingNodes(valid_box, direction) ||
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    constexpr Axis A = axis_tag.value;
+    constexpr int direction = static_cast<int>(A);
+    auto const face_flux = invocation.flux_as<AdvectedScalar, A>(scalar);
+    if (face_flux.region() != amrex::surroundingNodes(valid_box, direction) ||
         context.dx[direction] <= 0.0) {
       amrex::Abort("invalid advection face geometry");
     }
-    flux[direction] = view.array();
-    auto const flux_box = view.region();
+    auto const flux_box = face_flux.region();
     auto const speed = velocity[direction];
     amrex::ParallelFor(
         flux_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-          int source_i = i;
-          int source_j = j;
-          if (direction == 0) {
-            source_i += speed >= 0.0 ? -1 : 0;
-          } else {
-            source_j += speed >= 0.0 ? -1 : 0;
-          }
-          flux[direction](i, j, k) = speed * old(source_i, source_j, k);
+          constexpr int di = (A == Axis::x) ? 1 : 0;
+          constexpr int dj = (A == Axis::y) ? 1 : 0;
+          constexpr int dk = (A == Axis::z) ? 1 : 0;
+          int const shift = speed >= 0.0 ? -1 : 0;
+          auto const upwind =
+              old_state.at(i + shift * di, j + shift * dj, k + shift * dk);
+          face_flux.store(
+              i, j, k, FluxOf<AdvectedScalar>::from_raw(speed * upwind.raw()));
         });
-  }
+  });
 
   amrex::Gpu::streamSynchronize();
   return 0;

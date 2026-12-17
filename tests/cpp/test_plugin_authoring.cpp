@@ -1,21 +1,229 @@
+#include <AMReX_FArrayBox.H>
+
+#include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/source/v1/plugin.hpp>
 
 #include "runtime_environment.hpp"
 
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace {
 
 using namespace pyquokka::plugin;
+
+// Compile-time negative contract tests for nominal quantities, constitutive
+// conversions, non-default-constructible effect wrappers, and typed views.
+struct TestMhdTotalEnergyTag {};
+struct TestCosmoFormulation {};
+using TestMhdTotalEnergy = pyquokka::Quantity<TestMhdTotalEnergyTag>;
+using TestComovingDensity =
+    pyquokka::Quantity<pyquokka::hydro::MassDensityTag,
+                       pyquokka::Comoving<TestCosmoFormulation>>;
+
+static_assert(std::is_trivially_copyable_v<pyquokka::hydro::Density>);
+static_assert(std::is_standard_layout_v<pyquokka::hydro::Density>);
+static_assert(sizeof(pyquokka::hydro::Density) == sizeof(amrex::Real));
+static_assert(std::is_trivially_copyable_v<pyquokka::hydro::Momentum>);
+static_assert(std::is_standard_layout_v<pyquokka::hydro::Momentum>);
+static_assert(sizeof(pyquokka::hydro::Momentum) == 3 * sizeof(amrex::Real));
+static_assert(std::is_trivially_copyable_v<pyquokka::hydro::EulerFaceFlux>);
+static_assert(std::is_standard_layout_v<pyquokka::hydro::EulerFaceFlux>);
+
+static_assert(
+    !std::is_convertible_v<amrex::Real, pyquokka::hydro::InternalEnergy>);
+static_assert(
+    !std::is_constructible_v<pyquokka::hydro::InternalEnergy, amrex::Real>);
+static_assert(!std::is_convertible_v<pyquokka::hydro::TotalEnergy,
+                                     pyquokka::hydro::InternalEnergy>);
+static_assert(!std::is_same_v<pyquokka::hydro::TotalEnergy,
+                              pyquokka::hydro::InternalEnergy>);
+
+static_assert(std::is_invocable_v<decltype(pyquokka::hydro::ideal_gas_pressure),
+                                  pyquokka::hydro::Density,
+                                  pyquokka::hydro::InternalEnergy,
+                                  amrex::Real>);
+static_assert(
+    !std::is_invocable_v<decltype(pyquokka::hydro::ideal_gas_pressure),
+                         pyquokka::hydro::Density,
+                         pyquokka::hydro::TotalEnergy, amrex::Real>);
+static_assert(
+    !std::is_invocable_v<decltype(pyquokka::hydro::ideal_gas_pressure),
+                         pyquokka::hydro::Density, amrex::Real, amrex::Real>);
+
+static_assert(
+    std::is_invocable_v<decltype(pyquokka::hydro::recover_internal_energy),
+                        pyquokka::hydro::TotalEnergy,
+                        pyquokka::hydro::Momentum, pyquokka::hydro::Density>);
+static_assert(
+    !std::is_invocable_v<decltype(pyquokka::hydro::recover_internal_energy),
+                         TestMhdTotalEnergy, pyquokka::hydro::Momentum,
+                         pyquokka::hydro::Density>);
+
+static_assert(!std::is_default_constructible_v<pyquokka::hydro::EulerFaceFlux>);
+static_assert(
+    !std::is_default_constructible_v<pyquokka::FluxOf<pyquokka::hydro::Density>>);
+static_assert(
+    !std::is_default_constructible_v<
+        pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>);
+
+using XDensityFluxView =
+    pyquokka::FaceFluxView<pyquokka::FluxOf<pyquokka::hydro::Density>,
+                           pyquokka::Axis::x>;
+using YDensityFluxView =
+    pyquokka::FaceFluxView<pyquokka::FluxOf<pyquokka::hydro::Density>,
+                           pyquokka::Axis::y>;
+using EnergyRateView =
+    pyquokka::CellRateView<pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>;
+
+static_assert(!std::is_same_v<XDensityFluxView, YDensityFluxView>);
+static_assert(
+    std::is_invocable_v<decltype(&XDensityFluxView::store),
+                        XDensityFluxView const &, int, int, int,
+                        pyquokka::FluxOf<pyquokka::hydro::Density> const &>);
+static_assert(
+    !std::is_invocable_v<decltype(&XDensityFluxView::store),
+                         XDensityFluxView const &, int, int, int,
+                         pyquokka::FluxOf<pyquokka::hydro::TotalEnergy> const &>);
+static_assert(
+    std::is_invocable_v<decltype(&EnergyRateView::store),
+                        EnergyRateView const &, int, int, int,
+                        pyquokka::RateOf<pyquokka::hydro::TotalEnergy> const &>);
+static_assert(
+    !std::is_invocable_v<decltype(&EnergyRateView::store),
+                         EnergyRateView const &, int, int, int,
+                         pyquokka::RateOf<pyquokka::hydro::Density> const &>);
+
+static_assert(!std::is_same_v<pyquokka::AbsoluteTime, pyquokka::Duration>);
+static_assert(
+    !std::is_assignable_v<pyquokka::AbsoluteTime &, pyquokka::Duration>);
+static_assert(
+    std::is_same_v<decltype(std::declval<pyquokka::AbsoluteTime>() +
+                            std::declval<pyquokka::Duration>()),
+                   pyquokka::AbsoluteTime>);
+static_assert(
+    std::is_same_v<decltype(std::declval<pyquokka::AbsoluteTime>() -
+                            std::declval<pyquokka::AbsoluteTime>()),
+                   pyquokka::Duration>);
+static_assert(
+    !std::is_same_v<pyquokka::GridVelocity, pyquokka::ParticleVelocity>);
+static_assert(!std::is_same_v<pyquokka::hydro::Density, TestComovingDensity>);
+
+void verify_typed_views_and_constitutive(std::string const &failure) {
+  amrex::Box const cell_box(amrex::IntVect(AMREX_D_DECL(0, 0, 0)),
+                            amrex::IntVect(AMREX_D_DECL(3, 3, 3)));
+  amrex::Box const xface_box = amrex::surroundingNodes(cell_box, 0);
+
+  amrex::FArrayBox rho_fab(cell_box, 1);
+  amrex::FArrayBox mom_fab(cell_box, 3);
+  amrex::FArrayBox etot_fab(cell_box, 1);
+  amrex::FArrayBox flux_fab(xface_box, 1);
+  amrex::FArrayBox rate_fab(cell_box, 1);
+
+  rho_fab.setVal<amrex::RunOn::Host>(2.0);
+  mom_fab.setVal<amrex::RunOn::Host>(2.0, 0);
+  mom_fab.setVal<amrex::RunOn::Host>(0.0, 1);
+  mom_fab.setVal<amrex::RunOn::Host>(0.0, 2);
+  // Kinetic energy density = 0.5 * 4 / 2 = 1.0; internal energy = 3.0.
+  etot_fab.setVal<amrex::RunOn::Host>(4.0);
+  flux_fab.setVal<amrex::RunOn::Host>(0.0);
+  rate_fab.setVal<amrex::RunOn::Host>(0.0);
+
+  Field density("density");
+  Field momentum("momentum");
+  momentum.shape({3});
+  Field total_energy("total_energy");
+
+  std::array<NamedCellReadView, 3> reads{{
+      {"density", pyquokka::RealCellReadView(cell_box, rho_fab.const_array(), 1)},
+      {"momentum",
+       pyquokka::RealCellReadView(cell_box, mom_fab.const_array(), 3)},
+      {"total_energy",
+       pyquokka::RealCellReadView(cell_box, etot_fab.const_array(), 1)},
+  }};
+  std::array<NamedFaceFluxView, 1> fluxes{{
+      {"density",
+       pyquokka::RealFaceFluxView(xface_box, flux_fab.array(), 1, 0)},
+  }};
+  std::array<NamedCellSourceView, 1> sources{{
+      {"total_energy",
+       pyquokka::RealCellWriteView(cell_box, rate_fab.array(), 1)},
+  }};
+
+  OperatorInvocation invocation(reads, fluxes, sources, TaskContext{}, {});
+
+  if (failure == "typed_read_component_mismatch") {
+    static_cast<void>(invocation.read_as<pyquokka::hydro::Momentum>(density));
+  }
+  if (failure == "typed_flux_component_mismatch") {
+    static_cast<void>(
+        invocation.flux_as<pyquokka::hydro::Momentum, pyquokka::Axis::x>(
+            density));
+  }
+
+  auto const rho_view = invocation.read_as<pyquokka::hydro::Density>(density);
+  auto const mom_view = invocation.read_as<pyquokka::hydro::Momentum>(momentum);
+  auto const etot_view =
+      invocation.read_as<pyquokka::hydro::TotalEnergy>(total_energy);
+  auto const flux_view =
+      invocation.flux_as<pyquokka::hydro::Density, pyquokka::Axis::x>(density);
+  auto const rate_view =
+      invocation.source_as<pyquokka::hydro::TotalEnergy>(total_energy);
+
+  assert(rho_view.valid_box(1) == amrex::grow(cell_box, -1));
+  auto const rho = rho_view.at(1, 0, 0);
+  auto const mom = mom_view.at(1, 0, 0);
+  auto const etot = etot_view.at(1, 0, 0);
+
+  auto const eint = pyquokka::hydro::recover_internal_energy(etot, mom, rho);
+  assert(eint.ok());
+  assert(std::abs(eint.value().raw() - 3.0) < 1e-12);
+
+  amrex::Real const gamma = 5.0 / 3.0;
+  auto const pressure =
+      pyquokka::hydro::ideal_gas_pressure(rho, eint.value(), gamma);
+  assert(pressure.ok());
+  assert(std::abs(pressure.value().raw() - 2.0) < 1e-12);
+
+  auto const prim =
+      pyquokka::hydro::conserved_to_primitive(rho, mom, etot, gamma);
+  assert(pyquokka::hydro::valid(prim));
+  assert(std::abs(prim.pressure - 2.0) < 1e-12);
+
+  auto const flux =
+      pyquokka::hydro::euler_hllc_flux(prim, prim, gamma, pyquokka::Axis::x);
+  flux_view.store(1, 0, 0, flux.mass);
+  assert(std::abs(flux_fab.const_array()(1, 0, 0) - 2.0) < 1e-12);
+
+  rate_view.store(
+      1, 0, 0, pyquokka::RateOf<pyquokka::hydro::TotalEnergy>::from_raw(-0.25));
+  assert(std::abs(rate_fab.const_array()(1, 0, 0) + 0.25) < 1e-12);
+
+  // Kinetic energy exceeds total energy -> invalid internal energy recovery.
+  etot_fab.setVal<amrex::RunOn::Host>(0.5);
+  auto const bad_eint = pyquokka::hydro::recover_internal_energy(
+      etot_view.at(1, 0, 0), mom, rho);
+  assert(!bad_eint.ok());
+  auto const bad_prim = pyquokka::hydro::conserved_to_primitive(
+      rho, mom, etot_view.at(1, 0, 0), gamma);
+  assert(!pyquokka::hydro::valid(bad_prim));
+
+  // Verify guarded AbsoluteTime / Duration arithmetic.
+  auto const t0 = pyquokka::QuantityAccess::make<pyquokka::AbsoluteTime>(1.5);
+  auto const dt = pyquokka::QuantityAccess::make<pyquokka::Duration>(0.25);
+  auto const t1 = t0 + dt;
+  assert(std::abs((t1 - t0).raw() - 0.25) < 1e-12);
+}
 
 bool throw_rhs = false;
 int first_advances = 0;
@@ -251,6 +459,7 @@ int main(int argc, char **argv) {
     rejected_timestep = true;
   }
   assert(rejected_timestep);
+  verify_typed_views_and_constitutive(failure);
   if (!failure.empty()) {
     std::cout << "FATAL_CASE_RETURNED" << std::endl;
   }
