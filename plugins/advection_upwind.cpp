@@ -13,17 +13,28 @@
 namespace {
 
 using pyquokka::Axis;
+using pyquokka::CellReadView;
+using pyquokka::DirectionalFluxView;
 using pyquokka::FluxOf;
 using pyquokka::hydro::AdvectedScalar;
 
+struct AdvectionViews {
+  CellReadView<AdvectedScalar> scalar;
+};
+
+struct AdvectionFluxes {
+  DirectionalFluxView<AdvectedScalar> scalar;
+};
+
 amrex::Real
-dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
+dt_constraint(pyquokka::plugin::TaskContext const &context,
+              pyquokka::plugin::ParameterLookup const &parameters,
+              AdvectionViews const &,
               pyquokka::plugin::RealVectorParameter<AMREX_SPACEDIM> const
                   &velocity_parameter,
               pyquokka::plugin::RealParameter const &cfl_parameter) {
-  auto const velocity = invocation.get(velocity_parameter);
-  auto const cfl = invocation.get(cfl_parameter);
-  auto const &context = invocation.context();
+  auto const velocity = parameters.get(velocity_parameter);
+  auto const cfl = parameters.get(cfl_parameter);
   if (cfl <= 0.0 || cfl > 1.0) {
     amrex::Abort("advection CFL must be in (0, 1]");
   }
@@ -40,16 +51,16 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   return constraint;
 }
 
-int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
-                 pyquokka::plugin::Field const &scalar,
+int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
+                 pyquokka::plugin::ParameterLookup const &parameters,
+                 AdvectionViews const &views, AdvectionFluxes const &fluxes,
                  pyquokka::plugin::RealVectorParameter<AMREX_SPACEDIM> const
                      &velocity_parameter,
                  pyquokka::plugin::RealParameter const &cfl_parameter) {
-  auto const velocity = invocation.get(velocity_parameter);
-  auto const cfl = invocation.get(cfl_parameter);
-  auto const &context = invocation.context();
-  auto const old_state = invocation.read_as<AdvectedScalar>(scalar);
-  auto const first_flux = invocation.flux_as<AdvectedScalar, Axis::x>(scalar);
+  auto const velocity = parameters.get(velocity_parameter);
+  auto const cfl = parameters.get(cfl_parameter);
+  auto const old_state = views.scalar;
+  auto const first_flux = fluxes.scalar.axis<Axis::x>();
   auto const valid_box = amrex::enclosedCells(first_flux.region(), 0);
   if (!old_state.region().contains(amrex::grow(valid_box, 1)) ||
       context.dt < 0.0 || cfl <= 0.0 || cfl > 1.0) {
@@ -59,7 +70,7 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
     constexpr int direction = static_cast<int>(A);
-    auto const face_flux = invocation.flux_as<AdvectedScalar, A>(scalar);
+    auto const face_flux = fluxes.scalar.axis<A>();
     if (face_flux.region() != amrex::surroundingNodes(valid_box, direction) ||
         context.dx[direction] <= 0.0) {
       amrex::Abort("invalid advection face geometry");
@@ -112,20 +123,26 @@ pyquokka::plugin::Plugin plugin_definition() {
       .semantic_type(velocity_type)
       .provides({Capability::service(velocity_type),
                  Capability::dt_constraint(scalar), Capability::flux(scalar)})
-      .task(Task("UpwindAdvance")
+      .task(typed_task("UpwindAdvance")
                 .method_of_lines()
-                .reads({scalar})
-                .contributes_flux({scalar.flux()})
-                .footprint(-1, 1)
                 .scope(Scope::level)
-                .timestep(
-                    [scalar, velocity, cfl](OperatorInvocation const &call) {
-                      return dt_constraint(call, velocity, cfl);
-                    })
-                .evaluate_rhs(
-                    [scalar, velocity, cfl](OperatorInvocation const &call) {
-                      return evaluate_rhs(call, scalar, velocity, cfl);
-                    }))
+                .reads<AdvectionViews>(
+                    read_field<AdvectedScalar>(scalar, isotropic_stencil(1)))
+                .contributes_flux<AdvectionFluxes>(
+                    flux_field<AdvectedScalar>(scalar))
+                .timestep([velocity, cfl](TaskContext const &context,
+                                          ParameterLookup const &params,
+                                          AdvectionViews const &views) {
+                  return dt_constraint(context, params, views, velocity, cfl);
+                })
+                .evaluate_rhs([velocity, cfl](TaskContext const &context,
+                                              ParameterLookup const &params,
+                                              AdvectionViews const &views,
+                                              AdvectionFluxes const &fluxes) {
+                  return evaluate_rhs(context, params, views, fluxes, velocity,
+                                      cfl);
+                })
+                .build())
       .parameter(cfl)
       .parameter(velocity)
       .expose_field("scalar", scalar);

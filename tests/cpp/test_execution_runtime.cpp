@@ -103,8 +103,9 @@ pyquokka::plugin::Component const &test_operator_component() {
                 return std::numeric_limits<amrex::Real>::quiet_NaN();
               }
               auto const &context = invocation.context();
-              if (invocation.reads().size() != 1 ||
-                  !invocation.reads()[0].view.ok() ||
+              auto const raw_reads = detail::InvocationAccess::raw_reads(invocation);
+              if (raw_reads.size() != 1 ||
+                  !raw_reads[0].view.ok() ||
                   context.task_id != "advance" || context.level < 0 ||
                   context.time < 0.0) {
                 return amrex::Real{-1.0};
@@ -127,14 +128,17 @@ pyquokka::plugin::Component const &test_operator_component() {
                   throw std::runtime_error("injected native operator exception");
                 }
               }
-              if (invocation.reads().size() != 1 ||
-                  invocation.fluxes().size() != AMREX_SPACEDIM ||
-                  !invocation.sources().empty()) {
+              auto const raw_reads = detail::InvocationAccess::raw_reads(invocation);
+              auto const raw_fluxes = detail::InvocationAccess::raw_fluxes(invocation);
+              auto const raw_sources = detail::InvocationAccess::raw_sources(invocation);
+              if (raw_reads.size() != 1 ||
+                  raw_fluxes.size() != AMREX_SPACEDIM ||
+                  !raw_sources.empty()) {
                 return 1;
               }
-              auto const &old_state = invocation.reads()[0].view;
+              auto const &old_state = raw_reads[0].view;
               pyquokka::RealFaceFluxView const *face_flux = nullptr;
-              for (auto const &entry : invocation.fluxes()) {
+              for (auto const &entry : raw_fluxes) {
                 if (entry.view.direction() == 0) {
                   face_flux = &entry.view;
                 } else {
@@ -174,12 +178,14 @@ pyquokka::plugin::Component const &source_operator_component() {
                  return amrex::Real{0.1};
                })
                .evaluate_rhs([](OperatorInvocation const &invocation) {
-                 if (!invocation.reads().empty() ||
-                     !invocation.fluxes().empty() ||
-                     invocation.sources().size() != 1) {
+                 auto const raw_reads = detail::InvocationAccess::raw_reads(invocation);
+                 auto const raw_fluxes = detail::InvocationAccess::raw_fluxes(invocation);
+                 auto const raw_sources = detail::InvocationAccess::raw_sources(invocation);
+                 if (!raw_reads.empty() || !raw_fluxes.empty() ||
+                     raw_sources.size() != 1) {
                    return 1;
                  }
-                 auto const source = invocation.sources()[0].view;
+                 auto const source = raw_sources[0].view;
                  auto const values = source.array();
                  amrex::ParallelFor(source.region(),
                                     [=](int i, int j, int k) noexcept {
@@ -203,13 +209,15 @@ pyquokka::plugin::Component const &growth_operator_component() {
                  return amrex::Real{0.1};
                })
                .evaluate_rhs([](OperatorInvocation const &invocation) {
-                 if (invocation.reads().size() != 1 ||
-                     !invocation.fluxes().empty() ||
-                     invocation.sources().size() != 1) {
+                 auto const raw_reads = detail::InvocationAccess::raw_reads(invocation);
+                 auto const raw_fluxes = detail::InvocationAccess::raw_fluxes(invocation);
+                 auto const raw_sources = detail::InvocationAccess::raw_sources(invocation);
+                 if (raw_reads.size() != 1 || !raw_fluxes.empty() ||
+                     raw_sources.size() != 1) {
                    return 1;
                  }
-                 auto const input = invocation.reads()[0].view.array();
-                 auto const source = invocation.sources()[0].view;
+                 auto const input = raw_reads[0].view.array();
+                 auto const source = raw_sources[0].view;
                  auto const output = source.array();
                  amrex::ParallelFor(source.region(),
                                     [=](int i, int j, int k) noexcept {
@@ -250,7 +258,7 @@ pyquokka::plugin::Component const &test_diagnostic_component() {
                      previous_masks.clear();
                    }
                  }
-                 amrex::Real mass = 0.0;
+                 amrex::Real local_mass = 0.0;
                  for (std::size_t level_index = 0;
                       level_index < invocation.level_count(); ++level_index) {
                    auto const entry = invocation.level(level_index);
@@ -259,7 +267,7 @@ pyquokka::plugin::Component const &test_diagnostic_component() {
                    auto const data = read.values->const_arrays();
                    auto const included = entry.included().const_arrays();
                    int const component_offset = read.component_offset;
-                   mass +=
+                   local_mass +=
                        entry.cell_volume() *
                        amrex::ParReduce(
                            amrex::TypeList<amrex::ReduceOpSum>{},
@@ -273,12 +281,14 @@ pyquokka::plugin::Component const &test_diagnostic_component() {
                                          : 0.0};
                            });
                  }
-                 amrex::ParallelDescriptor::ReduceRealSum(mass);
+                 auto const mass = invocation.reduce_sum(local_mass);
                  auto evaluations = invocation.load_state<amrex::Real>();
                  evaluations += 1.0;
                  invocation.store_state(evaluations);
-                 return DiagnosticResults{{"mass", mass},
-                                          {"evaluations", evaluations}};
+                 return DiagnosticResults{
+                     {"mass", mass},
+                     {"evaluations",
+                      invocation.derived_from(mass, evaluations)}};
                }));
     return c;
   }();
@@ -798,7 +808,8 @@ void test_contract_sentinel_auditing() {
         Task("audit_flux")
             .method_of_lines()
             .timestep([](OperatorInvocation const &invocation) {
-              auto const &view = invocation.reads()[0].view;
+              auto const &view =
+                  detail::InvocationAccess::raw_reads(invocation)[0].view;
               auto const arr = view.array();
               auto const box = amrex::grow(view.region(), -1);
               if (failure_case == "audit_timestep_overread") {
@@ -814,9 +825,11 @@ void test_contract_sentinel_auditing() {
               return amrex::Real{0.1};
             })
             .evaluate_rhs([](OperatorInvocation const &invocation) {
-              auto const &read_view = invocation.reads()[0].view;
+              auto const &read_view =
+                  detail::InvocationAccess::raw_reads(invocation)[0].view;
               auto const old = read_view.array();
-              for (auto const &entry : invocation.fluxes()) {
+              for (auto const &entry :
+                   detail::InvocationAccess::raw_fluxes(invocation)) {
                 auto const flux = entry.view.array();
                 auto const faces = entry.view.region();
                 if (failure_case == "audit_unwritten_flux" &&
@@ -850,7 +863,8 @@ void test_contract_sentinel_auditing() {
               return amrex::Real{0.1};
             })
             .evaluate_rhs([](OperatorInvocation const &invocation) {
-              auto const &src_view = invocation.sources()[0].view;
+              auto const &src_view =
+                  detail::InvocationAccess::raw_sources(invocation)[0].view;
               if (failure_case == "audit_unwritten_source") {
                 return 0;
               }

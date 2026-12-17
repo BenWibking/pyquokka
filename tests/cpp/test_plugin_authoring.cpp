@@ -119,15 +119,75 @@ static_assert(
     !std::is_same_v<pyquokka::GridVelocity, pyquokka::ParticleVelocity>);
 static_assert(!std::is_same_v<pyquokka::hydro::Density, TestComovingDensity>);
 
+// Untyped view lookups are private to OperatorInvocation (not callable by
+// source-plugin callbacks).
+template <typename T>
+concept HasPublicUntypedRead = requires(T const &inv, Field const &f) {
+  inv.read(f);
+};
+template <typename T>
+concept HasPublicUntypedFlux = requires(T const &inv, Field const &f) {
+  inv.flux(f, 0);
+};
+template <typename T>
+concept HasPublicUntypedSource = requires(T const &inv, Field const &f) {
+  inv.source(f);
+};
+static_assert(!HasPublicUntypedRead<OperatorInvocation>);
+static_assert(!HasPublicUntypedFlux<OperatorInvocation>);
+static_assert(!HasPublicUntypedSource<OperatorInvocation>);
+
+// Diagnostics cannot return bare rank-local scalars; values must originate
+// from runtime-owned reductions or IO-processor broadcasts.
+static_assert(!std::is_default_constructible_v<GlobalDiagnosticValue>);
+static_assert(!std::is_convertible_v<amrex::Real, GlobalDiagnosticValue>);
+static_assert(!std::is_constructible_v<GlobalDiagnosticValue, amrex::Real>);
+static_assert(
+    !std::is_default_constructible_v<HierarchyReduction<amrex::Real, Sum>>);
+static_assert(!std::is_constructible_v<HierarchyReduction<amrex::Real, Sum>,
+                                       amrex::Real>);
+static_assert(!std::is_default_constructible_v<IoProcessorResult<amrex::Real>>);
+static_assert(
+    !std::is_constructible_v<IoProcessorResult<amrex::Real>, amrex::Real>);
+
+// Index and ownership types cannot be implicitly confused.
+static_assert(
+    !std::is_same_v<pyquokka::GlobalCellIndex, pyquokka::LocalCellIndex>);
+static_assert(!std::is_convertible_v<pyquokka::GlobalCellIndex,
+                                     pyquokka::LocalCellIndex>);
+static_assert(!std::is_convertible_v<pyquokka::LocalCellIndex,
+                                     pyquokka::GlobalCellIndex>);
+
+struct TestTypedStateViews {
+  pyquokka::CellReadView<pyquokka::hydro::Density> density;
+  pyquokka::CellReadView<pyquokka::hydro::Momentum> momentum;
+  pyquokka::CellReadView<pyquokka::hydro::TotalEnergy> total_energy;
+};
+
+struct TestTypedFluxViews {
+  pyquokka::DirectionalFluxView<pyquokka::hydro::Density> density;
+};
+
+struct TestTypedSourceViews {
+  pyquokka::CellRateView<pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>
+      total_energy;
+};
+
 void verify_typed_views_and_constitutive(std::string const &failure) {
   amrex::Box const cell_box(amrex::IntVect(AMREX_D_DECL(0, 0, 0)),
                             amrex::IntVect(AMREX_D_DECL(3, 3, 3)));
   amrex::Box const xface_box = amrex::surroundingNodes(cell_box, 0);
+#if AMREX_SPACEDIM >= 2
+  amrex::Box const yface_box = amrex::surroundingNodes(cell_box, 1);
+#endif
 
   amrex::FArrayBox rho_fab(cell_box, 1);
   amrex::FArrayBox mom_fab(cell_box, 3);
   amrex::FArrayBox etot_fab(cell_box, 1);
-  amrex::FArrayBox flux_fab(xface_box, 1);
+  amrex::FArrayBox xflux_fab(xface_box, 1);
+#if AMREX_SPACEDIM >= 2
+  amrex::FArrayBox yflux_fab(yface_box, 1);
+#endif
   amrex::FArrayBox rate_fab(cell_box, 1);
 
   rho_fab.setVal<amrex::RunOn::Host>(2.0);
@@ -136,13 +196,25 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
   mom_fab.setVal<amrex::RunOn::Host>(0.0, 2);
   // Kinetic energy density = 0.5 * 4 / 2 = 1.0; internal energy = 3.0.
   etot_fab.setVal<amrex::RunOn::Host>(4.0);
-  flux_fab.setVal<amrex::RunOn::Host>(0.0);
+  xflux_fab.setVal<amrex::RunOn::Host>(0.0);
+#if AMREX_SPACEDIM >= 2
+  yflux_fab.setVal<amrex::RunOn::Host>(0.0);
+#endif
   rate_fab.setVal<amrex::RunOn::Host>(0.0);
 
   Field density("density");
   Field momentum("momentum");
   momentum.shape({3});
   Field total_energy("total_energy");
+
+  // Component count mismatch is caught immediately at typed binding creation.
+  bool rejected_binding = false;
+  try {
+    static_cast<void>(read_field<pyquokka::hydro::Momentum>(density));
+  } catch (std::invalid_argument const &) {
+    rejected_binding = true;
+  }
+  assert(rejected_binding);
 
   std::array<NamedCellReadView, 3> reads{{
       {"density", pyquokka::RealCellReadView(cell_box, rho_fab.const_array(), 1)},
@@ -151,10 +223,19 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
       {"total_energy",
        pyquokka::RealCellReadView(cell_box, etot_fab.const_array(), 1)},
   }};
+#if AMREX_SPACEDIM == 1
   std::array<NamedFaceFluxView, 1> fluxes{{
       {"density",
-       pyquokka::RealFaceFluxView(xface_box, flux_fab.array(), 1, 0)},
+       pyquokka::RealFaceFluxView(xface_box, xflux_fab.array(), 1, 0)},
   }};
+#else
+  std::array<NamedFaceFluxView, 2> fluxes{{
+      {"density",
+       pyquokka::RealFaceFluxView(xface_box, xflux_fab.array(), 1, 0)},
+      {"density",
+       pyquokka::RealFaceFluxView(yface_box, yflux_fab.array(), 1, 1)},
+  }};
+#endif
   std::array<NamedCellSourceView, 1> sources{{
       {"total_energy",
        pyquokka::RealCellWriteView(cell_box, rate_fab.array(), 1)},
@@ -163,59 +244,104 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
   OperatorInvocation invocation(reads, fluxes, sources, TaskContext{}, {});
 
   if (failure == "typed_read_component_mismatch") {
-    static_cast<void>(invocation.read_as<pyquokka::hydro::Momentum>(density));
+    static_cast<void>(
+        detail::InvocationAccess::read_as<pyquokka::hydro::Momentum>(invocation,
+                                                                     density));
   }
   if (failure == "typed_flux_component_mismatch") {
-    static_cast<void>(
-        invocation.flux_as<pyquokka::hydro::Momentum, pyquokka::Axis::x>(
-            density));
+    static_cast<void>(detail::InvocationAccess::flux_as<
+                      pyquokka::hydro::Momentum, pyquokka::Axis::x>(invocation,
+                                                                    density));
   }
 
-  auto const rho_view = invocation.read_as<pyquokka::hydro::Density>(density);
-  auto const mom_view = invocation.read_as<pyquokka::hydro::Momentum>(momentum);
-  auto const etot_view =
-      invocation.read_as<pyquokka::hydro::TotalEnergy>(total_energy);
-  auto const flux_view =
-      invocation.flux_as<pyquokka::hydro::Density, pyquokka::Axis::x>(density);
-  auto const rate_view =
-      invocation.source_as<pyquokka::hydro::TotalEnergy>(total_energy);
+  // Exercise single typed registration builder with hand-authored view structs.
+  Stencil const anisotropic =
+#if AMREX_SPACEDIM == 1
+      Stencil::cells({{-2, 2}});
+#else
+      Stencil::cells({{-2, 2}, {-1, 1}});
+#endif
+  Component typed_component = Component::operator_component("test:typed");
+  typed_component.task(
+      typed_task("typed_op")
+          .method_of_lines()
+          .scope(Scope::level)
+          .reads<TestTypedStateViews>(
+              read_field<pyquokka::hydro::Density>(density, anisotropic),
+              read_field<pyquokka::hydro::Momentum>(momentum,
+                                                    isotropic_stencil(1)),
+              read_field<pyquokka::hydro::TotalEnergy>(total_energy,
+                                                       Stencil::zero()))
+          .contributes_flux<TestTypedFluxViews>(
+              flux_field<pyquokka::hydro::Density>(density))
+          .contributes_source<TestTypedSourceViews>(
+              source_field<pyquokka::hydro::TotalEnergy>(total_energy))
+          .timestep([](TaskContext const &, ParameterLookup const &,
+                       TestTypedStateViews const &views) {
+            auto const rho = views.density.at(1, 0, 0);
+            auto const mom = views.momentum.at(1, 0, 0);
+            auto const etot = views.total_energy.at(1, 0, 0);
+            auto const eint =
+                pyquokka::hydro::recover_internal_energy(etot, mom, rho);
+            assert(eint.ok());
+            assert(std::abs(eint.value().raw() - 3.0) < 1e-12);
+            return amrex::Real{0.5};
+          })
+          .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
+                           TestTypedStateViews const &views,
+                           TestTypedFluxViews const &flux_views,
+                           TestTypedSourceViews const &source_views) {
+            amrex::Real const gamma = 5.0 / 3.0;
+            auto const prim = pyquokka::hydro::conserved_to_primitive(
+                views.density.at(1, 0, 0), views.momentum.at(1, 0, 0),
+                views.total_energy.at(1, 0, 0), gamma);
+            assert(pyquokka::hydro::valid(prim));
+            assert(std::abs(prim.pressure - 2.0) < 1e-12);
+            auto const flux = pyquokka::hydro::euler_hllc_flux(
+                prim, prim, gamma, pyquokka::Axis::x);
+            flux_views.density.axis<pyquokka::Axis::x>().store(1, 0, 0,
+                                                               flux.mass);
+            source_views.total_energy.store(
+                1, 0, 0,
+                pyquokka::RateOf<pyquokka::hydro::TotalEnergy>::from_raw(
+                    -0.25));
+            return 0;
+          })
+          .build());
 
-  assert(rho_view.valid_box(1) == amrex::grow(cell_box, -1));
-  auto const rho = rho_view.at(1, 0, 0);
-  auto const mom = mom_view.at(1, 0, 0);
-  auto const etot = etot_view.at(1, 0, 0);
+  assert(typed_component.tasks().size() == 1);
+  assert(typed_component.tasks()[0].read_stencils().size() == 3);
+  assert(typed_component.tasks()[0].read_stencils()[0].stencil == anisotropic);
+  assert(typed_component.tasks()[0].read_stencils()[2].stencil ==
+         Stencil::zero());
 
-  auto const eint = pyquokka::hydro::recover_internal_energy(etot, mom, rho);
-  assert(eint.ok());
-  assert(std::abs(eint.value().raw() - 3.0) < 1e-12);
-
-  amrex::Real const gamma = 5.0 / 3.0;
-  auto const pressure =
-      pyquokka::hydro::ideal_gas_pressure(rho, eint.value(), gamma);
-  assert(pressure.ok());
-  assert(std::abs(pressure.value().raw() - 2.0) < 1e-12);
-
-  auto const prim =
-      pyquokka::hydro::conserved_to_primitive(rho, mom, etot, gamma);
-  assert(pyquokka::hydro::valid(prim));
-  assert(std::abs(prim.pressure - 2.0) < 1e-12);
-
-  auto const flux =
-      pyquokka::hydro::euler_hllc_flux(prim, prim, gamma, pyquokka::Axis::x);
-  flux_view.store(1, 0, 0, flux.mass);
-  assert(std::abs(flux_fab.const_array()(1, 0, 0) - 2.0) < 1e-12);
-
-  rate_view.store(
-      1, 0, 0, pyquokka::RateOf<pyquokka::hydro::TotalEnergy>::from_raw(-0.25));
+  TaskContext typed_ctx{};
+  typed_ctx.task_id = "typed_op";
+  assert(typed_component.invoke_timestep(reads, typed_ctx, {}) == 0.5);
+  assert(typed_component.invoke_rhs(reads, fluxes, sources, typed_ctx, {}) == 0);
+  assert(std::abs(xflux_fab.const_array()(1, 0, 0) - 2.0) < 1e-12);
   assert(std::abs(rate_fab.const_array()(1, 0, 0) + 0.25) < 1e-12);
+
+  auto const rho_view =
+      detail::InvocationAccess::read_as<pyquokka::hydro::Density>(invocation,
+                                                                  density);
+  auto const mom_view =
+      detail::InvocationAccess::read_as<pyquokka::hydro::Momentum>(invocation,
+                                                                   momentum);
+  auto const etot_view =
+      detail::InvocationAccess::read_as<pyquokka::hydro::TotalEnergy>(
+          invocation, total_energy);
+  assert(rho_view.valid_box(1) == amrex::grow(cell_box, -1));
+  assert(rho_view.valid_box(isotropic_stencil(1)) == amrex::grow(cell_box, -1));
 
   // Kinetic energy exceeds total energy -> invalid internal energy recovery.
   etot_fab.setVal<amrex::RunOn::Host>(0.5);
   auto const bad_eint = pyquokka::hydro::recover_internal_energy(
-      etot_view.at(1, 0, 0), mom, rho);
+      etot_view.at(1, 0, 0), mom_view.at(1, 0, 0), rho_view.at(1, 0, 0));
   assert(!bad_eint.ok());
   auto const bad_prim = pyquokka::hydro::conserved_to_primitive(
-      rho, mom, etot_view.at(1, 0, 0), gamma);
+      rho_view.at(1, 0, 0), mom_view.at(1, 0, 0), etot_view.at(1, 0, 0),
+      5.0 / 3.0);
   assert(!pyquokka::hydro::valid(bad_prim));
 
   // Verify guarded AbsoluteTime / Duration arithmetic.
@@ -223,6 +349,28 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
   auto const dt = pyquokka::QuantityAccess::make<pyquokka::Duration>(0.25);
   auto const t1 = t0 + dt;
   assert(std::abs((t1 - t0).raw() - 0.25) < 1e-12);
+
+  // Verify typed BoxCoordinates and LevelGeometry conversions.
+  amrex::Box const shifted_box(amrex::IntVect(AMREX_D_DECL(4, 4, 4)),
+                               amrex::IntVect(AMREX_D_DECL(7, 7, 7)));
+  pyquokka::BoxCoordinates const coords(shifted_box);
+  pyquokka::GlobalCellIndex const global_idx{
+      amrex::IntVect(AMREX_D_DECL(6, 5, 4))};
+  auto const local_idx = coords.to_local(global_idx);
+  assert(local_idx.value == amrex::IntVect(AMREX_D_DECL(2, 1, 0)));
+  assert(coords.to_global(local_idx) == global_idx);
+
+  std::array<amrex::Real, AMREX_SPACEDIM> const lo{AMREX_D_DECL(0.0, 0.0, 0.0)};
+  std::array<amrex::Real, AMREX_SPACEDIM> const hi{AMREX_D_DECL(1.0, 1.0, 1.0)};
+  amrex::RealBox const physical_domain(lo.data(), hi.data());
+  amrex::Box const domain_box(amrex::IntVect(AMREX_D_DECL(0, 0, 0)),
+                              amrex::IntVect(AMREX_D_DECL(7, 7, 7)));
+  amrex::Geometry const amrex_geom(domain_box, physical_domain, 0,
+                                   {AMREX_D_DECL(1, 1, 1)});
+  pyquokka::LevelGeometry const level_geom(amrex_geom);
+  auto const center =
+      level_geom.cell_center(pyquokka::GlobalCellIndex{amrex::IntVect(0)});
+  assert(std::abs(center[0] - 0.0625) < 1e-12);
 }
 
 bool throw_rhs = false;
@@ -310,8 +458,9 @@ Plugin definition() {
                 .reads({selected_field.resource()})
                 .scope(Scope::hierarchy)
                 .requires_synchronized_hierarchy()
-                .evaluate([](DiagnosticInvocation const &) {
-                  return DiagnosticResults{{"value", 1.0}};
+                .evaluate([](DiagnosticInvocation const &call) {
+                  return DiagnosticResults{
+                      {"value", call.broadcast_from_io(1.0)}};
                 }))
       .parameter(selected_field);
   return plugin;

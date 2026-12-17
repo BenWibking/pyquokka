@@ -48,6 +48,6 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
 
 std::vector<StorageBinding>
 plan_storage(std::vector<ComponentInstance> const &instances,
-             std::map<std::string, FieldSchema> const &fields);
+             std::map<std::string, FieldSchema> const &fields, int dimension);
 
 } // namespace pyquokka::compiler::detail

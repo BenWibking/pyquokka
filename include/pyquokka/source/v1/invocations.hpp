@@ -5,10 +5,12 @@
 #include <AMReX_Geometry.H>
 #include <AMReX_GpuContainers.H>
 #include <AMReX_MultiFab.H>
+#include <AMReX_ParallelDescriptor.H>
 #include <AMReX_iMultiFab.H>
 
 #include <pyquokka/resolved_view.hpp>
 #include <pyquokka/source/v1/contracts.hpp>
+#include <pyquokka/source/v1/geometry.hpp>
 
 #include <cstddef>
 #include <cstring>
@@ -51,6 +53,10 @@ struct NamedCellSourceView {
   pyquokka::RealCellWriteView view;
 };
 
+namespace detail {
+struct InvocationAccess;
+} // namespace detail
+
 class OperatorInvocation {
 public:
   OperatorInvocation(std::span<NamedCellReadView const> reads,
@@ -61,6 +67,16 @@ public:
         parameters_(parameters) {}
 
   [[nodiscard]] TaskContext const &context() const noexcept { return context_; }
+  [[nodiscard]] ParameterLookup const &parameters() const noexcept {
+    return parameters_;
+  }
+
+  template <class Handle> [[nodiscard]] auto get(Handle const &handle) const {
+    return parameters_.get(handle);
+  }
+
+private:
+  friend struct detail::InvocationAccess;
 
   [[nodiscard]] pyquokka::RealCellReadView const &
   read(SemanticType const &v) const {
@@ -124,40 +140,6 @@ public:
     return named.view;
   }
 
-  template <typename QuantityT>
-  [[nodiscard]] pyquokka::CellReadView<QuantityT>
-  read_as(Field const &v) const {
-    return pyquokka::CellReadView<QuantityT>(read(v));
-  }
-
-  template <typename QuantityT, pyquokka::Axis A>
-  [[nodiscard]] pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>
-  flux_as(Field const &v) const {
-    return pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>(
-        flux(v, static_cast<int>(A)));
-  }
-
-  template <typename QuantityT>
-  [[nodiscard]] pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>
-  source_as(Field const &v) const {
-    return pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>(source(v));
-  }
-
-  template <class Handle> [[nodiscard]] auto get(Handle const &handle) const {
-    return parameters_.get(handle);
-  }
-
-  [[nodiscard]] std::span<NamedCellReadView const> reads() const noexcept {
-    return reads_;
-  }
-  [[nodiscard]] std::span<NamedFaceFluxView const> fluxes() const noexcept {
-    return fluxes_;
-  }
-  [[nodiscard]] std::span<NamedCellSourceView const> sources() const noexcept {
-    return sources_;
-  }
-
-private:
   template <class Entry>
   static Entry const &unique(std::span<Entry const> entries,
                              std::string_view id) {
@@ -182,6 +164,66 @@ private:
   TaskContext context_;
   ParameterLookup parameters_;
 };
+
+namespace detail {
+
+// Internal binding bridge used only by TypedTaskBuilder and low-level runtime
+// audit tests. Source-plugin callbacks cannot perform untyped view lookups.
+struct InvocationAccess {
+  template <typename QuantityT>
+  [[nodiscard]] static pyquokka::CellReadView<QuantityT>
+  read_as(OperatorInvocation const &invocation, Field const &field) {
+    return pyquokka::CellReadView<QuantityT>(invocation.read(field));
+  }
+
+  template <typename QuantityT, pyquokka::Axis A>
+  [[nodiscard]] static pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>
+  flux_as(OperatorInvocation const &invocation, Field const &field) {
+    return pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>(
+        invocation.flux(field, static_cast<int>(A)));
+  }
+
+  template <typename QuantityT>
+  [[nodiscard]] static pyquokka::DirectionalFluxView<QuantityT>
+  directional_flux_as(OperatorInvocation const &invocation,
+                      Field const &field) {
+#if AMREX_SPACEDIM == 1
+    return pyquokka::DirectionalFluxView<QuantityT>(
+        flux_as<QuantityT, pyquokka::Axis::x>(invocation, field));
+#elif AMREX_SPACEDIM == 2
+    return pyquokka::DirectionalFluxView<QuantityT>(
+        flux_as<QuantityT, pyquokka::Axis::x>(invocation, field),
+        flux_as<QuantityT, pyquokka::Axis::y>(invocation, field));
+#elif AMREX_SPACEDIM == 3
+    return pyquokka::DirectionalFluxView<QuantityT>(
+        flux_as<QuantityT, pyquokka::Axis::x>(invocation, field),
+        flux_as<QuantityT, pyquokka::Axis::y>(invocation, field),
+        flux_as<QuantityT, pyquokka::Axis::z>(invocation, field));
+#endif
+  }
+
+  template <typename QuantityT>
+  [[nodiscard]] static pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>
+  source_as(OperatorInvocation const &invocation, Field const &field) {
+    return pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>(
+        invocation.source(field));
+  }
+
+  [[nodiscard]] static std::span<NamedCellReadView const>
+  raw_reads(OperatorInvocation const &invocation) noexcept {
+    return invocation.reads_;
+  }
+  [[nodiscard]] static std::span<NamedFaceFluxView const>
+  raw_fluxes(OperatorInvocation const &invocation) noexcept {
+    return invocation.fluxes_;
+  }
+  [[nodiscard]] static std::span<NamedCellSourceView const>
+  raw_sources(OperatorInvocation const &invocation) noexcept {
+    return invocation.sources_;
+  }
+};
+
+} // namespace detail
 
 struct NamedMultiFabRead {
   std::string_view semantic_type_id;
@@ -260,6 +302,9 @@ public:
   [[nodiscard]] amrex::Geometry const &geometry() const {
     return *level_->geometry;
   }
+  [[nodiscard]] pyquokka::LevelGeometry level_geometry() const noexcept {
+    return pyquokka::LevelGeometry(*level_->geometry);
+  }
   [[nodiscard]] amrex::Real cell_volume() const noexcept {
     return level_->cell_volume;
   }
@@ -269,9 +314,78 @@ private:
   ParameterLookup parameters_;
 };
 
+// Typed hierarchy-global diagnostic values. Diagnostics cannot return raw
+// rank-local scalars; values must originate from a runtime-owned MPI reduction
+// or IO-processor consensus broadcast.
+struct Sum {};
+struct Min {};
+struct Max {};
+
+class DiagnosticInvocation;
+class GlobalDiagnosticValue;
+
+template <typename T, typename Op> class HierarchyReduction {
+public:
+  using value_type = T;
+  using reduction_op = Op;
+
+  HierarchyReduction() = delete;
+
+  [[nodiscard]] constexpr T value() const noexcept { return value_; }
+
+private:
+  friend class DiagnosticInvocation;
+  friend class GlobalDiagnosticValue;
+
+  constexpr explicit HierarchyReduction(T value) noexcept : value_(value) {}
+
+  T value_;
+};
+
+template <typename T> class IoProcessorResult {
+public:
+  using value_type = T;
+
+  IoProcessorResult() = delete;
+
+  [[nodiscard]] constexpr T value() const noexcept { return value_; }
+
+private:
+  friend class DiagnosticInvocation;
+  friend class GlobalDiagnosticValue;
+
+  constexpr explicit IoProcessorResult(T value) noexcept : value_(value) {}
+
+  T value_;
+};
+
+class GlobalDiagnosticValue {
+public:
+  GlobalDiagnosticValue() = delete;
+
+  template <typename Op>
+  constexpr GlobalDiagnosticValue(
+      HierarchyReduction<amrex::Real, Op> reduced) noexcept
+      : value_(reduced.value()) {}
+
+  constexpr GlobalDiagnosticValue(
+      IoProcessorResult<amrex::Real> result) noexcept
+      : value_(result.value()) {}
+
+  [[nodiscard]] constexpr amrex::Real value() const noexcept { return value_; }
+
+private:
+  friend class DiagnosticInvocation;
+
+  constexpr explicit GlobalDiagnosticValue(amrex::Real value) noexcept
+      : value_(value) {}
+
+  amrex::Real value_;
+};
+
 class DiagnosticResults {
 public:
-  using Entry = std::pair<std::string, amrex::Real>;
+  using Entry = std::pair<std::string, GlobalDiagnosticValue>;
   DiagnosticResults(std::initializer_list<Entry> entries) : entries_(entries) {}
   explicit DiagnosticResults(std::vector<Entry> entries)
       : entries_(std::move(entries)) {}
@@ -304,6 +418,33 @@ public:
   }
   [[nodiscard]] int refinement_ratio() const noexcept {
     return hierarchy_->refinement_ratio;
+  }
+  [[nodiscard]] HierarchyReduction<amrex::Real, Sum>
+  reduce_sum(amrex::Real local_value) const {
+    amrex::ParallelDescriptor::ReduceRealSum(local_value);
+    return HierarchyReduction<amrex::Real, Sum>(local_value);
+  }
+  [[nodiscard]] HierarchyReduction<amrex::Real, Min>
+  reduce_min(amrex::Real local_value) const {
+    amrex::ParallelDescriptor::ReduceRealMin(local_value);
+    return HierarchyReduction<amrex::Real, Min>(local_value);
+  }
+  [[nodiscard]] HierarchyReduction<amrex::Real, Max>
+  reduce_max(amrex::Real local_value) const {
+    amrex::ParallelDescriptor::ReduceRealMax(local_value);
+    return HierarchyReduction<amrex::Real, Max>(local_value);
+  }
+  [[nodiscard]] IoProcessorResult<amrex::Real>
+  broadcast_from_io(amrex::Real value) const {
+    amrex::ParallelDescriptor::Bcast(
+        &value, 1, amrex::ParallelDescriptor::IOProcessorNumber());
+    return IoProcessorResult<amrex::Real>(value);
+  }
+  template <typename Op>
+  [[nodiscard]] GlobalDiagnosticValue
+  derived_from(HierarchyReduction<amrex::Real, Op> const &,
+               amrex::Real derived_value) const noexcept {
+    return GlobalDiagnosticValue(derived_value);
   }
   template <class State> [[nodiscard]] State load_state() const {
     static_assert(std::is_trivially_copyable_v<State>);

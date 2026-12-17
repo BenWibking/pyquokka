@@ -65,7 +65,7 @@ void validate_mesh(CompileInput const &input) {
 }
 
 void validate_component_task(ComponentInstance const &instance,
-                             TaskContract const &task) {
+                             TaskContract const &task, int dimension) {
   if (instance.contract.kind == "operator" && task.scope != "level") {
     throw ContractFailure("operator task " + task.id +
                           " must have level scope");
@@ -130,8 +130,34 @@ void validate_component_task(ComponentInstance const &instance,
     }
     source_targets.insert(target);
   }
+  if (task.footprint_lower > 0 || task.footprint_upper < 0) {
+    throw ContractFailure("task " + task.id +
+                          " declares an invalid footprint range");
+  }
+  for (auto const &entry : task.read_stencils) {
+    for (int axis = 0; axis < 3; ++axis) {
+      auto const &range = entry.stencil.axes[static_cast<std::size_t>(axis)];
+      if (axis < dimension) {
+        if (range.lower > 0 || range.upper < 0) {
+          throw ContractFailure("task " + task.id +
+                                " declares an invalid stencil range for " +
+                                entry.resource);
+        }
+      } else if (range.lower != 0 || range.upper != 0) {
+        throw ContractFailure("task " + task.id +
+                              " declares a stencil on an inactive axis for " +
+                              entry.resource);
+      }
+    }
+  }
+  bool const has_nonzero_read_stencil = std::any_of(
+      task.read_stencils.begin(), task.read_stencils.end(),
+      [&](ReadStencilContract const &entry) {
+        return !entry.stencil.is_zero(dimension);
+      });
   if (!task.source_contributions.empty() &&
-      (task.footprint_lower != 0 || task.footprint_upper != 0)) {
+      (task.footprint_lower != 0 || task.footprint_upper != 0 ||
+       has_nonzero_read_stencil)) {
     throw ContractFailure("local-source task " + task.id +
                           " must have zero-width spatial footprint");
   }
@@ -359,7 +385,7 @@ ValidatedContracts validate_contracts(CompileInput const &input) {
       }
     }
     for (auto const &task : instance.contract.tasks) {
-      validate_component_task(instance, task);
+      validate_component_task(instance, task, input.dimension);
     }
   }
   validate_initial_conditions_and_refinement(input, validated.fields);

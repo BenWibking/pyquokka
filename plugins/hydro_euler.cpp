@@ -14,12 +14,26 @@
 namespace {
 
 using pyquokka::Axis;
+using pyquokka::CellReadView;
+using pyquokka::DirectionalFluxView;
 using pyquokka::hydro::Density;
 using pyquokka::hydro::EulerFaceFlux;
 using pyquokka::hydro::Momentum;
 using pyquokka::hydro::TotalEnergy;
 
 constexpr int reconstruction_ghost_cells = 2;
+
+struct HydroViews {
+  CellReadView<Density> density;
+  CellReadView<Momentum> momentum;
+  CellReadView<TotalEnergy> total_energy;
+};
+
+struct HydroFluxes {
+  DirectionalFluxView<Density> density;
+  DirectionalFluxView<Momentum> momentum;
+  DirectionalFluxView<TotalEnergy> total_energy;
+};
 
 bool periodic_domain(pyquokka::plugin::TaskContext const &context) {
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
@@ -31,15 +45,13 @@ bool periodic_domain(pyquokka::plugin::TaskContext const &context) {
 }
 
 amrex::Real
-dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
-              pyquokka::plugin::Field const &density,
-              pyquokka::plugin::Field const &momentum,
-              pyquokka::plugin::Field const &energy,
+dt_constraint(pyquokka::plugin::TaskContext const &context,
+              pyquokka::plugin::ParameterLookup const &parameters,
+              HydroViews const &views,
               pyquokka::plugin::RealParameter const &gamma_parameter,
               pyquokka::plugin::RealParameter const &cfl_parameter) {
-  auto const gamma = invocation.get(gamma_parameter);
-  auto const cfl = invocation.get(cfl_parameter);
-  auto const &context = invocation.context();
+  auto const gamma = parameters.get(gamma_parameter);
+  auto const cfl = parameters.get(cfl_parameter);
 
   if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0) ||
       !periodic_domain(context)) {
@@ -55,9 +67,9 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
     minimum_spacing = amrex::min(minimum_spacing, context.dx[direction]);
   }
 
-  auto const density_view = invocation.read_as<Density>(density);
-  auto const momentum_view = invocation.read_as<Momentum>(momentum);
-  auto const energy_view = invocation.read_as<TotalEnergy>(energy);
+  auto const density_view = views.density;
+  auto const momentum_view = views.momentum;
+  auto const energy_view = views.total_energy;
   if (density_view.region() != momentum_view.region() ||
       density_view.region() != energy_view.region()) {
     amrex::Abort("invalid hydro state views");
@@ -92,23 +104,21 @@ dt_constraint(pyquokka::plugin::OperatorInvocation const &invocation,
   return cfl * minimum_spacing / maximum_signal;
 }
 
-int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
-                 pyquokka::plugin::Field const &density,
-                 pyquokka::plugin::Field const &momentum,
-                 pyquokka::plugin::Field const &energy,
+int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
+                 pyquokka::plugin::ParameterLookup const &parameters,
+                 HydroViews const &views, HydroFluxes const &fluxes,
                  pyquokka::plugin::RealParameter const &gamma_parameter,
                  pyquokka::plugin::RealParameter const &cfl_parameter) {
-  auto const gamma = invocation.get(gamma_parameter);
-  auto const cfl = invocation.get(cfl_parameter);
-  auto const &context = invocation.context();
+  auto const gamma = parameters.get(gamma_parameter);
+  auto const cfl = parameters.get(cfl_parameter);
   if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0) ||
       context.dt < 0.0 || !periodic_domain(context)) {
     amrex::Abort("invalid hydro parameters, timestep, or periodic boundaries");
   }
 
-  auto const density_view = invocation.read_as<Density>(density);
-  auto const momentum_view = invocation.read_as<Momentum>(momentum);
-  auto const energy_view = invocation.read_as<TotalEnergy>(energy);
+  auto const density_view = views.density;
+  auto const momentum_view = views.momentum;
+  auto const energy_view = views.total_energy;
   if (density_view.region() != momentum_view.region() ||
       density_view.region() != energy_view.region()) {
     amrex::Abort("invalid hydro state views");
@@ -116,9 +126,9 @@ int evaluate_rhs(pyquokka::plugin::OperatorInvocation const &invocation,
 
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
-    auto const density_flux = invocation.flux_as<Density, A>(density);
-    auto const momentum_flux = invocation.flux_as<Momentum, A>(momentum);
-    auto const energy_flux = invocation.flux_as<TotalEnergy, A>(energy);
+    auto const density_flux = fluxes.density.axis<A>();
+    auto const momentum_flux = fluxes.momentum.axis<A>();
+    auto const energy_flux = fluxes.total_energy.axis<A>();
     auto const valid =
         amrex::enclosedCells(density_flux.region(), static_cast<int>(A));
     if (momentum_flux.region() != density_flux.region() ||
@@ -194,28 +204,34 @@ pyquokka::plugin::Plugin plugin_definition() {
   auto &component =
       plugin.add(Component::operator_component("org.pyquokka.hydro:euler_hllc"));
 
+  auto const stencil = isotropic_stencil(reconstruction_ghost_cells);
   component.field(density)
       .field(momentum)
       .field(total_energy)
       .provides({Capability::dt_constraint(density), Capability::flux(density),
                  Capability::flux(momentum), Capability::flux(total_energy)})
-      .task(Task("EulerHllcFlux")
+      .task(typed_task("EulerHllcFlux")
                 .method_of_lines()
-                .reads({density, momentum, total_energy})
-                .contributes_flux(
-                    {density.flux(), momentum.flux(), total_energy.flux()})
-                .footprint(-2, 2)
                 .scope(Scope::level)
-                .timestep([density, momentum, total_energy, gamma,
-                           cfl](OperatorInvocation const &call) {
-                  return dt_constraint(call, density, momentum, total_energy,
-                                       gamma, cfl);
+                .reads<HydroViews>(read_field<Density>(density, stencil),
+                                   read_field<Momentum>(momentum, stencil),
+                                   read_field<TotalEnergy>(total_energy, stencil))
+                .contributes_flux<HydroFluxes>(
+                    flux_field<Density>(density), flux_field<Momentum>(momentum),
+                    flux_field<TotalEnergy>(total_energy))
+                .timestep([gamma, cfl](TaskContext const &context,
+                                       ParameterLookup const &params,
+                                       HydroViews const &views) {
+                  return dt_constraint(context, params, views, gamma, cfl);
                 })
-                .evaluate_rhs([density, momentum, total_energy, gamma,
-                               cfl](OperatorInvocation const &call) {
-                  return evaluate_rhs(call, density, momentum, total_energy,
-                                      gamma, cfl);
-                }))
+                .evaluate_rhs([gamma, cfl](TaskContext const &context,
+                                           ParameterLookup const &params,
+                                           HydroViews const &views,
+                                           HydroFluxes const &fluxes) {
+                  return evaluate_rhs(context, params, views, fluxes, gamma,
+                                      cfl);
+                })
+                .build())
       .parameter(gamma)
       .parameter(cfl)
       .expose_field("density", density)

@@ -23,6 +23,7 @@
 namespace pyquokka::plugin {
 
 using pyquokka::AmrPolicy;
+using pyquokka::AxisRange;
 using pyquokka::Centering;
 using pyquokka::CheckpointPolicy;
 using pyquokka::DimensionSpec;
@@ -34,7 +35,17 @@ using pyquokka::Measure;
 using pyquokka::Persistence;
 using pyquokka::Sampling;
 using pyquokka::StageTimeId;
+using pyquokka::Stencil;
 using pyquokka::ValueType;
+
+[[nodiscard]] constexpr Stencil isotropic_stencil(int radius) noexcept {
+  return Stencil::isotropic(radius, AMREX_SPACEDIM);
+}
+
+[[nodiscard]] constexpr Stencil isotropic_stencil(int lower,
+                                                  int upper) noexcept {
+  return Stencil::isotropic_range(lower, upper, AMREX_SPACEDIM);
+}
 
 enum class ComponentKind : std::uint8_t {
   operator_component,

@@ -38,9 +38,17 @@ struct PYQUOKKA_COMPILER_EXPORT GraphFailure : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+struct ReadStencilContract {
+  std::string resource;
+  pyquokka::Stencil stencil{};
+
+  bool operator==(ReadStencilContract const &) const = default;
+};
+
 struct TaskContract {
   std::string id;
   std::vector<std::string> reads;
+  std::vector<ReadStencilContract> read_stencils;
   std::vector<std::string> creates;
   std::vector<std::string> flux_contributions;
   std::vector<std::string> source_contributions;
@@ -172,6 +180,8 @@ struct ResolvedNode {
 
   [[nodiscard]] std::vector<std::string> logical_reads() const;
   [[nodiscard]] std::vector<std::string> logical_creates() const;
+  [[nodiscard]] std::vector<std::string> required_predicates() const;
+  [[nodiscard]] std::vector<std::string> established_predicates() const;
   Value canonical() const;
 };
 
@@ -186,6 +196,7 @@ struct ResourceBinding {
   int component_offset = 0;
   int components = 0;
   int ghost_cells = 0;
+  std::vector<int> ghost_axes;
 
   Value canonical() const;
 };
@@ -217,6 +228,8 @@ struct BoundNode {
   double rhs_weight = 1.0;
   double flux_weight = 1.0;
   int repeat_count = 0;
+  std::vector<std::string> requires_predicates;
+  std::vector<std::string> establishes_predicates;
 
   Value canonical() const;
 };
@@ -224,7 +237,7 @@ struct BoundNode {
 std::vector<BoundNode>
 bind_nodes(std::vector<ResolvedNode> const &nodes,
            std::vector<ComponentInstance> const &instances,
-           std::vector<StorageBinding> const &storage);
+           std::vector<StorageBinding> const &storage, int dimension = 1);
 
 struct StorageBinding {
   std::string semantic_type_id;
@@ -233,6 +246,7 @@ struct StorageBinding {
   int components = 0;
   int ghost_cells = 0;
   std::string reason;
+  std::vector<int> ghost_axes;
 
   Value canonical() const;
 };
