@@ -27,3 +27,4 @@
 - [Unaccepted design proposals](developer/proposals.md)
   - [Proposal: Heterogeneous physics execution](physics-execution-design.md)
   - [Proposal: Stronger physics contracts](stronger-physics-contracts-design.md)
+  - [Proposal: CuPy and DLPack GPU callback integration](cupy-dlpack-design.md)
