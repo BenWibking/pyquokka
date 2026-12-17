@@ -19,7 +19,9 @@ The objective is to make common cross-physics correctness errors impossible to
 express through the normal authoring interface. In particular, the design
 targets inconsistent energy decomposition, incomplete coupled updates, stale
 or incorrectly staged state, insufficient ghost regions, and confusion between
-cell-, face-, and edge-centered data.
+cell-, face-, and edge-centered data (see
+[Quokka historical bug classification](quokka-bug-classification.md) for the
+concrete 2025–2026 Quokka regressions motivating each class).
 
 ## Decision summary
 
@@ -39,6 +41,39 @@ The underlying AMReX storage remains ordinary `MultiFab` data. These types
 govern construction and access; they do not wrap every scalar stored in a
 `MultiFab` and do not add per-cell dispatch.
 
+### Design constraint: minimal plugin-authoring surface
+
+Contract safety fails in practice if physics authors must memorize a large
+vocabulary of wrapper types and scheduler concepts. The contract surface is
+therefore intentionally split by audience and minimized at the plugin seam:
+
+- **Simulation users (Python)** see none of these C++ types; Python case
+  scripts remain unchanged.
+- **Core compiler and runtime code** owns `ResourceVersion`, `StageTimeId`,
+  `HierarchyEpoch`, `Lifecycle Predicate`s, and `AllocationBinding`. Physics
+  plugin authors never name or construct these lifecycle types.
+- **Physics plugin authors** learn a small, concrete surface:
+  - **2 Task forms:** `explicit_rhs` (returning `FluxOf<T>` or `RateOf<T>`) and
+    `local_update` (cell-local finite-time solve).
+  - **2 Read views:** `CellReadView<T>` and `FaceReadView<T, Axis>`.
+  - **Minimal guarded-seam quantities:** wrap *only* the small set of
+    confusion-prone quantities backed by historical bugs—energy decomposition
+    (`qk::hydro::TotalEnergy` vs. `qk::mhd::TotalEnergy` vs.
+    `qk::hydro::InternalEnergy`), time kinds (`AbsoluteTime` vs. `Duration`),
+    reference frames (`GridVelocity` vs. `ParticleVelocity`), and state vs.
+    effect (`T` vs. `FluxOf<T>` / `RateOf<T>`). Internal numerical
+    intermediates (slopes, limiters, wave speeds, star states, `gamma`, `cfl`)
+    remain plain `amrex::Real`.
+  - **Short, namespace-scoped names + `auto`:** domain headers
+    (`<pyquokka/physics/hydro.hpp>`, `<pyquokka/physics/mhd.hpp>`, etc.)
+    provide short names (`qk::hydro::TotalEnergy` vs. `qk::mhd::TotalEnergy`)
+    spelled once in small input/output structs, while kernel bodies rely on
+    `auto`.
+- Specialized contracts (`CarryPolicy`, `ExchangeEffect`, `EdgeView`,
+  `EnergyFamily`) enter only when authoring passive-scalar exchanges, particle
+  coupling, or MHD induction—never for ordinary hydro, cooling, or chemistry
+  plugins.
+
 ## Goals
 
 - Make the semantic meaning required by a kernel part of its callable
@@ -55,11 +90,15 @@ govern construction and access; they do not wrap every scalar stored in a
 - Preserve callback-scoped AMReX views and C++ ownership of distributed state.
 - Keep numerical kernels device-callable and avoid runtime polymorphism in
   inner loops.
+- Keep the plugin-authoring vocabulary small so ordinary operators remain
+  concise and easy to imitate without memorizing scheduler internals.
 
 ## Non-goals
 
 - Prove that an arbitrary numerical formula implements the intended physical
   model.
+- Build a general-purpose C++ dimensional-analysis library or wrap every
+  internal Riemann-solver scalar intermediate in a nominal type.
 - Prevent wrong coefficients, inaccurate approximations, or an incorrect
   Riemann solver derivation.
 - Introduce a public field store or expose packed state to plugins.
@@ -118,25 +157,60 @@ representation and storage. The identity includes structured properties where
 they affect valid use:
 
 ```cpp
-template <typename Meaning, typename Dimensions, typename Frame = NoFrame>
+template <typename Meaning, typename Measure = Proper>
 class Quantity;
 
-using TotalEnergyDensity =
-    Quantity<TotalGasEnergy, EnergyPerVolume>;
-using InternalEnergyDensity =
-    Quantity<GasInternalEnergy, EnergyPerVolume>;
-using MagneticEnergyDensity =
-    Quantity<MagneticEnergy, EnergyPerVolume>;
-using GridVelocity = Quantity<Velocity, LengthPerTime, GridFrame>;
-using ParticleVelocity = Quantity<Velocity, LengthPerTime, ParticleFrame>;
-using AbsoluteTime = Quantity<TimePoint, Time>;
-using Duration = Quantity<TimeInterval, Time>;
+using HydroTotalEnergyDensity = Quantity<HydroTotalEnergy>;
+using MhdTotalEnergyDensity   = Quantity<MhdTotalEnergy>;
+using InternalEnergyDensity   = Quantity<GasInternalEnergy>;
+using MagneticEnergyDensity   = Quantity<MagneticEnergy>;
+using GridVelocity            = Quantity<Velocity, GridFrame>;
+using ParticleVelocity        = Quantity<Velocity, ParticleFrame>;
+using AbsoluteTime            = Quantity<TimePoint>;
+using Duration                = Quantity<TimeInterval>;
+
+// Orthogonal composition: future extensions add a tag, never an N x M matrix:
+//   Quantity<mhd::BorisMomentum>          — Boris-corrected conserved momentum
+//   Quantity<T, Comoving<Formulation>>    — cosmological comoving variables
 ```
 
-Quantities with the same dimensions are not implicitly interchangeable.
-`AbsoluteTime` and `Duration`, for example, have compatible units but different
-meaning. Frame conversion and the addition of a duration to an absolute time
-are explicit named operations.
+Because `Meaning` already determines physical dimensions uniquely, structured
+dimensions live on the `Field` / `SemanticType` metadata in the Semantic Graph
+and Execution Plan rather than as a C++ template algebra parameter on
+`Quantity`. Future physics extensions such as Boris-corrected MHD momentum
+(`mhd::BorisMomentum`) or cosmological comoving variables (`Comoving<T>`)
+compose orthogonally in $O(N + M)$ conversions without multiplying hand-written
+types.
+
+Quantities with the same dimensions are not implicitly interchangeable:
+
+- `HydroTotalEnergyDensity` ($E_\mathrm{int} + E_\mathrm{kin}$) and
+  `MhdTotalEnergyDensity` ($E_\mathrm{int} + E_\mathrm{kin} + E_\mathrm{mag}$)
+  are **distinct nominal Semantic Types**. Because PyQuokka selects hydro
+  versus MHD at runtime, separating their Semantic Types prevents a hydro-only
+  consumer from binding to an MHD energy Field.
+- Composite conserved energy types such as `MhdTotalEnergyDensity` do not
+  permit dimensionless scalar rescaling (`*= scale_factor`), since magnetic
+  energy does not scale proportionally with gas density during particle
+  creation or accretion.
+- `AbsoluteTime` and `Duration` have compatible units but different meaning.
+  Frame conversion and adding a duration to an absolute time are explicit named
+  operations.
+- Transport Fluxes (`FluxOf<T>`) and Local Sources (`RateOf<T>`) are distinct
+  from cell-averaged state quantities `T`.
+
+Because internal solver arithmetic (slopes, wave speeds, star states) remains
+plain `amrex::Real`, `Quantity` does not need a full compile-time
+dimensional-analysis algebra. Only the minimal conversion seam between guarded
+boundary quantities and internal solver structs (such as `PrimitiveState`),
+along with GPU `Checked<T>` failure propagation, remains open; see
+[Open questions](#open-questions).
+
+In implementation headers, these nominal types should be exposed under short,
+domain-scoped namespaces (for example `qk::hydro::TotalEnergy` vs.
+`qk::mhd::TotalEnergy`, `qk::hydro::InternalEnergy`, `qk::hydro::Density`,
+`qk::mhd::MagneticField`) rather than long compound identifiers, so plugin
+authors do not have to memorize verbose names.
 
 Dimensions should be a structured value in the Semantic Graph and Execution
 Plan, not a free-form string. Canonical serialization records normalized base
@@ -150,46 +224,64 @@ Each callback receives a task-specific invocation type exposing only its
 declared quantities:
 
 ```cpp
-struct CoolingInputs {
-  ReadField<Density> density;
-  ReadField<InternalEnergyDensity> internal_energy;
+struct CoolingViews {
+  CellReadView<Density> density;
+  CellReadView<MomentumDensity> momentum;
+  CellReadView<HydroTotalEnergyDensity> total_energy;
 };
 
-struct CoolingEffects {
-  LocalSourceField<InternalEnergyDensity> internal_energy;
+struct CoolingResult {
+  RateOf<HydroTotalEnergyDensity> total_energy_rate;
 };
 
-int evaluate(CoolingInvocation const &call);
+AMREX_GPU_HOST_DEVICE auto evaluate_cell(
+    Density density, InternalEnergyDensity internal_energy) -> CoolingResult;
 ```
 
-`ReadField<T>` is a zero-overhead typed accessor over a resolved AMReX view.
-It is not a per-element wrapper stored in the `MultiFab`. Access produces or
-accepts tagged scalar values that are expected to inline away in device code.
-The plugin cannot request another Field by string or component offset from
-inside the callback.
+`CellReadView<T>` (and `FaceReadView<T, Axis>`) is a zero-overhead typed
+accessor over a resolved AMReX view. It is not a per-element wrapper stored in
+the `MultiFab`. Access produces or accepts tagged scalar values that are
+expected to inline away in device code. The plugin cannot request another Field
+by string or component offset from inside the callback. Local Sources carry
+rate types (`RateOf<T>`) on conserved Fields per
+[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md).
 
-Task-specific invocation types may be generated from the component definition
-or assembled with typed builders. The generated form is preferred if it keeps
-error messages short and ensures the C++ callback signature and serialized
-contract have one source of truth.
+Task-specific invocation structs are hand-authored with typed view fields and
+bound through one typed registration builder so the C++ callback signature and
+serialized contract stay in sync. Code generation is intentionally avoided
+unless multiple real multiphysics operators demonstrate that hand-authored
+typed view structs are too verbose.
 
 ### Authoritative constitutive conversions
 
 Quantities that are routinely reconstructed from conserved state must have one
-authoritative constructor. For MHD, an EOS never accepts total energy:
+authoritative constructor per energy Semantic Type, and an EOS never accepts
+either total-energy type directly:
 
 ```cpp
 AMREX_GPU_HOST_DEVICE auto recover_internal_energy(
-    TotalEnergyDensity total, MomentumDensity momentum, Density density,
+    HydroTotalEnergyDensity total, MomentumDensity momentum, Density density)
+    -> Checked<InternalEnergyDensity>;
+
+AMREX_GPU_HOST_DEVICE auto recover_internal_energy(
+    MhdTotalEnergyDensity total, MomentumDensity momentum, Density density,
     MagneticFluxDensity magnetic_field) -> Checked<InternalEnergyDensity>;
 
 AMREX_GPU_HOST_DEVICE auto pressure(
     Density density, InternalEnergyDensity internal_energy) -> Pressure;
 ```
 
+Because `HydroTotalEnergyDensity` and `MhdTotalEnergyDensity` are distinct
+Semantic Types, the 3-argument hydro overload cannot compile against an MHD
+total-energy view, and plan validation rejects binding a hydro-only consumer to
+an MHD total-energy Field.
+
 The return is `Checked<T>` when construction can fail because of floating-point
 values. A caller must explicitly propagate failure, apply an authorized floor,
-or invoke a declared repair policy before obtaining `T`.
+or invoke a declared repair policy before obtaining `T`. (How `Checked<T>`
+transports per-cell failures on GPU without encouraging silent flooring, and
+how it interacts with post-candidate validation, remains open; see
+[Open questions](#open-questions).)
 
 There must be no public constructor that relabels an arbitrary `amrex::Real` as
 `InternalEnergyDensity`. Unsafe construction is private to the adapter that
@@ -210,7 +302,9 @@ type and component count is insufficient.
 
 The plan validator rejects:
 
-- an EOS requirement for internal energy bound to total energy;
+- an EOS requirement for internal energy bound to either total-energy type;
+- a `HydroTotalEnergyDensity` requirement bound to an `MhdTotalEnergyDensity`
+  Field (or vice versa);
 - an absolute time bound to a lifetime or timestep duration;
 - a particle-frame velocity bound to a grid-frame velocity;
 - a quantity with incompatible dimensions, frame, or measure; and
@@ -226,7 +320,7 @@ Resources are writable, but what complete operation the callback implements:
 
 ```cpp
 using HydroTransport = TransportEffectSet<
-    Density, MomentumDensity, TotalEnergyDensity, AdvectedScalars>;
+    Density, MomentumDensity, HydroTotalEnergyDensity, AdvectedScalars>;
 
 Task("EulerFlux")
     .method_of_lines()
@@ -236,28 +330,53 @@ Task("EulerFlux")
 ```
 
 The effect set expands against the selected Field schema. If three passive
-scalar Fields are installed, `AdvectedScalars` expands to all three. The
-callback receives a corresponding typed flux bundle, so silently omitting one
-scalar is not a valid implementation.
+scalar Fields are installed, `AdvectedScalars` expands to all three.
+
+Passing pre-zeroed write views alone does **not** guarantee completeness: a
+kernel that omits a loop over a runtime-cardinality family (such as
+`AdvectedScalars` or multi-group radiation) or skips writing a component still
+compiles and leaves valid finite zeros in the output buffer. Completeness is
+therefore enforced at two levels:
+
+1. **Fixed-arity operations and exchanges** return **non-default-constructible**
+   result structs by value rather than mutating pre-zeroed write views, so
+   every required flux, source, or exchange disposition must be explicitly
+   constructed at compile time.
+2. **Runtime-cardinality families** (`AdvectedScalars`, multi-group radiation,
+   and newly initialized particle components) use mandatory per-element
+   combinators/iterators **and** debug-mode **NaN poisoning**: in debug and CI
+   validation builds, the runtime initializes output contribution buffers,
+   boundary ghost slots, and freshly allocated particle components to `NaN`
+   before invoking the callback and asserts finiteness afterward, catching any
+   unwritten slot immediately.
 
 This completeness rule applies within a declared operation, not across every
 Field in the simulation. A cooling Task may legitimately contribute only an
 energy Local Source. It must not be forced to mention density or momentum.
-Components therefore declare explicit evolution families and operation
-signatures rather than relying on names or global inference.
+Components therefore declare explicit evolution families (including an
+`EnergyFamily` grouping conserved density, momentum, total energy, optional
+magnetic field, and optional dual-energy internal energy so runtime intents
+such as `ThermodynamicChange` can recompose energy algebraically without an
+EOS) and operation signatures rather than relying on names or global inference.
 
 ### Structured evolution and carry policies
 
-`conservation_role` becomes a structured `Evolution` value. The initial set
-should distinguish:
+`conservation_role` becomes a structured `Evolution` value on `Field`. The
+initial set distinguishes three evolved roles:
 
 - `conserved`: updated through Transport Fluxes and authorized Local Sources;
 - `constrained`: evolved by a specialized runtime update, such as constrained
-  transport;
-- `derived`: reconstructed from authoritative Resources and never advanced;
-- `carried`: follows another conserved quantity under declared exchange
-  operations; and
-- `diagnostic`: cannot affect evolved state.
+  transport; and
+- `carried`: a conserved passive Field that follows another conserved quantity
+  under declared exchange operations.
+
+Derived quantities (such as pressure, temperature, or sound speed) remain
+constitutive adapters inside kernels rather than declared `Field`s unless a
+concrete cross-Task producer–consumer seam exists (such as a gravitational
+potential produced by a hierarchy solver), following the seam test in
+[Proposal: Heterogeneous physics execution](physics-execution-design.md).
+Diagnostics remain a component kind (`ComponentKind::diagnostic`) consuming
+`SynchronizedHierarchyView` rather than a `Field` evolution role.
 
 A carried Field declares its carrier and policy explicitly:
 
@@ -297,14 +416,16 @@ the declared ledger.
 ### Substitutability
 
 A primary method and every fallback or repair method must implement the same
-effect signature. For example, a first-order fallback for resistive MHD cannot
-provide a magnetic-field effect while omitting the corresponding resistive
-energy Transport Flux.
+effect signature for cell-centered `Transport Flux` contributions. The plan
+validator compares expanded effect sets before execution. A fallback may use a
+different footprint, numerical order, or temporary storage, but it cannot
+weaken the operation's effects. An explicitly documented degraded model is a
+different component with a different capability, not a fallback.
 
-The plan validator compares expanded effect sets before execution. A fallback
-may use a different footprint, numerical order, or temporary storage, but it
-cannot weaken the operation's effects. An explicitly documented degraded
-model is a different component with a different capability, not a fallback.
+**Deferred:** coupled constrained-transport and parabolic/resistive fallback
+substitutability (for example, ensuring a resistive-MHD FOFC fallback pairs its
+resistive EMF with the corresponding resistive energy `Transport Flux`) is
+deferred until constrained transport and resistive operators are designed.
 
 ### Effect validation rules
 
@@ -315,7 +436,7 @@ The native validator must reject a plan when:
 - a callback has write access outside its effect signature;
 - a fallback's effect signature differs from its primary method;
 - a carried Field has no disposition in a coupled exchange;
-- a derived or diagnostic Field is advanced; or
+- a diagnostic component attempts write access to evolved state; or
 - a conservation ledger omits a declared transfer participant.
 
 [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md) remains in
@@ -326,43 +447,50 @@ exchange are distinct effects with different authorities and runtime treatment.
 
 ### State identity
 
-A state view is identified by more than its allocation:
+A state view is governed by more than its raw storage allocation. Rather than
+encoding every lifecycle dimension in a multi-parameter C++ `StateView<...>`
+template, PyQuokka splits enforcement cleanly across compile-time concrete view
+types and plan/runtime predicates:
 
 ```cpp
-template <typename Version, typename Time, typename Epoch,
-          typename Validity, AccessMode Access>
-class StateView;
+template <typename QuantityT> class CellReadView;
+template <typename QuantityT, Axis A> class FaceReadView;
+template <typename QuantityT, Axis A> class FaceFluxView;
+template <typename QuantityT> class CellRateView;
 ```
 
-The relevant properties are:
+- **Concrete C++ view types** statically enforce nominal quantity identity,
+  access mode (`read`, `contribute`, `create`), centering, and axis.
+- **Plan-level validation and runtime invocation binding** enforce lifecycle
+  properties before a callback can obtain a view:
+  - `Version`: `interval-start`, `step-start`, `working`, `stage-input`, or
+    `candidate` (matching the five `ResourceVersion` roles in
+    [Proposal: Heterogeneous physics execution](physics-execution-design.md));
+  - `StageTimeId`: a bound stage-time identity shared across all views in one
+    invocation, never an independently supplied raw floating-point value;
+  - `HierarchyEpoch`: the hierarchy layout and ownership generation; and
+  - `Validity`: established ghost regions and numerical admissibility
+    predicates.
 
-- `Version`: accepted, step-start, stage input, private candidate, or next;
-- `Time`: a bound stage time identity, not an independently supplied raw
-  floating-point value;
-- `Epoch`: the hierarchy generation in which layouts and ownership are valid;
-- `Validity`: which ghost regions and numerical refinements are established;
-  and
-- `Access`: read, contribute, create, or runtime-only mutation.
-
-These properties need not all become template arguments in the implementation.
-A small number of nominal C++ view types plus plan-visible predicate tokens may
-produce clearer code and shorter build times. The requirement is that an
-invocation cannot obtain a view unless its preconditions are established.
+This keeps C++ build times short and diagnostics readable while guaranteeing an
+invocation cannot obtain a view unless its preconditions hold.
 
 ### Lifecycle predicates
 
 Plan operations establish and consume explicit predicates:
 
 ```text
-AcceptedState(epoch, time)
+CommittedStepStart(epoch, step_time)
   -> FillPatch
-GhostsValid(epoch, time, resource, region)
+GhostsValid(epoch, stage_time, resource, region)
   -> EnforceAdmissibility
 AdmissibleStageInput(epoch, stage_time)
   -> EvaluateEffects
 PrivateCandidate(epoch, stage_time)
   -> ValidateCandidate
-AcceptedState(epoch, next_time)
+WorkingState(epoch, stage_time)
+  -> CommitLevelStep
+CommittedStepStart(epoch, next_step_time)
 ```
 
 Examples of predicates include:
@@ -380,30 +508,41 @@ invalidates every view or attachment token from the old epoch.
 
 ### Atomic publication
 
-Physics callbacks never mutate accepted state. They fill private candidates,
+Physics callbacks never mutate committed state. They fill private candidates,
 Transport Fluxes, Local Sources, or exchanges. The runtime publishes a
-candidate and updates flux registers or particle state only after validation
+candidate and commits flux-register or particle updates only after validation
 and acceptance.
 
-If forward-progress retry is later added, every attempt receives a fresh
-candidate identity. Rejection destroys that candidate and its private effects;
-it does not roll back accepted state. This extends the existing private
-contribution rule to all retry-visible state.
+When subdivided `Level Step` retry is enabled (as proposed in
+[Proposal: Heterogeneous physics execution](physics-execution-design.md#subdivided-retry)),
+each `Level Step` attempt executes against private candidate and
+time-integrated flux buffers relative to the level's last committed
+`step-start` state (while `interval-start` remains untouched for coarse–fine
+child interpolation across the `Level Interval`). Rejection discards that
+attempt's private candidate and flux buffer without mutating `step-start`,
+`interval-start`, flux registers, or committed particle state. Previously
+committed `Level Step`s within the `Level Interval` are never rolled back.
 
 ### Structured spatial layout
 
-Centering becomes a structured layout:
+Spatial centering is structured cleanly across two layers:
+
+- **Field and storage declarations** use whole-Field layouts matching
+  [Proposal: Heterogeneous physics execution](physics-execution-design.md):
 
 ```cpp
 Layout::cell()
-Layout::face(Axis::x)
-Layout::edge(Axis::x, Axis::y)
+Layout::face_vector()
+Layout::edge_vector() // when constrained-transport EMFs are added
 ```
 
-Vector Fields may expose a family of directional views, but each selected view
-retains its axis in the type. A kernel cannot pass `Face<Axis::x>` where
-`Face<Axis::y>` or `Edge<Axis::x, Axis::z>` is required without an explicit,
-reviewable permutation.
+  so `AmrHierarchy` and `AmrPolicy::divergence_preserving()` manage a vector
+  face Field (such as $\mathbf{B}$) as one coherent allocation.
+- **Kernel view access** selects axis-tagged directional views
+  (`FaceReadView<T, Axis::x>`, `FaceFluxView<FluxOf<T>, Axis::y>`,
+  `EdgeView<T, Axis::x, Axis::y>`), so a kernel cannot pass an `x`-face view
+  where a `y`-face or edge view is required without an explicit, reviewable
+  permutation.
 
 The current single lower/upper Task footprint becomes a per-read, per-axis
 region requirement:
@@ -423,9 +562,26 @@ The exact syntax is provisional. The contract must distinguish:
 
 The runtime derives allocation ghost widths and the callback's iteration boxes
 from these requirements. A callback receives the derived region and cannot
-arbitrarily grow it. Plugin-private reconstruction scratch remains private,
-but its initialized and readable regions should use the same typed region
-vocabulary inside stock components.
+arbitrarily grow it.
+
+**Enforcement boundary for spatial contracts:**
+
+- **Static axis and centering types** (`FaceReadView<T, Axis::x>`,
+  `FaceFluxView<FluxOf<T>, Axis::y>`, `EdgeView<T, Axis::x, Axis::y>`)
+  prevent array, centering, and axis confusion at callback boundaries; they do
+  **not** statically prevent out-of-footprint `Array4` indexing or wrong
+  `(i, j, k)` offset signs inside a kernel.
+- **Debug-mode NaN poisoning** audits kernel reads against declared regions: in
+  debug and validation builds, the runtime poisons ghost cells outside each
+  read's declared footprint (and stock components poison uninitialized
+  plugin-private reconstruction scratch boxes) with `NaN` before invocation and
+  checks that no `NaN` propagates into valid outputs (mitigating
+  [`RISKS.md`](https://github.com/BenWibking/pyquokka/blob/main/RISKS.md#4-declared-contracts-are-not-checked-against-what-kernels-do)).
+- **Direction and sign mistakes** in stencil offsets inside a kernel (such as
+  straddling the wrong transverse face in EMF averaging) remain outside static
+  layout types and are caught by **Hypothesis transpose, reflection, and
+  rotation symmetry tests**
+  ([Testing physics operators](plugin-authoring.md#testing-physics-operators)).
 
 ### Index and ownership types
 
@@ -463,11 +619,12 @@ No single phase can enforce all of these contracts:
 
 | Phase | Responsibility |
 | --- | --- |
-| C++ source checking | Nominal quantities, callback signatures, access modes, layouts, axes, frames, and explicit conversions. |
+| C++ source checking | Nominal quantities (including `HydroTotalEnergyDensity` vs. `MhdTotalEnergyDensity`), non-default-constructible fixed-arity return structs, callback signatures, access modes, layouts, axes, frames, and explicit conversions. |
 | Component construction | Internally consistent Field, operation, fallback, and exchange declarations. |
 | Plan validation | Provider compatibility, complete expanded effect sets, ordering predicates, ghost requirements, time binding, and restart compatibility. |
 | Callback invocation | Epoch validity, region bounds, and correspondence between the bound invocation and its typed view. |
-| Numerical validation | Finiteness, positivity, admissibility, divergence, and conservation residuals. |
+| Debug/CI sentinel auditing | NaN poisoning of out-of-footprint ghosts, plugin-private scratch, output contribution buffers, boundary ghost slots, and newly initialized particle slots, with post-kernel finiteness checks. |
+| Numerical & property validation | Finiteness, positivity, admissibility, divergence, conservation residuals, and Hypothesis transpose/reflection/rotation symmetry tests. |
 
 Errors should name the component instance, Task, Resource, required property,
 actual property, and the plan node that attempted the invalid binding.
@@ -502,9 +659,12 @@ This phase should not change numerical behavior.
 
 ### Phase 2: typed invocation boundary
 
-- Add nominal quantity tags and typed resolved accessors.
-- Generate or build task-specific callback signatures from one declaration.
-- Migrate the stock Euler/HLLC component first.
+- Add nominal quantity tags (`HydroTotalEnergyDensity`, etc.) and concrete
+  typed resolved accessors (`CellReadView<T>`, `FaceFluxView<FluxOf<T>, Axis>`).
+- Bind hand-authored task-specific view structs through one typed registration
+  builder (no code generation).
+- Migrate the stock Euler/HLLC component first, returning fluxes by value via a
+  non-default-constructible struct.
 - Remove string/component-offset lookup from source-plugin callbacks.
 
 ### Phase 3: effect completeness
@@ -521,15 +681,29 @@ This phase should not change numerical behavior.
 - Make regridding advance a hierarchy epoch and reject stale bindings.
 - Route hierarchy-global diagnostic results through typed runtime reductions.
 
-### Phase 5: use the contracts as feature gates
+### Phase 5: vertical-slice co-landing with physics consumers
 
-- Add MHD only after canonical energy recovery, directional face/edge layouts,
-  constrained evolution effects, and divergence-preserving AMR policies exist.
-- Add physical boundary callbacks only after schema-complete Field-family and
-  spatial-region contracts exist.
-- Add particles only after exchanges, conservation ledgers, attachment epochs,
-  and synchronized restart contracts exist.
-- Add retry only after all attempt-visible effects are transactional.
+In accordance with
+[`AGENTS.md`](https://github.com/BenWibking/pyquokka/blob/main/AGENTS.md), each
+contract slice lands **together with its first concrete physics consumer and
+tests** rather than speculatively ahead of physics:
+
+- **Euler hydro (existing consumer):** structured metadata,
+  `HydroTotalEnergyDensity` vs. `InternalEnergyDensity`, concrete typed views,
+  non-default-constructible flux return structs, and debug NaN poisoning of
+  out-of-footprint ghosts and outputs.
+- **MHD vertical slice:** `MhdTotalEnergyDensity` (no dimensionless rescaling),
+  `Layout::face_vector()` with axis-tagged `FaceReadView<T, Axis>`, single
+  stage-time binding across cell and face views, and divergence-preserving
+  fine-data retention on regrid.
+- **Passive scalars and physical BCs:** `Evolution::carried`, `CarryPolicy`,
+  and runtime-cardinality combinators + debug NaN-poisoned completeness checks.
+- **Retry vertical slice:** transactional `Level Step` candidate/flux buffers
+  with `interval-start` vs. `step-start` separation.
+- **Particles vertical slice:** `AbsoluteTime` vs. `Duration`, `GridFrame` vs.
+  `ParticleFrame` velocities, `Admissible` pre-particle ordering,
+  `HierarchyEpoch` attachment validation, birth-slot NaN auditing, and
+  transactional `ExchangeEffect` conservation ledgers.
 
 PyQuokka's source interface is currently unreleased and its in-tree plugins
 migrate together. These changes should therefore replace source interface v1
@@ -538,17 +712,29 @@ lands, the changes require a v2 source interface.
 
 ## Testing strategy
 
-Each historical bug family should become a negative contract test:
+Each historical bug family should become a negative contract test (or debug
+sentinel / property test where static typing does not reach):
 
-- binding total energy to an EOS internal-energy input does not type-check;
-- omitting magnetic energy from the canonical MHD recovery dependency fails
-  component construction or plan validation;
-- a transport or fallback missing one selected Field effect is rejected;
+- binding either total-energy type to an EOS internal-energy input does not
+  type-check;
+- binding `MhdTotalEnergyDensity` to a `HydroTotalEnergyDensity` consumer or
+  calling the 3-argument hydro recovery on MHD energy fails compilation or plan
+  validation;
+- rescaling `MhdTotalEnergyDensity` by a dimensionless scalar does not
+  type-check;
+- a fixed-arity transport or exchange kernel omitting a member does not
+  compile, and a runtime-cardinality callback omitting a passive scalar,
+  radiation group, or particle accumulator fails debug NaN-poisoned finiteness
+  checks;
+- a transport fallback missing a selected `Transport Flux` effect is rejected;
 - a gas-particle exchange omitting a carried scalar is rejected;
 - a Task requiring admissible state cannot precede the repair operation;
 - cell- and face-centered inputs cannot bind different stage times;
-- a two-cell read footprint produces at least two allocated ghost cells;
-- a face or edge axis mismatch does not type-check;
+- a two-cell read footprint produces at least two allocated ghost cells, and
+  reading outside the declared footprint or from uninitialized scratch fails
+  debug NaN-poisoned runs;
+- a face or edge axis mismatch does not type-check, and wrong internal stencil
+  offset signs fail Hypothesis symmetry/transpose tests;
 - a pre-regrid view fails epoch validation after regridding;
 - a rejected candidate leaves accepted state and AMR accounting unchanged;
 - an unsynchronized checkpoint or hierarchy reduction is rejected; and
@@ -564,10 +750,13 @@ Hardware-specific execution remains a separate validation boundary.
 The proposal is successful when:
 
 1. stock physics callbacks cannot access undeclared packed state;
-2. an EOS that requests internal energy cannot be called with total energy;
+2. an EOS that requests internal energy cannot be called with either
+   total-energy type (`HydroTotalEnergyDensity` or `MhdTotalEnergyDensity`);
 3. every selected member of a declared coupled update has a mechanically
    checked effect;
-4. fallback and primary implementations have identical effect signatures;
+4. fallback and primary implementations have identical effect signatures for
+   cell-centered `Transport Flux` contributions (coupled constrained-transport
+   and resistive fallbacks deferred);
 5. every callback view is bound to one stage time and hierarchy epoch;
 6. allocation and iteration regions are derived from structured spatial
    requirements;
@@ -601,6 +790,15 @@ produce poor diagnostics without eliminating runtime validation.
 Names such as `scalar`, `energy`, or `magnetic` are not contracts. Evolution,
 carry, frame, and transfer policies must be explicit structured declarations.
 
+### A general-purpose dimensional-analysis library
+
+Wrapping every scalar inside Riemann solvers, limiters, and iterative root
+finders with compile-time SI-unit algebra would inflate the vocabulary plugin
+authors must remember, hurt compiler diagnostics, and push authors to unwrap
+`.raw()` at kernel entry. Wrapping only the small set of confusion-prone
+boundary quantities captures the real historical bug classes while keeping
+kernel internals plain `amrex::Real`.
+
 ### Assertions inside individual kernels
 
 Assertions are useful for value-dependent refinements but cannot establish
@@ -609,14 +807,21 @@ properties belong to component and plan validation.
 
 ## Open questions
 
-- Should task-specific invocation types be generated from declarations or
-  authored directly with a builder that emits both the type and contract?
+- What minimal conversion seam between guarded boundary `Quantity` types and
+  plain-`Real` internal solver structs (such as `PrimitiveState` in HLLC/HLLD)
+  preserves safety at the energy/frame/time seams without inviting arbitrary
+  `.raw()` unwrapping?
+- How should `Checked<T>` transport per-cell failures on GPU (status returns,
+  invocation-local failure mask, or both) without inviting silent
+  `.value_or(floor)` workarounds, and how should it compose with post-candidate
+  validation in
+  [Proposal: Heterogeneous physics execution](physics-execution-design.md)?
 - Which dimension basis and unit-system identifier should be canonical in
   serialized plans?
-- Should `Checked<T>` use status returns, an invocation-local failure mask, or
-  both for device execution?
-- How should constrained evolution effect sets represent the coupled magnetic
-  and total-energy update without exposing constrained-transport internals?
+- *(Deferred until constrained transport and resistive MHD design)* How should
+  constrained evolution effect sets represent coupled magnetic and resistive
+  total-energy updates and their FOFC fallbacks without exposing
+  constrained-transport internals?
 - Which conservation checks remain mandatory in production, and which may be
   sampled or reduced diagnostically?
 - Can per-resource stencil declarations remain concise enough for ordinary

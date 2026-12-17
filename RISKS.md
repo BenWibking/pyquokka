@@ -214,15 +214,16 @@ results on hardware with the CPU reference.
 ## 6. Proposals that read like specifications
 
 `docs/physics-execution-design.md` (about 1,200 lines) and
-`docs/stronger-physics-contracts-design.md` (about 600 lines) are long,
-confident, and partly inconsistent. The review in `gaps.txt` finds several
-problems: no rule for which version of another partition's state a Task
-reads, an intent that needs an EOS the runtime does not have, no timestep
-contract for Local Updates, a contradiction about integer storage, and
-vocabulary drift between the two documents. Agents tend to treat any detailed
-document as an authoritative specification. They will build to the
-contradictions, or resolve them silently in different ways in different
-sessions. Both documents now identify themselves as proposals.
+`docs/stronger-physics-contracts-design.md` (about 750 lines) are long,
+detailed design proposals. An earlier review in `gaps.txt` uncovered several
+contradictions—missing cross-partition read rules, an intent requiring an EOS
+the runtime did not have, a missing timestep contract for Local Updates, an
+integer-storage contradiction, and vocabulary drift between the two documents.
+Those specific gaps have since been reconciled in the proposals, but the
+underlying risk remains: agents tend to treat any detailed document as an
+authoritative specification and build to unaccepted ideas or silently resolve
+ambiguities differently across sessions. Both documents explicitly identify
+themselves as proposals.
 
 Mitigations: retain the status banners, record resolved decisions as ADRs,
 and link to them rather than restating the decisions. Keep
@@ -257,9 +258,9 @@ omitted. Add a test that compares against Quokka on a shared problem.
 `CONTEXT.md` defines the project's terms (Field, Resource, Task, Local
 Source, Transport Flux, Execution Plan, and others). Agents tend to bring in
 synonyms ("component", "kernel", "operator", and "task" used
-interchangeably), or to give an existing term a second meaning. `gaps.txt`
-already reports drift between the two proposals. In a project whose main idea
-is precise semantic typing, imprecise words lead to imprecise code.
+interchangeably), or to give an existing term a second meaning (as `gaps.txt`
+previously caught between the two design proposals). In a project whose main
+idea is precise semantic typing, imprecise words lead to imprecise code.
 
 Mitigations: keep the glossary current. In review, reject new terms that are
 not in `CONTEXT.md`.
