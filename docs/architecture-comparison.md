@@ -58,35 +58,41 @@ from [`plugins/hydro_euler.cpp`](https://github.com/BenWibking/pyquokka/blob/mai
 
 ```cpp
 Field density("org.pyquokka.hydro.mass_density.cell_average@1");
-density.dimensions("mass_per_volume")
-    .centering(Centering::cell, "cell_average")
+density.dimensions(DimensionSpec::mass_density())
+    .centering(Centering::cell, Sampling::cell_average)
     .persistence(Persistence::checkpointed)
-    .conservation_role("conserved");
+    .evolution(Evolution::conserved);
 Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
 Field total_energy("org.pyquokka.hydro.total_energy_density.cell_average@1");
 
+auto const stencil = isotropic_stencil(reconstruction_ghost_cells);
 component.field(density)
     .field(momentum)
     .field(total_energy)
     .provides({Capability::dt_constraint(density),
                Capability::flux(density), Capability::flux(momentum),
                Capability::flux(total_energy)})
-    .task(Task("EulerHllcFlux")
+    .task(typed_task("EulerHllcFlux")
               .method_of_lines()
-              .reads({density, momentum, total_energy})
-              .contributes_flux(
-                  {density.flux(), momentum.flux(), total_energy.flux()})
-              .footprint(-2, 2)
-              .timestep([density, momentum, total_energy, gamma, cfl](
-                            OperatorInvocation const &call) {
-                return dt_constraint(call, density, momentum, total_energy,
-                                     gamma, cfl);
+              .scope(Scope::level)
+              .reads<HydroViews>(read_field<Density>(density, stencil),
+                                 read_field<Momentum>(momentum, stencil),
+                                 read_field<TotalEnergy>(total_energy, stencil))
+              .contributes_flux<HydroFluxes>(
+                  flux_field<Density>(density), flux_field<Momentum>(momentum),
+                  flux_field<TotalEnergy>(total_energy))
+              .timestep([gamma, cfl](TaskContext const &context,
+                                     ParameterLookup const &params,
+                                     HydroViews const &views) {
+                return dt_constraint(context, params, views, gamma, cfl);
               })
-              .evaluate_rhs([density, momentum, total_energy, gamma, cfl](
-                                OperatorInvocation const &call) {
-                return evaluate_rhs(call, density, momentum, total_energy,
-                                    gamma, cfl);
-              }));
+              .evaluate_rhs([gamma, cfl](TaskContext const &context,
+                                         ParameterLookup const &params,
+                                         HydroViews const &views,
+                                         HydroFluxes const &fluxes) {
+                return evaluate_rhs(context, params, views, fluxes, gamma, cfl);
+              })
+              .build());
 ```
 
 Quokka instead specializes a problem type and expresses the AMR timestep as
@@ -276,11 +282,14 @@ The design is aimed at making composition errors visible before a long AMR
 run. In particular, the compiler/runtime boundary provides one place to check
 that:
 
-- a component reads only declared state and has enough ghost cells;
+- a component reads only declared state through typed views and stays within
+  its per-axis ghost stencil (audited with NaN sentinels in debug runs);
 - multiple contributions are accumulated rather than overwriting one another;
 - only the runtime creates the next state for an explicit stage;
 - conservative transport participates in reflux while physical sources do not;
-- diagnostics and checkpoints observe synchronized hierarchy state; and
+- plan-visible Lifecycle Predicates hold before each operation, and diagnostics
+  and checkpoints observe synchronized hierarchy state at a valid Hierarchy
+  Epoch; and
 - a restart matches the compiled components and canonical Execution Plan.
 
 That comes with real costs. Every new execution pattern must be represented in

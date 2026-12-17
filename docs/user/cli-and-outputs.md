@@ -57,7 +57,7 @@ pyquokka inspect <case.py> --stage <semantic|resolved|execution|memory>
 | --- | --- |
 | `semantic` | Canonical JSON of the Semantic Graph (components, Semantic Types, ownership, capabilities, parameters, callbacks). |
 | `resolved` | Canonical JSON of the Resolved Graph (versioned logical Resources and coarse-grained AMR operations). |
-| `execution` | Canonical JSON of the authoritative Execution Plan (mesh, storage bindings, inferred ghost widths, bound invocations, subcycle loops, and coefficients). |
+| `execution` | Canonical JSON of the authoritative Execution Plan (mesh, storage bindings, inferred per-axis ghost widths, bound invocations, subcycle loops, Lifecycle Predicates, and coefficients). |
 | `memory` | Human-readable summary of packed storage bundles, component offsets, allocated ghost widths (with reasons), diagnostic synchronization order, and `plan sha256`. |
 
 ## Visualizing Execution Plans: `pyquokka flowchart`
@@ -101,8 +101,8 @@ pyquokka checkpoint verify pyquokka-output/chk00005 --case examples/advection_am
 
 In Python, call `qk.verify_checkpoint(path)` or
 `qk.verify_checkpoint(path, simulation=sim, compiled=sim.compile())`. On a
-mismatch, standalone verification raises `CheckpointMismatchError` without
-reading field data.
+mismatch, standalone verification raises `pyquokka.errors.CheckpointMismatchError`
+without reading field data.
 
 ## Output files
 
@@ -132,8 +132,9 @@ Outputs are written inside the `output_directory` configured on `qk.Simulation`:
 PyQuokka enforces strict provenance on restart to prevent silently resuming a
 simulation with changed physics or layout. A checkpoint records:
 
-- the backend **build identity** (source-interface headers, compiled plugin
-  source files, compiler, AMReX version, dimension, precision, backend);
+- the backend **build identity** (all public headers under `include/pyquokka/`,
+  compiled plugin source files and provenance files, compiler, AMReX version,
+  dimension, precision, backend);
 - the SHA-256 hash of the installed native extension binary;
 - the list of compiled plugin/component versions;
 - the SHA-256 hash of the canonical **Execution Plan**; and

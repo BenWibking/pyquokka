@@ -8,7 +8,8 @@ not specifications.
 
 For authoritative definitions of capitalized terms (`Field`, `Semantic Type`,
 `Resource`, `Transport Flux`, `Local Source`, `Task`, `Method-of-Lines Operator`,
-`Runge-Kutta Stage`, `Execution Plan`), see [Domain vocabulary](developer/glossary.md)
+`Runge-Kutta Stage`, `Canonical Physical Quantity`, `Lifecycle Predicate`,
+`Hierarchy Epoch`, `Execution Plan`), see [Domain vocabulary](developer/glossary.md)
 and [`CONTEXT.md`](https://github.com/BenWibking/pyquokka/blob/main/CONTEXT.md).
 
 ## Ownership boundary and compilation pipeline
@@ -21,13 +22,19 @@ or `pyquokka._native_2d`).
 
 C++ validates and lowers that request through three deterministic forms:
 
-1. **Semantic Graph** — component instances, stable Semantic Type IDs,
-   ownership, capabilities, typed parameters, and callback registrations.
-2. **Resolved Graph** — versioned logical Resources and coarse-grained AMR
-   operations such as `FillPatch`, `Advance`, `Reflux`, and `AverageDown`.
+1. **Semantic Graph** — component instances, stable Semantic Type IDs with
+   structured physical/storage metadata (`DimensionSpec`, `Layout`, `Sampling`,
+   `Persistence`, `Evolution`, `Measure`, `Frame`, `CheckpointPolicy`,
+   `AmrPolicy`), per-resource per-axis `Stencil`s, ownership, capabilities,
+   typed parameters, and callback registrations.
+2. **Resolved Graph** — versioned logical Resources, coarse-grained AMR
+   operations such as `FillPatch`, `Advance`, `Reflux`, and `AverageDown`, and
+   plan-visible **Lifecycle Predicates** (`GhostsValid`, `CandidateValidated`,
+   `HierarchySynchronized`, `CommittedStepStart`).
 3. **Execution Plan** — the authoritative runtime input containing the mesh,
-   packed Field slices, inferred ghost widths, typed parameters, bound
-   invocations, subcycle loops, and concrete time and timestep bindings.
+   packed Field slices, inferred per-axis ghost widths (`ghost_axes`), typed
+   parameters, bound invocations, subcycle loops, concrete time and timestep
+   bindings, and each node's `requires_predicates` / `establishes_predicates`.
 
 All three forms, canonical JSON serialization, and plan SHA-256 hashing are C++
 value types exposed to Python as read-only inspection objects (via
@@ -44,11 +51,21 @@ customized build may include additional source directories, but PyQuokka has no
 plugin binary ABI, dynamic loader, entry-point discovery, binary manifests, or
 independently installable plugin wheels.
 
-The versioned source interface lives under `pyquokka/source/v1`. It provides
-typed contracts, resolved AMReX views, schedule construction, parameters, and
-diagnostic hierarchy views. Each backend builds its own immutable native
-component catalog. Python selects one backend before resolving component IDs; it
-never loads plugin binaries or combines catalogs across dimensions.
+The versioned source interface lives under `pyquokka/source/v1` (with domain
+constitutive headers such as `pyquokka/physics/hydro.hpp`). It provides
+structured contracts, nominal **Canonical Physical Quantities**
+(`Quantity<Meaning, Measure>`, `Vec3Quantity`, `FluxOf`, `RateOf`, `Checked`),
+a single typed task registration builder (`typed_task`) binding concrete typed
+views (`CellReadView`, `FaceFluxView`, `DirectionalFluxView`, `CellRateView`),
+typed index/geometry wrappers (`GlobalCellIndex`, `LocalCellIndex`,
+`PhysicalPoint`, `BoxCoordinates`, `LevelGeometry`), schedule construction,
+typed parameters, and runtime-owned diagnostic MPI reductions
+(`HierarchyReduction`, `IoProcessorResult`, `GlobalDiagnosticValue`). Untyped
+view lookups on `OperatorInvocation` are private and unavailable to plugins.
+See [ADR 0003](adr/0003-stronger-physics-contracts.md). Each backend builds its
+own immutable native component catalog. Python selects one backend before
+resolving component IDs; it never loads plugin binaries or combines catalogs
+across dimensions.
 
 Responsibilities split cleanly across the interface:
 
@@ -73,11 +90,17 @@ distinct Resource kinds (see
 
 The compiler enforces three additional rules on Local Sources:
 
-- A Local Source Task must declare zero spatial footprint (`footprint(0, 0)`).
+- A Local Source Task must declare zero spatial footprint (`Stencil::zero()` /
+  `footprint(0, 0)`).
 - Its owning component must explicitly provide physical-source authority for the
   target Field.
 - A single Task cannot contribute both a Transport Flux and a Local Source for
   the same Field.
+
+The compiler also validates structured field metadata, per-resource per-axis
+`Stencil`s (lowered into per-axis `ghost_axes`), and plan-visible **Lifecycle
+Predicates** (`GhostsValid`, `CandidateValidated`, `HierarchySynchronized`,
+`CommittedStepStart`) across every node in the schedule.
 
 The v1 interface does not yet schedule transient preparation Fields, so nonlocal
 source preparation is outside the Local Source callback. The compiler also
@@ -134,15 +157,20 @@ Plan size grows linearly with `max_level`, but evolution cost does not:
 ### Hierarchy and session ownership
 
 - **`AmrHierarchy`** (C++) owns packed old and new AMReX `MultiFab`s for every
-  level, directional face fluxes, flux registers, geometries, and level
-  lifecycle. Initial-condition and tagging callbacks receive only
-  callback-scoped local views; distributed `MultiFab`s remain authoritative.
+  level, directional face fluxes, flux registers, geometries, level lifecycle,
+  and a monotonic **`HierarchyEpoch`** advanced on regridding. Initial-condition
+  and tagging callbacks receive only callback-scoped local views; distributed
+  `MultiFab`s remain authoritative.
 - **`RunSession`** (C++) owns timestep selection, Execution Plan traversal,
-  ratio-2 subcycling, temporal `FillPatch`, reflux, average-down, regridding,
-  diagnostic scheduling, steering validation and replay, MPI consensus,
-  checkpoint ordering, restart decoding, progression, and result construction.
-- **Diagnostics** own their reduction algebra, result names, and opaque restart
-  state.
+  `StageTimeId` binding, ratio-2 subcycling, temporal `FillPatch`, reflux,
+  average-down, regridding, diagnostic scheduling, steering validation and
+  replay, MPI consensus, checkpoint ordering, restart decoding, progression, and
+  result construction.
+- **Diagnostics** own their local reduction logic, result names, and opaque
+  restart state; `DiagnosticInvocation` owns the MPI collective boundary
+  (`reduce_sum`, `reduce_min`, `reduce_max`, `broadcast_from_io`) so
+  `DiagnosticResults` accepts only `GlobalDiagnosticValue` and rank-local
+  scalars cannot leak.
 - **Python** adapts leaf callbacks and user-facing result dataclasses; it does
   not execute runtime policy or materialize complete distributed levels.
 
@@ -156,11 +184,17 @@ Within each `Advance` node:
 
 1. Each physics invocation writes into private, zeroed contribution scratch, so
    multiple physics components cannot overwrite one another's terms.
-2. The runtime sums all Transport Flux contributions and all Local Source
+2. In debug builds (`!NDEBUG`) or when `PYQUOKKA_AUDIT_CONTRACTS=1` is set in
+   release builds, **contract sentinel auditing** poisons out-of-footprint read
+   ghosts (per-axis), undeclared read components, and output contribution
+   buffers with a distinctive quiet-NaN sentinel before invoking each operator
+   callback, then verifies that declared outputs are finite and undeclared
+   component slices were not modified.
+3. The runtime sums all Transport Flux contributions and all Local Source
    contributions separately.
-3. The runtime performs the finite-volume stage update that creates the stage's
+4. The runtime performs the finite-volume stage update that creates the stage's
    next Resource.
-4. Flux registers receive the final Runge-Kutta-weighted Transport Flux; Local
+5. Flux registers receive the final Runge-Kutta-weighted Transport Flux; Local
    Sources never enter a flux register.
 
 ### Synchronized read views
@@ -177,13 +211,14 @@ read-only view only at synchronized read points:
   coarse step in plotfile metadata. Consumers cannot choose time slots or supply
   overrides.
 
-The view is scoped strictly to read operations and is destroyed before further
-advancement, regridding, or slot swaps. It guarantees valid-cell state, does not
-fill ghosts, and never performs reflux or average-down. Runtime traversal
-rejects reads before completed advancement and AMR synchronization. Each
-diagnostic batch owns one set of coverage masks shared across its invocations;
-Field aliases remain invocation-local, and no masks survive across batches or
-regrids.
+The view is scoped strictly to read operations, captures the hierarchy's current
+`HierarchyEpoch` (aborting if accessed after regridding advances the epoch), and
+is destroyed before further advancement, regridding, or slot swaps. It
+guarantees valid-cell state, does not fill ghosts, and never performs reflux or
+average-down. Runtime traversal rejects reads before completed advancement and
+AMR synchronization. Each diagnostic batch owns one set of coverage masks shared
+across its invocations; Field aliases remain invocation-local, and no masks
+survive across batches or regrids.
 
 ### Live steering and restart replay
 
@@ -242,8 +277,9 @@ external source plugins requires rebuilding the wheel.
 
 Each **build identity** hashes:
 
-- source-interface headers (`pyquokka/source/v1`);
-- compiled plugin source files (including comments);
+- all public headers under `include/pyquokka/` (including `pyquokka/source/v1/`
+  and `pyquokka/physics/`);
+- compiled plugin source files and `PROVENANCE_FILES` (including comments);
 - compiler, AMReX version, dimension, precision, and backend.
 
 Checkpoints record the build identity, installed native-extension SHA-256,

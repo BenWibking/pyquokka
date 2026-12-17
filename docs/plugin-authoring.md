@@ -40,90 +40,145 @@ PYQUOKKA_COMPILED_PLUGIN(plugin_definition)
 ```
 
 Source interface v1 defines the current typed authoring model: `Field`,
-`SemanticType`, `Resource`, `Task`, `Capability`, typed parameters,
-`OperatorInvocation`, `ScheduleBuilder`, `DiagnosticDefinition`,
-`DiagnosticInvocation`, and resolved AMReX views. During the prototype, in-tree
-plugins migrate with breaking source-interface changes. A mismatched requested
-version is rejected at CMake configure time.
+`SemanticType`, `Resource`, structured metadata (`DimensionSpec`, `Layout`,
+`Sampling`, `Persistence`, `Evolution`, `Measure`, `Frame`, `CheckpointPolicy`,
+`AmrPolicy`), per-resource `Stencil`s, `Task`, the single typed task builder
+(`typed_task`, `read_field`, `flux_field`, `source_field`), `Capability`, typed
+parameters, nominal physical quantities (`Quantity`, `Vec3Quantity`, `FluxOf`,
+`RateOf`, `Checked`), concrete typed views (`CellReadView`, `FaceFluxView`,
+`DirectionalFluxView`, `CellRateView`), typed coordinates (`GlobalCellIndex`,
+`LocalCellIndex`, `PhysicalPoint`, `BoxCoordinates`, `LevelGeometry`),
+`ScheduleBuilder`, `DiagnosticDefinition`, `DiagnosticInvocation` with
+runtime-owned MPI reductions (`HierarchyReduction`, `IoProcessorResult`,
+`GlobalDiagnosticValue`), and `TaskContext` carrying `HierarchyEpoch` and
+`StageTimeId`. See
+[ADR 0003](adr/0003-stronger-physics-contracts.md). During the prototype,
+in-tree plugins migrate with breaking source-interface changes. A mismatched
+requested version is rejected at CMake configure time.
 
 ### Declaring Fields and Semantic Types
 
 `Field` is the authoritative declaration for stored mesh state. It combines a
-Semantic Type identity with its storage schema:
+Semantic Type identity with its structured storage and physical metadata:
 
 ```cpp
 Field density("org.example.density.cell_average@1");
-density.dimensions("mass_per_volume")
-    .centering(Centering::cell, "cell_average")
+density.dimensions(DimensionSpec::mass_density())
+    .centering(Centering::cell, Sampling::cell_average)
     .persistence(Persistence::checkpointed)
-    .conservation_role("conserved");
+    .evolution(Evolution::conserved);
 
 component.field(density);
 ```
 
 Registering a `Field` automatically registers its Semantic Type, ownership,
 storage schema, and `field:` capability. Tasks reference the same typed handle
-with `density.resource()`, `density.next()`, `density.flux()`, and
-`density.local_source()`. Use a standalone `SemanticType` for non-Field
+through `read_field<Q>(density, stencil)`, `flux_field<Q>(density)`, and
+`source_field<Q>(density)` (or, in lower-level declarations such as
+diagnostics, `density.resource()`, `density.next()`, `density.flux()`, and
+`density.local_source()`). Use a standalone `SemanticType` for non-Field
 concepts such as services and diagnostic outputs.
 
 ## Writing physics operators
 
 Every operator Task must be a **Method-of-Lines Operator**—call
-`.method_of_lines()` on the `Task`. Its callback evaluates a spatial right-hand
-side from one supplied Runge-Kutta Stage; it must not embed a predictor-corrector
-or CTU time update. Integrator plugins compose operator Tasks without knowing
-their physics identities.
+`.method_of_lines()` on `typed_task(...)`. Its callback evaluates a spatial
+right-hand side from one supplied Runge-Kutta Stage; it must not embed a
+predictor-corrector or CTU time update. Integrator plugins compose operator
+Tasks without knowing their physics identities.
 
-### Transport Fluxes vs. Local Sources
+### Typed task registration, Transport Fluxes, and Local Sources
 
 Physics Tasks contribute terms; the native stage update is the sole creator of
-a Field's next Resource. Transport and source contributions use intentionally
-distinct APIs (see
-[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md)):
+a Field's next Resource. Operator Tasks are registered through
+`typed_task(...)`, which declares serialized reads, per-read `Stencil`s, and
+flux/source contributions in lockstep with hand-authored typed view structs
+(`CellReadView<Q>`, `DirectionalFluxView<Q>`, `CellRateView<RateOf<Q>>`).
+Untyped `OperatorInvocation::read()`, `flux()`, and `source()` lookups are
+private and not callable from source plugins. Callbacks receive only
+`(TaskContext const &, ParameterLookup const &, ...)` and their bound typed
+views.
+
+Transport and source contributions use intentionally distinct APIs (see
+[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md) and
+[ADR 0003](adr/0003-stronger-physics-contracts.md)):
 
 ```cpp
+// Nominal physical quantity and hand-authored typed view structs
+struct MyDensityTag {};
+using MyDensity = pyquokka::Quantity<MyDensityTag>;
+
+struct TransportViews {
+  pyquokka::CellReadView<MyDensity> density;
+};
+struct TransportFluxes {
+  pyquokka::DirectionalFluxView<MyDensity> density;
+};
+
 // Conservative face-centered Transport Flux (enters AMR flux registers & reflux)
 component
     .provides({Capability::flux(density)})
-    .task(Task("TransportDensity")
+    .task(typed_task("TransportDensity")
               .method_of_lines()
-              .reads({density})
-              .contributes_flux({density.flux()})
-              .footprint(-2, 2)
-              .evaluate_rhs([density](OperatorInvocation const &call) {
-                auto const &x1_flux = call.flux(density, 0);
-                // Assign this invocation's numerical face flux.
+              .scope(Scope::level)
+              .reads<TransportViews>(
+                  read_field<MyDensity>(density, isotropic_stencil(2)))
+              .contributes_flux<TransportFluxes>(flux_field<MyDensity>(density))
+              .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
+                               TransportViews const &views,
+                               TransportFluxes const &fluxes) {
+                pyquokka::for_each_axis([&](auto axis_tag) {
+                  constexpr pyquokka::Axis A = axis_tag.value;
+                  auto const face_flux = fluxes.density.axis<A>();
+                  // Assign this invocation's numerical face flux with
+                  // face_flux.store(i, j, k, FluxOf<MyDensity>::from_raw(...)).
+                });
                 return 0;
-              }));
+              })
+              .build());
 ```
 
 A **Transport Flux** represents transfer between control volumes and therefore
 enters flux-register accounting and coarse-fine reflux. Never discretize a
-transport divergence as a Local Source.
+transport divergence as a Local Source. Per-read stencils may be isotropic
+(`isotropic_stencil(radius)`) or anisotropic per axis (`Stencil::cells(...)`).
 
 ```cpp
+struct EnergyViews {
+  pyquokka::CellReadView<pyquokka::hydro::TotalEnergy> total_energy;
+};
+struct EnergySources {
+  pyquokka::CellRateView<pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>
+      total_energy;
+};
+
 // Cell-local source term (never enters flux registers)
 component
     .provides({Capability::physical_source(energy)})
-    .task(Task("DepositEnergy")
+    .task(typed_task("DepositEnergy")
               .method_of_lines()
-              .reads({energy})
-              .contributes_source({energy.local_source()})
-              .footprint(0, 0)
-              .evaluate_rhs([energy](OperatorInvocation const &call) {
-                auto const &source = call.source(energy);
-                // Assign this invocation's cell-local rate.
+              .scope(Scope::level)
+              .reads<EnergyViews>(
+                  read_field<pyquokka::hydro::TotalEnergy>(energy, Stencil::zero()))
+              .contributes_source<EnergySources>(
+                  source_field<pyquokka::hydro::TotalEnergy>(energy))
+              .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
+                               EnergyViews const &views,
+                               EnergySources const &sources) {
+                // Assign this invocation's cell-local rate with
+                // sources.total_energy.store(i, j, k, RateOf<...>::from_raw(...)).
                 return 0;
-              }));
+              })
+              .build());
 ```
 
 A **Local Source** represents creation, destruction, or exchange within a
 control volume. It requires explicit `Capability::physical_source(...)`
-authority, must declare zero spatial footprint (`footprint(0, 0)`), and never
-enters a flux register. The v1 Local Source callback cannot perform stencil or
-global-solve work; scheduling Tasks that create transient preparation Fields is
-deferred to a future source-interface revision.
+authority, must declare zero spatial footprint (`Stencil::zero()`, the default
+for `read_field`), and never enters a flux register. The v1 Local Source
+callback cannot perform stencil or global-solve work; scheduling Tasks that
+create transient preparation Fields is deferred to a future source-interface
+revision.
 
 ### Kernel rules and execution primitives
 
@@ -131,8 +186,11 @@ deferred to a future source-interface revision.
   contribution scratch. Assign its fluxes or sources rather than attempting to
   update next state or combine contributions from other components. The runtime
   reduces all scratch contributions and applies the finite-volume stage update.
-- **AMReX primitives:** Pointwise loops must use `amrex::ParallelFor`;
-  reductions must use AMReX reduction types and the required MPI collectives.
+- **AMReX primitives and dimension-agnostic loops:** Pointwise loops must use
+  `amrex::ParallelFor`; iterate coordinate axes with `pyquokka::for_each_axis`
+  rather than `#if AMREX_SPACEDIM` branches. Local reductions must use AMReX
+  reduction types (`amrex::ReduceOps` / `amrex::ParReduce`); diagnostic MPI
+  collectives go through `DiagnosticInvocation`.
 - **Callback-scoped views:** Borrowed views and hierarchy aliases are valid only
   for the duration of the callback.
 - **CPU targets today:** Target the supported 1D and 2D CPU backends. GPU
@@ -174,9 +232,14 @@ void expand(pyquokka::plugin::IntegratorContext const &,
 Diagnostic plugins declare `Component::diagnostic_component(...)` with a
 `DiagnosticDefinition` listing result names and any optional opaque POD restart
 state (`load_state<T>()` / `store_state(state)`). Their Task declares
-`Scope::hierarchy` and `.requires_synchronized_hierarchy()`, reads levels and
-coverage masks via `DiagnosticInvocation` (`invocation.level(i)`,
-`level.included()`), and owns any required MPI reductions.
+`Scope::hierarchy` and `.requires_synchronized_hierarchy()`, reads levels,
+coverage masks, and typed level geometry via `DiagnosticInvocation`
+(`invocation.level(i)`, `level.included()`, `level.level_geometry()`), and
+returns `DiagnosticResults`. `DiagnosticResults` accepts only
+`GlobalDiagnosticValue` produced by runtime-owned MPI collectives on
+`DiagnosticInvocation` (`reduce_sum`, `reduce_min`, `reduce_max`,
+`broadcast_from_io`, `derived_from`), preventing rank-local scalars from
+leaking as hierarchy diagnostics.
 
 ## Testing physics operators
 
@@ -244,6 +307,12 @@ incorrect implementation that the test would catch.
      result, catching per-direction stencil-offset bugs.
    - **Box-decomposition invariance:** changing `max_grid_size` must leave the
      result bit-for-bit identical, catching ghost-cell and footprint bugs.
+   - **Contract sentinel auditing:** run the operator with
+     `PYQUOKKA_AUDIT_CONTRACTS=1` (enabled automatically in Debug builds,
+     `!NDEBUG`) to poison out-of-footprint read ghosts, undeclared read
+     components, and output contribution buffers with quiet NaN and confirm
+     identical results against unaudited runs (see
+     `tests/test_hydro.py::test_stock_operators_pass_contract_audit`).
    - Test every supported dimension in its own process:
 
      ```bash
@@ -272,7 +341,8 @@ pyquokka_add_source_plugin(
   SOURCE_INTERFACE 1
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/plugin.cpp"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/include"
-  LINK_LIBRARIES MyDependency::MyDependency)
+  LINK_LIBRARIES MyDependency::MyDependency
+  PROVENANCE_FILES "${CMAKE_CURRENT_LIST_DIR}/include/my_kernel.hpp")
 ```
 
 By default, registration applies to every enabled dimension backend. Restrict
@@ -311,10 +381,11 @@ simulation compilation.
 
 ## Provenance and restart impact
 
-The backend build identity hashes the source-interface headers, **all** compiled
-plugin source files (including comments), compiler, AMReX version, dimension,
-precision, and backend. Checkpoints also record the installed native-extension
-SHA-256, compiled component IDs, Execution Plan hash, and simulation-script
-hash. Any mismatch is rejected before field data are read—so even a comment edit
-in a compiled plugin changes the build identity and invalidates existing
-checkpoints.
+The backend build identity hashes all public headers under `include/pyquokka/`
+(including `pyquokka/source/v1/` and `pyquokka/physics/`), **all** compiled
+plugin source files and `PROVENANCE_FILES` (including comments), compiler,
+AMReX version, dimension, precision, and backend. Checkpoints also record the
+installed native-extension SHA-256, compiled component IDs, Execution Plan hash,
+and simulation-script hash. Any mismatch is rejected before field data are
+read—so even a comment edit in a compiled plugin changes the build identity and
+invalidates existing checkpoints.

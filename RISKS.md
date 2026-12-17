@@ -22,18 +22,22 @@ the bad patterns get harder to remove.
 
 Patterns in the current plugins that should not spread:
 
-- **Contract checking inside physics callbacks.** `plugins/hydro_euler.cpp`
-  re-checks view validity, component counts, matching regions, periodicity,
-  `gamma`, and CFL. It does this in both `dt_constraint` and `evaluate_rhs`.
-  `plugins/advection_upwind.cpp` also checks views and CFL. Distinguish
-  structural guarantees from physical restrictions: remove a check only
-  after proving that the compiler or runtime enforces it, including after
-  steering. Otherwise copying or deleting these checks can both be wrong.
-- **Dimension handling by special case.** The advection kernel picks a
-  direction with `if (direction == 0) ... else source_j`, which is wrong in
-  three dimensions without any error. The hydro kernel builds its face offset
-  under `#if AMREX_SPACEDIM == 2`. Both kernels will compile in a 3D build and
-  give wrong answers there.
+- **Contract checking inside physics callbacks.** View validity and component
+  counts have moved into typed views (`CellReadView` / `FaceFluxView`, ADR
+  0003), but `plugins/hydro_euler.cpp` still re-checks matching view regions,
+  periodicity, `gamma`, and CFL in both `dt_constraint` and `evaluate_rhs`, and
+  `plugins/advection_upwind.cpp` still checks region containment, face
+  geometry, `dx`, and CFL. Distinguish structural guarantees from physical
+  restrictions: remove a check only after proving that the compiler or runtime
+  enforces it, including after steering. Otherwise copying or deleting these
+  checks can both be wrong.
+- **Dimension handling by special case.** Both stock kernels now iterate
+  coordinate axes via `pyquokka::for_each_axis` with `di`/`dj`/`dk` offsets
+  instead of per-dimension `#if` branches, but `plugins/advection_upwind.cpp`
+  still defines its default `velocity` parameter with `#if (AMREX_SPACEDIM == 1)
+  ... #else {1.0, 0.0}` (which assumes 2D in the `#else` branch). Agents should
+  keep kernels and defaults dimension-agnostic rather than introducing 1D/2D
+  special cases.
 - **Redundant work in the inner loop.** The hydro face kernel converts four
   conserved states to primitives for every face in every direction. That
   means each cell is converted about 4 × `AMREX_SPACEDIM` times per stage.
@@ -41,15 +45,18 @@ Patterns in the current plugins that should not spread:
   this structure into a more expensive EOS or a radiation closure will cost a
   lot of performance.
 - **NaN as an error channel.** `hllc_flux` returns a NaN flux for an
-  inadmissible state. That NaN goes into the stage update, and nothing in the
-  plugin reports it. Detecting and handling inadmissible states belongs to the
-  runtime (the planned first-order flux correction and retry), not to a
-  convention hidden in a kernel.
-- **Declarations repeated in several places.** Each component lists the same
-  Fields in `.field(...)`, `.provides({...})`, `.reads(...)`, and
-  `.contributes_flux(...)`, and copies Field handles and parameters into
-  every lambda capture. Agents will repeat this, and the copies will drift
-  apart.
+  inadmissible state. Under debug/opt-in contract auditing
+  (`PYQUOKKA_AUDIT_CONTRACTS=1`) the runtime aborts on non-finite flux output,
+  but in unaudited release runs that NaN still enters the stage update silently.
+  Detecting and handling inadmissible states belongs to the runtime (the planned
+  first-order flux correction and retry), not to a convention hidden in a
+  kernel.
+- **Declarations repeated in several places.** `typed_task(...)` (ADR 0003)
+  eliminated capturing `Field` handles into every lambda and unified serialized
+  task contracts with typed views, but each component still lists the same
+  Fields across `.field(...)`, `.provides({...})`, `typed_task(...)`, and
+  `.expose_field(...)`, and still captures parameter handles into each
+  callback. Agents will repeat this, and copies can still drift apart.
 
 Mitigations:
 
@@ -65,10 +72,10 @@ Mitigations:
 - Write the idioms down: what the runtime guarantees, so a plugin need not
   check it; how to write dimension-agnostic stencils; when to use a separate
   primitive-variable pass; and how to report inadmissible states.
-- Move guarantees out of plugins and into the runtime, so that the shortest
-  correct plugin is also the one an agent will copy. For example, a
-  validated `Invocation` that cannot be constructed with mismatched views
-  would make `valid_views` unnecessary.
+- Move remaining guarantees out of plugins and into the runtime, so that the
+  shortest correct plugin is also the one an agent will copy. Typed views
+  already enforce view validity and component counts; region/parameter
+  invariants that belong in the compiler or runtime should follow.
 - When a kernel is ported from Quokka, treat Quokka's human-written code as
   the reference. Record the source commit and what was left out, as
   `include/pyquokka/hydro/ideal_gas_hllc.hpp` already does.
@@ -162,13 +169,14 @@ Sampling 2 million random pairs uniformly found the second defect in about
 1.5 pairs per million. Hypothesis found it within 100 examples.
 
 The runtime-level tests in `tests/test_runtime_properties.py` check transpose
-equivariance and box-decomposition invariance for whole 2D runs. To check
-that they can detect the indexing mistakes described in risk 1, two of those
-mistakes were planted in the 2D build: the hydro y-direction stencil offset
-was removed, and the advection `else` direction branch was made to offset
-the wrong index. The transpose tests caught both, while the existing
-`tests/test_hydro.py` passed with the hydro mistake in place. The same tests
-will catch the 3D forms of these mistakes once a 3D build exists.
+equivariance and box-decomposition invariance for whole 2D runs. Before both
+kernels were rewritten with `pyquokka::for_each_axis`, two per-axis indexing
+mistakes were planted in the 2D build to verify the tests' sensitivity: the
+hydro y-direction stencil offset was removed, and the advection `else`
+direction branch was made to offset the wrong index. The transpose tests caught
+both, while the existing `tests/test_hydro.py` passed with the hydro mistake in
+place. The same tests will catch the 3D forms of these mistakes once a 3D build
+exists.
 
 ## 3. Errors that only appear in configurations agents don't run
 
@@ -185,18 +193,27 @@ regridding to expose footprint, reflux, temporal FillPatch and reduction
 errors. Provide one local command for the CI checks. Until then, report
 exactly which configurations ran.
 
-## 4. Declared contracts are not checked against what kernels do
+## 4. Declared contracts are only runtime-audited when enabled
 
-A Task declares `.footprint(-2, 2)`, `.reads(...)`, and
-`.contributes_flux(...)`. Nothing checks that the kernel reads only inside
-that footprint or writes only the declared outputs. An agent can understate
-a footprint, and on a single box with periodic wrap the result can still be
-correct. The design documents propose stronger contracts, but those are
-also declarations that the runtime trusts.
+A Task declares per-read `Stencil`s, typed reads, and flux/source
+contributions. ADR 0003 added **contract sentinel auditing**
+(`src/runtime/amr_execution.cpp`): it poisons out-of-footprint read ghosts
+(per-axis), undeclared read components, and output contribution buffers with a
+distinctive quiet-NaN sentinel before calling each operator, then checks that
+declared outputs are finite and undeclared slices remain untouched. Auditing is
+enabled automatically in debug builds (`!NDEBUG`, including native C++ tests
+compiled with `-UNDEBUG`) and opt-in via `PYQUOKKA_AUDIT_CONTRACTS=1` in release
+builds (`tests/test_hydro.py::test_stock_operators_pass_contract_audit` covers
+both stock operators).
 
-Mitigations: add a debug runtime mode that fills ghost cells outside the
-declared footprint with NaN or another sentinel, and fills undeclared outputs
-the same way. Run at least one test of every operator in that mode.
+The remaining risk is coverage discipline: release builds run with auditing off
+by default, so a new operator or path that lacks an explicit audited test (or a
+debug-preset run) can still overread a ghost stencil or miss an output cell
+silently on a single-box periodic run.
+
+Mitigations: require every new or modified physics operator to pass an explicit
+`PYQUOKKA_AUDIT_CONTRACTS=1` test comparing bit-identical results against an
+unaudited run, alongside multi-box and AMR tests.
 
 ## 5. GPU portability is assumed but never checked
 
@@ -213,17 +230,21 @@ results on hardware with the CPU reference.
 
 ## 6. Proposals that read like specifications
 
-`docs/physics-execution-design.md` (about 1,200 lines) and
-`docs/stronger-physics-contracts-design.md` (about 750 lines) are long,
-detailed design proposals. An earlier review in `gaps.txt` uncovered several
-contradictions—missing cross-partition read rules, an intent requiring an EOS
-the runtime did not have, a missing timestep contract for Local Updates, an
-integer-storage contradiction, and vocabulary drift between the two documents.
-Those specific gaps have since been reconciled in the proposals, but the
+`docs/physics-execution-design.md` (about 1,250 lines),
+`docs/stronger-physics-contracts-design.md` (about 835 lines), and
+`docs/cupy-dlpack-design.md` (about 1,035 lines) are long, detailed design
+documents. An earlier review in `gaps.txt` uncovered several contradictions
+between the first two—missing cross-partition read rules, an intent requiring
+an EOS the runtime did not have, a missing timestep contract for Local Updates,
+an integer-storage contradiction, and vocabulary drift. Those specific gaps
+have since been reconciled, and the core framework of
+`stronger-physics-contracts-design.md` has been accepted and implemented in
+[ADR 0003](docs/adr/0003-stronger-physics-contracts.md), while its Phase 3/5
+extensions and the other two documents remain unaccepted proposals. The
 underlying risk remains: agents tend to treat any detailed document as an
 authoritative specification and build to unaccepted ideas or silently resolve
-ambiguities differently across sessions. Both documents explicitly identify
-themselves as proposals.
+ambiguities differently across sessions. All three documents explicitly carry
+status banners.
 
 Mitigations: retain the status banners, record resolved decisions as ADRs,
 and link to them rather than restating the decisions. Keep
@@ -231,16 +252,19 @@ and link to them rather than restating the decisions. Keep
 
 ## 7. Framework growth ahead of physics
 
-The proposals add evolution families, effect signatures, lifecycle typestates,
-and conservation ledgers. Abstractions designed before their real users exist
-tend to match the physics an agent imagines, not the physics Quokka actually
-needs (radiation subcycling, dual energy, FOFC and retry, chemistry). Each
-extra layer also makes the canonical example harder to read, which makes
-risk 1 worse.
+The remaining proposals add evolution families, effect signatures, carry
+policies, conservation ledgers, and transactional retry. Abstractions designed
+before their real users exist tend to match the physics an agent imagines, not
+the physics Quokka actually needs (radiation subcycling, dual energy, FOFC and
+retry, chemistry). Each extra layer also makes the canonical example harder to
+read, which makes risk 1 worse.
 
-`AGENTS.md` now requires a concrete physics consumer. Review the consumer
-and its tests with the feature, or agree on a staged plan with the maintainer
-before introducing the abstraction.
+`AGENTS.md` now requires a concrete physics consumer, and
+[ADR 0003](docs/adr/0003-stronger-physics-contracts.md) landed its core
+contract framework vertically with Euler hydro while deferring MHD, passive
+scalar, retry, particle, and cosmology abstractions until their concrete
+consumers arrive. Review the consumer and its tests with each new feature, or
+agree on a staged plan with the maintainer before introducing an abstraction.
 
 ## 8. Ports from Quokka that lose pieces without saying so
 
