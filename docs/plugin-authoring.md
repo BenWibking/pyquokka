@@ -72,8 +72,10 @@ component.field(density);
 ```
 
 Registering a `Field` automatically registers its Semantic Type, ownership,
-storage schema, and `field:` capability. Tasks reference the same typed handle
-through `read_field<Q>(density, stencil)`, `flux_field<Q>(density)`, and
+storage schema, and `field:` capability. Dimensions, sampling, persistence,
+and evolution are structured values, not strings, and are validated for
+compatibility before allocation. Tasks reference the same typed handle through
+`read_field<Q, S>(density)`, `flux_field<Q>(density)`, and
 `source_field<Q>(density)` (or, in lower-level declarations such as
 diagnostics, `density.resource()`, `density.next()`, `density.flux()`, and
 `density.local_source()`). Use a standalone `SemanticType` for non-Field
@@ -81,38 +83,69 @@ concepts such as services and diagnostic outputs.
 
 ## Writing physics operators
 
-Every operator Task must be a **Method-of-Lines Operator**—call
-`.method_of_lines()` on `typed_task(...)`. Its callback evaluates a spatial
+Every operator Task must be a **Method-of-Lines Operator**: call
+`.method_of_lines()` on the task builder. Its callback evaluates a spatial
 right-hand side from one supplied Runge-Kutta Stage; it must not embed a
 predictor-corrector or CTU time update. Integrator plugins compose operator
 Tasks without knowing their physics identities.
 
-### Typed task registration, Transport Fluxes, and Local Sources
+Operator Tasks are registered with `typed_task(...)`, which declares the Task's
+reads and contributions and binds the callback's typed views in one step, so
+the serialized Task contract and the callback signature cannot drift apart. A
+callback receives only its `TaskContext`, a `ParameterLookup`, and the view
+structs it declared. There is no untyped lookup of views by name.
 
-Physics Tasks contribute terms; the native stage update is the sole creator of
-a Field's next Resource. Operator Tasks are registered through
-`typed_task(...)`, which declares serialized reads, per-read `Stencil`s, and
-flux/source contributions in lockstep with hand-authored typed view structs
-(`CellReadView<Q>`, `DirectionalFluxView<Q>`, `CellRateView<RateOf<Q>>`).
-Untyped `OperatorInvocation::read()`, `flux()`, and `source()` lookups are
-private and not callable from source plugins. Callbacks receive only
-`(TaskContext const &, ParameterLookup const &, ...)` and their bound typed
-views.
+### Quantities and typed views
 
-Transport and source contributions use intentionally distinct APIs (see
-[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md) and
-[ADR 0003](adr/0003-stronger-physics-contracts.md)):
+A nominal quantity gives a physical meaning its own C++ type. Two quantities
+with the same scalar representation are not interchangeable:
 
 ```cpp
-// Nominal physical quantity and hand-authored typed view structs
-struct MyDensityTag {};
-using MyDensity = pyquokka::Quantity<MyDensityTag>;
+struct DensityTag {};
+struct EnergyTag {};
+using Density = pyquokka::Quantity<DensityTag>;
+using Energy = pyquokka::Quantity<EnergyTag>;
+```
 
-struct TransportViews {
-  pyquokka::CellReadView<MyDensity> density;
+Use `pyquokka::Vec3Quantity<Tag>` for a three-component Field. The stock
+hydrodynamic quantities and their constitutive conversions are in
+[`include/pyquokka/physics/hydro.hpp`](https://github.com/BenWibking/pyquokka/blob/main/include/pyquokka/physics/hydro.hpp).
+
+A Task's views are plain structs, written by hand, with one member per bound
+Field:
+
+| View | Access | Bound by |
+| --- | --- | --- |
+| `CellReadView<Q, S>` | Read quantity `Q` within Stencil `S` | `read_field<Q, S>(field)` |
+| `DirectionalFluxView<Q>` | Store a `FluxOf<Q>` on the faces of each axis | `flux_field<Q>(field)` |
+| `CellRateView<RateOf<Q>>` | Store a `RateOf<Q>` in each cell | `source_field<Q>(field)` |
+
+`FluxOf<Q>` and `RateOf<Q>` have no default constructor, so a kernel cannot
+leave a contribution unset by accident. Build one with `from_raw(...)` at the
+point where the numerical result is known.
+
+### Transport Fluxes vs. Local Sources
+
+Physics Tasks contribute terms; the native stage update is the sole creator of
+a Field's next Resource. Transport and source contributions use intentionally
+distinct APIs (see
+[ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md) and
+[ADR 0003](adr/0003-stronger-physics-contracts.md)).
+
+A **Transport Flux** represents transfer between control volumes and therefore
+enters flux-register accounting and coarse-fine reflux. Never discretize a
+transport divergence as a Local Source. Per-read stencils may be isotropic
+(`isotropic_stencil(radius)`) or anisotropic per axis (`Stencil::cells(...)`).
+
+```cpp
+constexpr pyquokka::Stencil transport_stencil =
+    pyquokka::plugin::isotropic_stencil(1);
+
+struct TransportReads {
+  pyquokka::CellReadView<Density, transport_stencil> density;
 };
 struct TransportFluxes {
-  pyquokka::DirectionalFluxView<MyDensity> density;
+  pyquokka::DirectionalFluxView<Density> density;
 };
 
 // Conservative face-centered Transport Flux (enters AMR flux registers & reflux)
@@ -121,64 +154,117 @@ component
     .task(typed_task("TransportDensity")
               .method_of_lines()
               .scope(Scope::level)
-              .reads<TransportViews>(
-                  read_field<MyDensity>(density, isotropic_stencil(2)))
-              .contributes_flux<TransportFluxes>(flux_field<MyDensity>(density))
+              .reads<TransportReads>(
+                  read_field<Density, transport_stencil>(density))
+              .contributes_flux<TransportFluxes>(flux_field<Density>(density))
               .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
-                               TransportViews const &views,
+                               TransportReads const &reads,
                                TransportFluxes const &fluxes) {
-                pyquokka::for_each_axis([&](auto axis_tag) {
-                  constexpr pyquokka::Axis A = axis_tag.value;
-                  auto const face_flux = fluxes.density.axis<A>();
-                  // Assign this invocation's numerical face flux with
-                  // face_flux.store(i, j, k, FluxOf<MyDensity>::from_raw(...)).
-                });
-                return 0;
-              })
-              .build());
-```
-
-A **Transport Flux** represents transfer between control volumes and therefore
-enters flux-register accounting and coarse-fine reflux. Never discretize a
-transport divergence as a Local Source. Per-read stencils may be isotropic
-(`isotropic_stencil(radius)`) or anisotropic per axis (`Stencil::cells(...)`).
-
-```cpp
-struct EnergyViews {
-  pyquokka::CellReadView<pyquokka::hydro::TotalEnergy> total_energy;
-};
-struct EnergySources {
-  pyquokka::CellRateView<pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>
-      total_energy;
-};
-
-// Cell-local source term (never enters flux registers)
-component
-    .provides({Capability::physical_source(energy)})
-    .task(typed_task("DepositEnergy")
-              .method_of_lines()
-              .scope(Scope::level)
-              .reads<EnergyViews>(
-                  read_field<pyquokka::hydro::TotalEnergy>(energy, Stencil::zero()))
-              .contributes_source<EnergySources>(
-                  source_field<pyquokka::hydro::TotalEnergy>(energy))
-              .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
-                               EnergyViews const &views,
-                               EnergySources const &sources) {
-                // Assign this invocation's cell-local rate with
-                // sources.total_energy.store(i, j, k, RateOf<...>::from_raw(...)).
-                return 0;
+                return transport_rhs(reads, fluxes);
               })
               .build());
 ```
 
 A **Local Source** represents creation, destruction, or exchange within a
 control volume. It requires explicit `Capability::physical_source(...)`
-authority, must declare zero spatial footprint (`Stencil::zero()`, the default
-for `read_field`), and never enters a flux register. The v1 Local Source
-callback cannot perform stencil or global-solve work; scheduling Tasks that
-create transient preparation Fields is deferred to a future source-interface
-revision.
+authority, must declare zero spatial footprint, and never enters a flux
+register. `read_field<Q>(field)` with no Stencil argument declares a zero
+stencil, which is what a Local Source read must use.
+
+```cpp
+struct HeatingReads {
+  pyquokka::CellReadView<Energy> energy;  // zero stencil: the cell itself
+};
+struct HeatingSources {
+  pyquokka::CellRateView<pyquokka::RateOf<Energy>> energy;
+};
+
+// Cell-local source term (never enters flux registers)
+component
+    .provides({Capability::physical_source(energy)})
+    .task(typed_task("HeatEnergy")
+              .method_of_lines()
+              .scope(Scope::level)
+              .reads<HeatingReads>(read_field<Energy>(energy))
+              .contributes_source<HeatingSources>(source_field<Energy>(energy))
+              .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
+                               HeatingReads const &reads,
+                               HeatingSources const &sources) {
+                return heating_rhs(reads, sources);
+              })
+              .build());
+```
+
+The v1 Local Source callback cannot perform stencil or global-solve work;
+scheduling Tasks that create transient preparation Fields is deferred to a
+future source-interface revision.
+
+A Task may also supply `.timestep(...)`, a callback taking the context, the
+parameters, and the read views and returning the largest stable timestep.
+
+### Reading neighboring cells
+
+A read's Stencil is part of its view type, and a kernel names every cell it
+reads by a compile-time offset from the cell or face its loop is visiting. An
+offset outside the declared Stencil does not compile (see
+[ADR 0005](adr/0005-static-stencil-offsets.md)).
+
+```cpp
+int transport_rhs(TransportReads const &reads, TransportFluxes const &fluxes) {
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    constexpr pyquokka::Axis A = axis_tag.value;
+    auto const density = reads.density;
+    auto const flux = fluxes.density.template axis<A>();
+    amrex::ParallelFor(
+        flux.region(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+          auto const face = pyquokka::loop_face<A>(i, j, k);
+          auto const left = density.template neighbor<-1>(face);  // low side
+          auto const right = density.template neighbor<0>(face);  // high side
+          // density.template neighbor<1>(face) does not compile here: with a
+          // one-cell stencil a face may read only its two adjacent cells.
+          flux.store(face, numerical_flux(left, right));
+        });
+  });
+  return 0;
+}
+
+int heating_rhs(HeatingReads const &reads, HeatingSources const &sources) {
+  auto const energy = reads.energy;
+  auto const source = sources.energy;
+  amrex::ParallelFor(
+      source.region(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        auto const cell = pyquokka::loop_cell(i, j, k);
+        source.store(i, j, k, heating_rate(energy.at(cell)));
+      });
+  return 0;
+}
+```
+
+`numerical_flux` and `heating_rate` stand for the operator's own pointwise
+physics, returning a `FluxOf<Density>` and a `RateOf<Energy>`. Keep such
+functions free and host-callable so they can be property-tested directly (see
+[Testing physics operators](#testing-physics-operators)).
+
+- **`at<di, dj, dk>(cell)`** reads relative to an update cell from
+  `pyquokka::loop_cell(i, j, k)`. Each offset must lie in that axis's declared
+  range. `at(cell)` reads the cell itself.
+- **`neighbor<n>(face)`** reads the cell at face index plus `n` along the face
+  normal, from `pyquokka::loop_face<A>(i, j, k)`. For a declared range
+  `[lower, upper]` the legal offsets are `lower` through `upper - 1`, because
+  the flux at a face updates the cells on both sides of it.
+- **Declare the Stencil once.** The same constant appears in the view member
+  type and in `read_field<Q, S>`; if they differ, the registration does not
+  compile. Use `isotropic_stencil(r)` for the same reach on every axis, or
+  `Stencil::cells({{lower, upper}, ...})` for per-axis ranges.
+- **Call `loop_cell` and `loop_face` once per iteration, on the unmodified loop
+  indices.** The check covers the offset, not the loop: passing shifted indices,
+  or looping over a box larger than the Task's update region, defeats it.
+  Debug-build contract auditing remains the check for those mistakes.
+- **A run-time choice of offset** is written as a choice between statically
+  checked reads. When the choice is loop-invariant, make it outside the loop
+  (as the stock upwind operator does) so the loop still vectorizes.
+- **Transverse face-relative reads are not available yet.** `neighbor` reaches
+  along the face normal only.
 
 ### Kernel rules and execution primitives
 
@@ -276,14 +362,21 @@ void expand(pyquokka::plugin::IntegratorContext const &,
 Diagnostic plugins declare `Component::diagnostic_component(...)` with a
 `DiagnosticDefinition` listing result names and any optional opaque POD restart
 state (`load_state<T>()` / `store_state(state)`). Their Task declares
-`Scope::hierarchy` and `.requires_synchronized_hierarchy()`, reads levels,
+`Scope::hierarchy` and `.requires_synchronized_hierarchy()` and reads levels,
 coverage masks, and typed level geometry via `DiagnosticInvocation`
-(`invocation.level(i)`, `level.included()`, `level.level_geometry()`), and
-returns `DiagnosticResults`. `DiagnosticResults` accepts only
-`GlobalDiagnosticValue` produced by runtime-owned MPI collectives on
-`DiagnosticInvocation` (`reduce_sum`, `reduce_min`, `reduce_max`,
-`broadcast_from_io`, `derived_from`), preventing rank-local scalars from
-leaking as hierarchy diagnostics.
+(`invocation.level(i)`, `level.included()`, `level.level_geometry()`).
+
+A diagnostic computes a rank-local value and hands it to the runtime, which
+owns the MPI collective. Results accept only values produced that way:
+
+- `invocation.reduce_sum(local)`, `reduce_min(local)`, and `reduce_max(local)`
+  return a hierarchy-wide reduction.
+- `invocation.broadcast_from_io(value)` shares a value computed on the I/O rank.
+- `invocation.derived_from(reduction, value)` marks a value computed from an
+  existing reduction.
+
+A rank-local number cannot be returned as a diagnostic result, which prevents
+answers that change with the number of MPI ranks.
 
 ## Testing physics operators
 
