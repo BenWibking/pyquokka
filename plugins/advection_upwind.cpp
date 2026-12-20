@@ -18,13 +18,32 @@ using pyquokka::DirectionalFluxView;
 using pyquokka::FluxOf;
 using pyquokka::hydro::AdvectedScalar;
 
+// First-order upwind reads the cell on either side of each face.
+constexpr pyquokka::Stencil upwind_stencil =
+    pyquokka::plugin::isotropic_stencil(1);
+
 struct AdvectionViews {
-  CellReadView<AdvectedScalar> scalar;
+  CellReadView<AdvectedScalar, upwind_stencil> scalar;
 };
 
 struct AdvectionFluxes {
   DirectionalFluxView<AdvectedScalar> scalar;
 };
+
+// Stores speed * (scalar in the cell at face + upwind_offset) on every face.
+template <int upwind_offset, Axis A>
+void store_upwind_flux(
+    CellReadView<AdvectedScalar, upwind_stencil> const &old_state,
+    pyquokka::FaceFluxView<FluxOf<AdvectedScalar>, A> const &face_flux,
+    amrex::Real speed) {
+  amrex::ParallelFor(
+      face_flux.region(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        auto const face = pyquokka::loop_face<A>(i, j, k);
+        auto const upwind = old_state.template neighbor<upwind_offset>(face);
+        face_flux.store(
+            face, FluxOf<AdvectedScalar>::from_raw(speed * upwind.raw()));
+      });
+}
 
 amrex::Real
 dt_constraint(pyquokka::plugin::TaskContext const &context,
@@ -75,19 +94,14 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
         context.dx[direction] <= 0.0) {
       amrex::Abort("invalid advection face geometry");
     }
-    auto const flux_box = face_flux.region();
+    // The upwind side depends only on the sign of the speed, so it is chosen
+    // once per axis and each loop reads one fixed, statically checked offset.
     auto const speed = velocity[direction];
-    amrex::ParallelFor(
-        flux_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-          constexpr int di = (A == Axis::x) ? 1 : 0;
-          constexpr int dj = (A == Axis::y) ? 1 : 0;
-          constexpr int dk = (A == Axis::z) ? 1 : 0;
-          int const shift = speed >= 0.0 ? -1 : 0;
-          auto const upwind =
-              old_state.at(i + shift * di, j + shift * dj, k + shift * dk);
-          face_flux.store(
-              i, j, k, FluxOf<AdvectedScalar>::from_raw(speed * upwind.raw()));
-        });
+    if (speed >= 0.0) {
+      store_upwind_flux<-1>(old_state, face_flux, speed);
+    } else {
+      store_upwind_flux<0>(old_state, face_flux, speed);
+    }
   });
 
   amrex::Gpu::streamSynchronize();
@@ -127,7 +141,7 @@ pyquokka::plugin::Plugin plugin_definition() {
                 .method_of_lines()
                 .scope(Scope::level)
                 .reads<AdvectionViews>(
-                    read_field<AdvectedScalar>(scalar, isotropic_stencil(1)))
+                    read_field<AdvectedScalar, upwind_stencil>(scalar))
                 .contributes_flux<AdvectionFluxes>(
                     flux_field<AdvectedScalar>(scalar))
                 .timestep([velocity, cfl](TaskContext const &context,

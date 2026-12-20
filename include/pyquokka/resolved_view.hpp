@@ -75,12 +75,98 @@ using RealCellWriteView =
 using RealFaceFluxView =
     ResolvedView<amrex::Real, Centering::face, AccessMode::contribute>;
 
+// The cell or face a kernel loop is currently visiting. These carry no
+// arithmetic: a kernel names the cells it reads by a compile-time offset from
+// the visited index, which is how read offsets are checked against the
+// declared Stencil. `loop_cell` and `loop_face` are the only way to make one,
+// and are meant to be called once, on the unmodified indices a loop over the
+// Task's update region (or its faces) supplies. Passing shifted indices to
+// them defeats the check.
+class LoopCell {
+public:
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int i() const noexcept {
+    return i_;
+  }
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int j() const noexcept {
+    return j_;
+  }
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int k() const noexcept {
+    return k_;
+  }
+
+private:
+  AMREX_GPU_HOST_DEVICE constexpr LoopCell(int i, int j, int k) noexcept
+      : i_(i), j_(j), k_(k) {}
+  friend AMREX_GPU_HOST_DEVICE constexpr LoopCell loop_cell(int, int,
+                                                             int) noexcept;
+  int i_;
+  int j_;
+  int k_;
+};
+
+[[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr LoopCell
+loop_cell(int i, int j, int k) noexcept {
+  return LoopCell(i, j, k);
+}
+
+template <Axis A> class LoopFace;
+template <Axis A>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr LoopFace<A>
+loop_face(int i, int j, int k) noexcept;
+
+template <Axis A> class LoopFace {
+public:
+  static constexpr Axis axis = A;
+
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int i() const noexcept {
+    return i_;
+  }
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int j() const noexcept {
+    return j_;
+  }
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int k() const noexcept {
+    return k_;
+  }
+
+private:
+  AMREX_GPU_HOST_DEVICE constexpr LoopFace(int i, int j, int k) noexcept
+      : i_(i), j_(j), k_(k) {}
+  friend AMREX_GPU_HOST_DEVICE constexpr LoopFace
+  loop_face<A>(int, int, int) noexcept;
+  int i_;
+  int j_;
+  int k_;
+};
+
+template <Axis A>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr LoopFace<A>
+loop_face(int i, int j, int k) noexcept {
+  return LoopFace<A>(i, j, k);
+}
+
 // Concrete typed views over resolved AMReX arrays. Structural checks (view
 // validity, component count, axis) run once at view construction rather than
 // inside physics callbacks.
-template <typename QuantityT> class CellReadView {
+//
+// CellReadView<Q, S> reads quantity Q with declared Stencil S.
+//
+// Guarantee: every read names its offset from the visited cell or face as a
+// template argument, and an offset outside S is a compile error. `at` reads
+// relative to an update cell; `neighbor` reads relative to a face. The same S
+// is the stencil recorded in the Task contract, because `read_field<Q, S>`
+// supplies both.
+//
+// Limitations: the check covers the offset, not the visited index. It holds
+// only when `loop_cell` / `loop_face` receive the unmodified indices of a loop
+// over the Task's update region or its faces; a loop over a larger box is not
+// detected here. `neighbor` covers offsets along the face normal only. An
+// offset chosen at run time must be written as a selection between statically
+// checked reads. Run-time auditing of ghost reads (PYQUOKKA_AUDIT_CONTRACTS)
+// remains the check for those cases.
+template <typename QuantityT, Stencil S = Stencil{}> class CellReadView {
 public:
   using quantity_type = QuantityT;
+  static constexpr Stencil stencil = S;
 
   explicit CellReadView(RealCellReadView const &view)
       : region_(view.region()), array_(view.array()) {
@@ -106,8 +192,33 @@ public:
         region_, -amrex::IntVect(AMREX_D_DECL(widths[0], widths[1], widths[2])));
   }
 
+  // The cell displaced by (di, dj, dk) from the visited update cell.
+  template <int di = 0, int dj = 0, int dk = 0>
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
-  at(int i, int j, int k) const noexcept {
+  at(LoopCell cell) const noexcept {
+    static_assert(S.contains_cell_offset(di, dj, dk),
+                  "read offset is outside the Stencil declared for this "
+                  "CellReadView");
+    return load(cell.i() + di, cell.j() + dj, cell.k() + dk);
+  }
+
+  // The cell at (face index + normal) along the face's axis: neighbor<-1> is
+  // the cell on the low side of the face and neighbor<0> the cell on the high
+  // side.
+  template <int normal, Axis A>
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
+  neighbor(LoopFace<A> face) const noexcept {
+    static_assert(S.contains_face_offset(static_cast<int>(A), normal),
+                  "face-relative read offset is outside the Stencil declared "
+                  "for this CellReadView");
+    return load(face.i() + (A == Axis::x ? normal : 0),
+                face.j() + (A == Axis::y ? normal : 0),
+                face.k() + (A == Axis::z ? normal : 0));
+  }
+
+private:
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
+  load(int i, int j, int k) const noexcept {
     if constexpr (QuantityT::components == 1) {
       return QuantityAccess::make<QuantityT>(array_(i, j, k, 0));
     } else {
@@ -119,7 +230,6 @@ public:
     }
   }
 
-private:
   amrex::Box region_;
   amrex::Array4<amrex::Real const> array_;
 };
@@ -138,6 +248,11 @@ public:
   }
 
   [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+  store(LoopFace<A> face, FluxT const &flux) const noexcept {
+    store(face.i(), face.j(), face.k(), flux);
+  }
 
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
   store(int i, int j, int k, FluxT const &flux) const noexcept {

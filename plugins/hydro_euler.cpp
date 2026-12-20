@@ -23,10 +23,13 @@ using pyquokka::hydro::TotalEnergy;
 
 constexpr int reconstruction_ghost_cells = 2;
 
+constexpr pyquokka::Stencil hydro_stencil =
+    pyquokka::plugin::isotropic_stencil(reconstruction_ghost_cells);
+
 struct HydroViews {
-  CellReadView<Density> density;
-  CellReadView<Momentum> momentum;
-  CellReadView<TotalEnergy> total_energy;
+  CellReadView<Density, hydro_stencil> density;
+  CellReadView<Momentum, hydro_stencil> momentum;
+  CellReadView<TotalEnergy, hydro_stencil> total_energy;
 };
 
 struct HydroFluxes {
@@ -34,6 +37,19 @@ struct HydroFluxes {
   DirectionalFluxView<Momentum> momentum;
   DirectionalFluxView<TotalEnergy> total_energy;
 };
+
+// Primitive state of the cell at (face index + normal) along the face's axis.
+template <int normal, Axis A>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE auto
+primitive_beside(CellReadView<Density, hydro_stencil> const &density,
+                 CellReadView<Momentum, hydro_stencil> const &momentum,
+                 CellReadView<TotalEnergy, hydro_stencil> const &total_energy,
+                 pyquokka::LoopFace<A> face, amrex::Real gamma) noexcept {
+  return pyquokka::hydro::conserved_to_primitive(
+      density.template neighbor<normal>(face),
+      momentum.template neighbor<normal>(face),
+      total_energy.template neighbor<normal>(face), gamma);
+}
 
 bool periodic_domain(pyquokka::plugin::TaskContext const &context) {
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
@@ -86,11 +102,11 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
   reduce_ops.eval(valid, reduce_data,
                   [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
                       -> amrex::GpuTuple<amrex::Real> {
+                    auto const cell = pyquokka::loop_cell(i, j, k);
                     auto const primitive =
                         pyquokka::hydro::conserved_to_primitive(
-                            density_view.at(i, j, k),
-                            momentum_view.at(i, j, k),
-                            energy_view.at(i, j, k), gamma);
+                            density_view.at(cell), momentum_view.at(cell),
+                            energy_view.at(cell), gamma);
                     return {pyquokka::hydro::valid(primitive)
                                 ? pyquokka::hydro::signal_speed(primitive)
                                 : std::numeric_limits<amrex::Real>::infinity()};
@@ -141,21 +157,15 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
     auto const face_box = density_flux.region();
     amrex::ParallelFor(
         face_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-          constexpr int di = (A == Axis::x) ? 1 : 0;
-          constexpr int dj = (A == Axis::y) ? 1 : 0;
-          constexpr int dk = (A == Axis::z) ? 1 : 0;
-
-          auto primitive_at = [&](int ci, int cj, int ck) noexcept {
-            return pyquokka::hydro::conserved_to_primitive(
-                density_view.at(ci, cj, ck), momentum_view.at(ci, cj, ck),
-                energy_view.at(ci, cj, ck), gamma);
-          };
-
-          auto const left_minus =
-              primitive_at(i - 2 * di, j - 2 * dj, k - 2 * dk);
-          auto const left_center = primitive_at(i - di, j - dj, k - dk);
-          auto const right_center = primitive_at(i, j, k);
-          auto const right_plus = primitive_at(i + di, j + dj, k + dk);
+          auto const face = pyquokka::loop_face<A>(i, j, k);
+          auto const left_minus = primitive_beside<-2>(
+              density_view, momentum_view, energy_view, face, gamma);
+          auto const left_center = primitive_beside<-1>(
+              density_view, momentum_view, energy_view, face, gamma);
+          auto const right_center = primitive_beside<0>(
+              density_view, momentum_view, energy_view, face, gamma);
+          auto const right_plus = primitive_beside<1>(
+              density_view, momentum_view, energy_view, face, gamma);
 
           auto const primitive_left = pyquokka::hydro::reconstruct_plm(
               left_minus, left_center, right_center, +1, gamma);
@@ -165,9 +175,9 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
           EulerFaceFlux const flux = pyquokka::hydro::euler_hllc_flux(
               primitive_left, primitive_right, gamma, A);
 
-          density_flux.store(i, j, k, flux.mass);
-          momentum_flux.store(i, j, k, flux.momentum);
-          energy_flux.store(i, j, k, flux.total_energy);
+          density_flux.store(face, flux.mass);
+          momentum_flux.store(face, flux.momentum);
+          energy_flux.store(face, flux.total_energy);
         });
   });
   amrex::Gpu::streamSynchronize();
@@ -204,7 +214,6 @@ pyquokka::plugin::Plugin plugin_definition() {
   auto &component =
       plugin.add(Component::operator_component("org.pyquokka.hydro:euler_hllc"));
 
-  auto const stencil = isotropic_stencil(reconstruction_ghost_cells);
   component.field(density)
       .field(momentum)
       .field(total_energy)
@@ -213,9 +222,10 @@ pyquokka::plugin::Plugin plugin_definition() {
       .task(typed_task("EulerHllcFlux")
                 .method_of_lines()
                 .scope(Scope::level)
-                .reads<HydroViews>(read_field<Density>(density, stencil),
-                                   read_field<Momentum>(momentum, stencil),
-                                   read_field<TotalEnergy>(total_energy, stencil))
+                .reads<HydroViews>(
+                    read_field<Density, hydro_stencil>(density),
+                    read_field<Momentum, hydro_stencil>(momentum),
+                    read_field<TotalEnergy, hydro_stencil>(total_energy))
                 .contributes_flux<HydroFluxes>(
                     flux_field<Density>(density), flux_field<Momentum>(momentum),
                     flux_field<TotalEnergy>(total_energy))

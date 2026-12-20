@@ -101,4 +101,16 @@ function(pyquokka_add_native_tests suffix core amrex_target)
       "${CMAKE_CURRENT_SOURCE_DIR}/include"
       "$<TARGET_PROPERTY:${amrex_target},INTERFACE_INCLUDE_DIRECTORIES>")
   set_tests_properties(zero-overhead-codegen-${suffix} PROPERTIES TIMEOUT 40)
+
+  add_test(NAME stencil-offset-compile-fail-${suffix}
+    COMMAND ${Python_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_stencil_offsets.py"
+      "${CMAKE_CXX_COMPILER}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/stencil_offset_cases.cpp"
+      "${_dim}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_BINARY_DIR}/${suffix}/generated/include"
+      "$<TARGET_PROPERTY:${amrex_target},INTERFACE_INCLUDE_DIRECTORIES>")
+  set_tests_properties(stencil-offset-compile-fail-${suffix}
+    PROPERTIES TIMEOUT 120)
 endfunction()
