@@ -200,6 +200,50 @@ revision.
   guarantees, valid input range, and limitations in a comment right beside its
   declaration.
 
+### Reading neighboring cells
+
+A read's Stencil is part of its view type, and a kernel names every cell it
+reads by a compile-time offset from the cell or face its loop is visiting. An
+offset outside the declared Stencil does not compile (see
+[ADR 0005](adr/0005-static-stencil-offsets.md)).
+
+```cpp
+constexpr pyquokka::Stencil plm_stencil = pyquokka::plugin::isotropic_stencil(2);
+
+struct Views {
+  pyquokka::CellReadView<Density, plm_stencil> density;
+};
+
+// Registration: the same constant sets the Task contract and the view type.
+typed_task("Transport")
+    .method_of_lines()
+    .reads<Views>(read_field<Density, plm_stencil>(density))
+    // ...
+
+// Kernel, looping over the faces normal to axis A:
+amrex::ParallelFor(face_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+  auto const face = pyquokka::loop_face<A>(i, j, k);
+  auto const left = views.density.template neighbor<-1>(face);  // low-side cell
+  auto const right = views.density.template neighbor<0>(face);  // high-side cell
+  // views.density.template neighbor<2>(face) does not compile with plm_stencil.
+});
+```
+
+- **`at<di, dj, dk>(cell)`** reads relative to an update cell from
+  `pyquokka::loop_cell(i, j, k)`. Each offset must lie in that axis's declared
+  range. `at(cell)` reads the cell itself.
+- **`neighbor<n>(face)`** reads the cell at face index plus `n` along the face
+  normal, from `pyquokka::loop_face<A>(i, j, k)`. For a declared range
+  `[lower, upper]` the legal offsets are `lower` through `upper - 1`, because
+  the flux at a face updates the cells on both sides of it.
+- **Call `loop_cell` and `loop_face` once per iteration, on the unmodified loop
+  indices.** The check covers the offset, not the loop: passing shifted indices,
+  or looping over a box larger than the Task's update region, defeats it.
+  Debug-build contract auditing remains the check for those mistakes.
+- **A run-time choice of offset** is written as a choice between statically
+  checked reads. When the choice is loop-invariant, make it outside the loop
+  (as the stock upwind operator does) so the loop still vectorizes.
+
 ## Writing integrators and diagnostics
 
 ### Integrator scheduling

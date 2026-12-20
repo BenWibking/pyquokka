@@ -215,18 +215,29 @@ private:
 // Single typed registration builder: declares serialized Task reads/stencils/
 // effects and binds hand-authored typed view structs in lockstep so callback
 // signatures and serialized Task contracts cannot drift.
-template <typename QuantityT> struct ReadBinding {
+//
+// A read's Stencil is a template argument. `read_field<Q, S>` records S in the
+// Task contract and binds a `CellReadView<Q, S>`, so the stencil the compiler
+// allocates ghosts for and the stencil the kernel's reads are checked against
+// are one declaration.
+template <typename QuantityT, Stencil S = Stencil{}> struct ReadBinding {
   using quantity_type = QuantityT;
+  static constexpr Stencil stencil = S;
   Field field;
-  Stencil stencil;
 
-  ReadBinding(Field f, Stencil s) : field(std::move(f)), stencil(s) {
+  explicit ReadBinding(Field f) : field(std::move(f)) {
     if (field.components() != QuantityT::components) {
       throw std::invalid_argument("typed read field component count mismatch: " +
                                   field.id());
     }
   }
 };
+
+namespace detail {
+template <typename T> struct is_read_binding : std::false_type {};
+template <typename Q, Stencil S>
+struct is_read_binding<ReadBinding<Q, S>> : std::true_type {};
+} // namespace detail
 
 template <typename QuantityT> struct FluxBinding {
   using quantity_type = QuantityT;
@@ -252,10 +263,9 @@ template <typename QuantityT> struct SourceBinding {
   }
 };
 
-template <typename QuantityT>
-[[nodiscard]] ReadBinding<QuantityT>
-read_field(Field field, Stencil stencil = Stencil::zero()) {
-  return ReadBinding<QuantityT>(std::move(field), stencil);
+template <typename QuantityT, Stencil S = Stencil{}>
+[[nodiscard]] ReadBinding<QuantityT, S> read_field(Field field) {
+  return ReadBinding<QuantityT, S>(std::move(field));
 }
 
 template <typename QuantityT>
@@ -295,22 +305,24 @@ public:
     return std::move(*this);
   }
 
-  template <typename NewReadViews, typename... Qs>
+  template <typename NewReadViews, typename... Bindings>
   [[nodiscard]] TypedTaskBuilder<NewReadViews, FluxViews, SourceViews>
-  reads(ReadBinding<Qs>... bindings) && {
+  reads(Bindings... bindings) && {
     static_assert(std::is_same_v<ReadViews, NoViews>,
                   "reads<Views>(...) may only be declared once per task");
+    static_assert((detail::is_read_binding<Bindings>::value && ...),
+                  "reads<Views>(...) takes read_field<Q, S>(field) bindings");
     Task updated = std::move(task_);
-    (updated.reads(bindings.field.resource(), bindings.stencil), ...);
+    (updated.reads(bindings.field.resource(), Bindings::stencil), ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
     std::function<NewReadViews(OperatorInvocation const &)> binder =
         [fields = std::move(field_tuple)](
             OperatorInvocation const &invocation) -> NewReadViews {
       return std::apply(
           [&](auto const &...bound_fields) -> NewReadViews {
-            return NewReadViews{
-                detail::InvocationAccess::read_as<Qs>(invocation,
-                                                      bound_fields)...};
+            return NewReadViews{detail::InvocationAccess::read_as<
+                typename Bindings::quantity_type, Bindings::stencil>(
+                invocation, bound_fields)...};
           },
           fields);
     };

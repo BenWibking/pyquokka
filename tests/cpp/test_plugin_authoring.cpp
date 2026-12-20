@@ -87,14 +87,33 @@ using EnergyRateView =
     pyquokka::CellRateView<pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>;
 
 static_assert(!std::is_same_v<XDensityFluxView, YDensityFluxView>);
-static_assert(
-    std::is_invocable_v<decltype(&XDensityFluxView::store),
-                        XDensityFluxView const &, int, int, int,
-                        pyquokka::FluxOf<pyquokka::hydro::Density> const &>);
-static_assert(
-    !std::is_invocable_v<decltype(&XDensityFluxView::store),
-                         XDensityFluxView const &, int, int, int,
-                         pyquokka::FluxOf<pyquokka::hydro::TotalEnergy> const &>);
+// `store` is overloaded on the index form, so these use requires-expressions.
+template <typename View, typename Flux>
+concept StoresAtInts = requires(View const &view, Flux const &flux) {
+  view.store(0, 0, 0, flux);
+};
+template <typename View, typename Face, typename Flux>
+concept StoresAtFace =
+    requires(View const &view, Face face, Flux const &flux) {
+      view.store(face, flux);
+    };
+static_assert(StoresAtInts<XDensityFluxView,
+                           pyquokka::FluxOf<pyquokka::hydro::Density>>);
+static_assert(!StoresAtInts<XDensityFluxView,
+                            pyquokka::FluxOf<pyquokka::hydro::TotalEnergy>>);
+static_assert(StoresAtFace<XDensityFluxView,
+                           pyquokka::LoopFace<pyquokka::Axis::x>,
+                           pyquokka::FluxOf<pyquokka::hydro::Density>>);
+// A face visited on one axis cannot index a flux view of another axis.
+static_assert(!StoresAtFace<XDensityFluxView,
+                            pyquokka::LoopFace<pyquokka::Axis::y>,
+                            pyquokka::FluxOf<pyquokka::hydro::Density>>);
+// Loop indices are opaque: no construction from integers, no conversion.
+static_assert(!std::is_constructible_v<pyquokka::LoopCell, int, int, int>);
+static_assert(!std::is_convertible_v<pyquokka::LoopFace<pyquokka::Axis::x>,
+                                     pyquokka::LoopCell>);
+static_assert(!std::is_convertible_v<pyquokka::LoopFace<pyquokka::Axis::x>,
+                                     pyquokka::LoopFace<pyquokka::Axis::y>>);
 static_assert(
     std::is_invocable_v<decltype(&EnergyRateView::store),
                         EnergyRateView const &, int, int, int,
@@ -158,11 +177,45 @@ static_assert(!std::is_convertible_v<pyquokka::GlobalCellIndex,
 static_assert(!std::is_convertible_v<pyquokka::LocalCellIndex,
                                      pyquokka::GlobalCellIndex>);
 
+constexpr pyquokka::Stencil test_anisotropic_stencil =
+#if AMREX_SPACEDIM == 1
+    pyquokka::Stencil::cells({{-2, 2}});
+#else
+    pyquokka::Stencil::cells({{-2, 2}, {-1, 1}});
+#endif
+constexpr pyquokka::Stencil test_unit_stencil =
+    pyquokka::plugin::isotropic_stencil(1);
+
 struct TestTypedStateViews {
-  pyquokka::CellReadView<pyquokka::hydro::Density> density;
-  pyquokka::CellReadView<pyquokka::hydro::Momentum> momentum;
+  pyquokka::CellReadView<pyquokka::hydro::Density, test_anisotropic_stencil>
+      density;
+  pyquokka::CellReadView<pyquokka::hydro::Momentum, test_unit_stencil> momentum;
   pyquokka::CellReadView<pyquokka::hydro::TotalEnergy> total_energy;
 };
+
+// Offsets inside the declared stencil are usable; the rejected cases are
+// compile-fail tests in tests/cpp/stencil_offset_cases.cpp.
+static_assert(test_anisotropic_stencil.contains_cell_offset(-2, 0, 0));
+static_assert(test_anisotropic_stencil.contains_cell_offset(2, 0, 0));
+static_assert(!test_anisotropic_stencil.contains_cell_offset(3, 0, 0));
+static_assert(!test_anisotropic_stencil.contains_cell_offset(0, 0, 1));
+static_assert(test_anisotropic_stencil.contains_face_offset(0, -2));
+static_assert(test_anisotropic_stencil.contains_face_offset(0, 1));
+static_assert(!test_anisotropic_stencil.contains_face_offset(0, 2));
+static_assert(!test_anisotropic_stencil.contains_face_offset(0, -3));
+static_assert(!pyquokka::Stencil::zero().contains_face_offset(0, 0));
+static_assert(!pyquokka::Stencil::zero().contains_face_offset(0, -1));
+static_assert(pyquokka::Stencil::zero().contains_cell_offset(0, 0, 0));
+#if AMREX_SPACEDIM >= 2
+static_assert(test_anisotropic_stencil.contains_cell_offset(0, 1, 0));
+static_assert(!test_anisotropic_stencil.contains_cell_offset(0, 2, 0));
+static_assert(test_anisotropic_stencil.contains_face_offset(1, -1));
+static_assert(test_anisotropic_stencil.contains_face_offset(1, 0));
+static_assert(!test_anisotropic_stencil.contains_face_offset(1, 1));
+#else
+static_assert(!test_anisotropic_stencil.contains_cell_offset(0, 1, 0));
+static_assert(!test_anisotropic_stencil.contains_face_offset(1, 0));
+#endif
 
 struct TestTypedFluxViews {
   pyquokka::DirectionalFluxView<pyquokka::hydro::Density> density;
@@ -255,32 +308,35 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
   }
 
   // Exercise single typed registration builder with hand-authored view structs.
-  Stencil const anisotropic =
-#if AMREX_SPACEDIM == 1
-      Stencil::cells({{-2, 2}});
-#else
-      Stencil::cells({{-2, 2}, {-1, 1}});
-#endif
+  Stencil const anisotropic = test_anisotropic_stencil;
   Component typed_component = Component::operator_component("test:typed");
   typed_component.task(
       typed_task("typed_op")
           .method_of_lines()
           .scope(Scope::level)
           .reads<TestTypedStateViews>(
-              read_field<pyquokka::hydro::Density>(density, anisotropic),
-              read_field<pyquokka::hydro::Momentum>(momentum,
-                                                    isotropic_stencil(1)),
-              read_field<pyquokka::hydro::TotalEnergy>(total_energy,
-                                                       Stencil::zero()))
+              read_field<pyquokka::hydro::Density, test_anisotropic_stencil>(
+                  density),
+              read_field<pyquokka::hydro::Momentum, test_unit_stencil>(
+                  momentum),
+              read_field<pyquokka::hydro::TotalEnergy>(total_energy))
           .contributes_flux<TestTypedFluxViews>(
               flux_field<pyquokka::hydro::Density>(density))
           .contributes_source<TestTypedSourceViews>(
               source_field<pyquokka::hydro::TotalEnergy>(total_energy))
           .timestep([](TaskContext const &, ParameterLookup const &,
                        TestTypedStateViews const &views) {
-            auto const rho = views.density.at(1, 0, 0);
-            auto const mom = views.momentum.at(1, 0, 0);
-            auto const etot = views.total_energy.at(1, 0, 0);
+            auto const cell = pyquokka::loop_cell(1, 0, 0);
+            auto const rho = views.density.at(cell);
+            auto const mom = views.momentum.at(cell);
+            auto const etot = views.total_energy.at(cell);
+            // Shifted reads resolve to the displaced cell: the fabs are
+            // uniform, so each must equal the centred value.
+            assert(views.density.at<-1>(cell).raw() == rho.raw());
+            assert(views.density.at<1>(cell).raw() == rho.raw());
+            auto const face = pyquokka::loop_face<pyquokka::Axis::x>(1, 0, 0);
+            assert(views.density.neighbor<-1>(face).raw() == rho.raw());
+            assert(views.density.neighbor<0>(face).raw() == rho.raw());
             auto const eint =
                 pyquokka::hydro::recover_internal_energy(etot, mom, rho);
             assert(eint.ok());
@@ -292,9 +348,10 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
                            TestTypedFluxViews const &flux_views,
                            TestTypedSourceViews const &source_views) {
             amrex::Real const gamma = 5.0 / 3.0;
+            auto const cell = pyquokka::loop_cell(1, 0, 0);
             auto const prim = pyquokka::hydro::conserved_to_primitive(
-                views.density.at(1, 0, 0), views.momentum.at(1, 0, 0),
-                views.total_energy.at(1, 0, 0), gamma);
+                views.density.at(cell), views.momentum.at(cell),
+                views.total_energy.at(cell), gamma);
             assert(pyquokka::hydro::valid(prim));
             assert(std::abs(prim.pressure - 2.0) < 1e-12);
             auto const flux = pyquokka::hydro::euler_hllc_flux(
@@ -336,12 +393,12 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
 
   // Kinetic energy exceeds total energy -> invalid internal energy recovery.
   etot_fab.setVal<amrex::RunOn::Host>(0.5);
+  auto const probe = pyquokka::loop_cell(1, 0, 0);
   auto const bad_eint = pyquokka::hydro::recover_internal_energy(
-      etot_view.at(1, 0, 0), mom_view.at(1, 0, 0), rho_view.at(1, 0, 0));
+      etot_view.at(probe), mom_view.at(probe), rho_view.at(probe));
   assert(!bad_eint.ok());
   auto const bad_prim = pyquokka::hydro::conserved_to_primitive(
-      rho_view.at(1, 0, 0), mom_view.at(1, 0, 0), etot_view.at(1, 0, 0),
-      5.0 / 3.0);
+      rho_view.at(probe), mom_view.at(probe), etot_view.at(probe), 5.0 / 3.0);
   assert(!pyquokka::hydro::valid(bad_prim));
 
   // Verify guarded AbsoluteTime / Duration arithmetic.

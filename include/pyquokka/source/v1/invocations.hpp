@@ -170,10 +170,10 @@ namespace detail {
 // Internal binding bridge used only by TypedTaskBuilder and low-level runtime
 // audit tests. Source-plugin callbacks cannot perform untyped view lookups.
 struct InvocationAccess {
-  template <typename QuantityT>
-  [[nodiscard]] static pyquokka::CellReadView<QuantityT>
+  template <typename QuantityT, pyquokka::Stencil S = pyquokka::Stencil{}>
+  [[nodiscard]] static pyquokka::CellReadView<QuantityT, S>
   read_as(OperatorInvocation const &invocation, Field const &field) {
-    return pyquokka::CellReadView<QuantityT>(invocation.read(field));
+    return pyquokka::CellReadView<QuantityT, S>(invocation.read(field));
   }
 
   template <typename QuantityT, pyquokka::Axis A>

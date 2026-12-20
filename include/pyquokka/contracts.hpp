@@ -175,6 +175,28 @@ struct Stencil {
     return high;
   }
 
+  // True when a kernel visiting an update cell may read the cell displaced
+  // by (di, dj, dk) from it.
+  [[nodiscard]] constexpr bool contains_cell_offset(int di, int dj,
+                                                    int dk) const noexcept {
+    return axes[0].lower <= di && di <= axes[0].upper &&
+           axes[1].lower <= dj && dj <= axes[1].upper &&
+           axes[2].lower <= dk && dk <= axes[2].upper;
+  }
+
+  // True when a kernel visiting a face normal to `axis` may read the cell at
+  // (face index + normal) along that axis. Face f separates cells f - 1 and f
+  // and its flux updates both, so a read must lie inside the declared range of
+  // each: lower <= normal and normal + 1 <= upper.
+  [[nodiscard]] constexpr bool contains_face_offset(int axis,
+                                                    int normal) const noexcept {
+    if (axis < 0 || axis >= 3) {
+      return false;
+    }
+    auto const &range = axes[static_cast<std::size_t>(axis)];
+    return range.lower <= normal && normal + 1 <= range.upper;
+  }
+
   [[nodiscard]] constexpr bool is_zero(int dims = 3) const noexcept {
     for (int axis = 0; axis < dims && axis < 3; ++axis) {
       auto const &range = axes[static_cast<std::size_t>(axis)];

@@ -54,28 +54,59 @@ extern "C" void typed_hydro_pressure_kernel(
   }
 }
 
-extern "C" void raw_flux_view_kernel(amrex::Array4<amrex::Real const> state,
-                                     amrex::Array4<amrex::Real> flux,
-                                     amrex::Real speed, int lo,
-                                     int hi) noexcept {
-  int const shift = speed >= 0.0 ? -1 : 0;
+// Both flux kernels choose the upwind side outside the loop, as the stock
+// upwind plugin does, so the pair differs only in the typed wrappers.
+template <int shift>
+AMREX_FORCE_INLINE void raw_flux_loop(amrex::Array4<amrex::Real const> state,
+                                      amrex::Array4<amrex::Real> flux,
+                                      amrex::Real speed, int lo,
+                                      int hi) noexcept {
   for (int i = lo; i <= hi; ++i) {
     flux(i, 0, 0, 0) = speed * state(i + shift, 0, 0, 0);
   }
 }
 
-extern "C" void typed_flux_view_kernel(
-    pyquokka::CellReadView<pyquokka::hydro::Density> state,
+extern "C" void raw_flux_view_kernel(amrex::Array4<amrex::Real const> state,
+                                     amrex::Array4<amrex::Real> flux,
+                                     amrex::Real speed, int lo,
+                                     int hi) noexcept {
+  if (speed >= 0.0) {
+    raw_flux_loop<-1>(state, flux, speed, lo, hi);
+  } else {
+    raw_flux_loop<0>(state, flux, speed, lo, hi);
+  }
+}
+
+namespace {
+using UpwindState =
+    pyquokka::CellReadView<pyquokka::hydro::Density,
+                           pyquokka::Stencil::isotropic(1, AMREX_SPACEDIM)>;
+using XDensityFlux =
     pyquokka::FaceFluxView<pyquokka::FluxOf<pyquokka::hydro::Density>,
-                           pyquokka::Axis::x>
-        flux,
-    amrex::Real speed, int lo, int hi) noexcept {
-  int const shift = speed >= 0.0 ? -1 : 0;
+                           pyquokka::Axis::x>;
+
+// Mirrors the stock upwind plugin: the upwind side is chosen outside the loop
+// and each loop reads one statically checked offset.
+template <int upwind_offset>
+AMREX_FORCE_INLINE void typed_flux_loop(UpwindState const &state,
+                                        XDensityFlux const &flux,
+                                        amrex::Real speed, int lo,
+                                        int hi) noexcept {
   for (int i = lo; i <= hi; ++i) {
-    auto const upwind = state.at(i + shift, 0, 0);
-    flux.store(
-        i, 0, 0,
-        pyquokka::FluxOf<pyquokka::hydro::Density>::from_raw(
-            speed * upwind.raw()));
+    auto const face = pyquokka::loop_face<pyquokka::Axis::x>(i, 0, 0);
+    auto const upwind = state.neighbor<upwind_offset>(face);
+    flux.store(face, pyquokka::FluxOf<pyquokka::hydro::Density>::from_raw(
+                         speed * upwind.raw()));
+  }
+}
+} // namespace
+
+extern "C" void typed_flux_view_kernel(UpwindState state, XDensityFlux flux,
+                                       amrex::Real speed, int lo,
+                                       int hi) noexcept {
+  if (speed >= 0.0) {
+    typed_flux_loop<-1>(state, flux, speed, lo, hi);
+  } else {
+    typed_flux_loop<0>(state, flux, speed, lo, hi);
   }
 }

@@ -65,7 +65,7 @@ density.dimensions(DimensionSpec::mass_density())
 Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
 Field total_energy("org.pyquokka.hydro.total_energy_density.cell_average@1");
 
-auto const stencil = isotropic_stencil(reconstruction_ghost_cells);
+constexpr Stencil hydro_stencil = isotropic_stencil(reconstruction_ghost_cells);
 component.field(density)
     .field(momentum)
     .field(total_energy)
@@ -75,9 +75,10 @@ component.field(density)
     .task(typed_task("EulerHllcFlux")
               .method_of_lines()
               .scope(Scope::level)
-              .reads<HydroViews>(read_field<Density>(density, stencil),
-                                 read_field<Momentum>(momentum, stencil),
-                                 read_field<TotalEnergy>(total_energy, stencil))
+              .reads<HydroViews>(
+                  read_field<Density, hydro_stencil>(density),
+                  read_field<Momentum, hydro_stencil>(momentum),
+                  read_field<TotalEnergy, hydro_stencil>(total_energy))
               .contributes_flux<HydroFluxes>(
                   flux_field<Density>(density), flux_field<Momentum>(momentum),
                   flux_field<TotalEnergy>(total_energy))
