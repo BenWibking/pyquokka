@@ -115,11 +115,13 @@ domain_2d = qk.Domain(
   )
   ```
 
-  - `OUTFLOW` copies the nearest interior cell. Supersonic flow leaves cleanly.
-    Subsonic waves partly reflect, and gas can flow back in, so keep the boundary
-    away from the region of interest.
-  - `REFLECTING` is a frictionless wall. It conserves mass and energy, but not
-    momentum. The axis needs at least as many cells as the operator's ghost width.
+  - `OUTFLOW` lets gas leave and never lets it in: the inward mass flux is exactly
+    zero. Where gas next to the boundary moves inward, the side acts as a wall.
+    Supersonic flow leaves cleanly. Subsonic waves partly reflect, so keep the
+    boundary away from the region of interest. The operator needs a momentum
+    Field, so scalar advection cannot use it.
+  - `REFLECTING` is a frictionless wall. No mass or energy crosses it, exactly.
+- A non-periodic axis needs at least as many cells as the operator's ghost width.
 - Mass that leaves through `OUTFLOW` shows up as drift in `conserved_mass`.
 
 ### `qk.AMR`

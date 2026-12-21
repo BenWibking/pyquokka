@@ -2,6 +2,7 @@
 // ABOUTME: Defines symbolic node names and canonical plan representations.
 #include "compiler_internal.hpp"
 
+#include <algorithm>
 #include <openssl/evp.h>
 
 #include <iomanip>
@@ -329,6 +330,12 @@ Value StorageBinding::canonical() const {
   if (reflects_as_vector) {
     result["reflects_as_vector"] = true;
   }
+  if (decides_outflow) {
+    result["decides_outflow"] = true;
+  }
+  if (blocks_inflow) {
+    result["blocks_inflow"] = true;
+  }
   return result;
 }
 
@@ -354,14 +361,10 @@ BoundaryKind parse_boundary_kind(std::string_view name) {
   throw ContractFailure("unknown boundary kind " + std::string(name));
 }
 
-bool MeshConfiguration::has_reflecting_wall() const {
-  for (auto const &[lower_kind, upper_kind] : boundaries) {
-    if (lower_kind == BoundaryKind::reflecting ||
-        upper_kind == BoundaryKind::reflecting) {
-      return true;
-    }
-  }
-  return false;
+bool MeshConfiguration::has_boundary(BoundaryKind kind) const {
+  return std::any_of(boundaries.begin(), boundaries.end(), [&](auto const &pair) {
+    return pair[0] == kind || pair[1] == kind;
+  });
 }
 
 Value MeshConfiguration::canonical() const {

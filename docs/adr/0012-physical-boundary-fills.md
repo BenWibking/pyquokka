@@ -20,27 +20,45 @@ which component of a Field a wall flips.
 1. **The case file names a kind for each side of each axis.**
    `qk.Domain(boundaries=...)` takes `qk.Boundary.OUTFLOW` or
    `qk.Boundary.REFLECTING`. A non-periodic axis without a pair is an error.
-   - Outflow copies the nearest interior cell (zero gradient).
    - Reflecting mirrors the interior and flips the normal vector component.
+   - Outflow copies the nearest interior cell if its normal momentum points out of
+     the domain. Otherwise it fills as a wall, so nothing flows in. This is the
+     rule of Quokka's `setDiodeBCLo` and `setDiodeBCHi`.
 2. **A Field declares that it is a vector** with `spatial_vector()`. The runtime
    does not infer it from the component count: a mixture of three materials also
-   has three components. With a wall, a Field that has several components and is
-   neither a vector nor a family is a contract error.
+   has three components. With a physical boundary, a Field that has several
+   components and is neither a vector nor a family is a contract error. Outflow
+   takes the flow direction from the one vector with dimensions of momentum
+   density, and it is a contract error if there is not exactly one.
 3. **The runtime owns the fill.** `PhysicalBoundary` lists the regions beyond the
    domain for all boxes, grouped by how many faces they lie beyond, and fills each
    group with one `amrex::ParallelFor` over tagged regions. This follows Quokka's
    `TagPhysBCFunct` (quokka-astro/quokka pull request 2452). The rule for each
    cell is AMReX's `FilccCell`. The same object serves every path.
-4. **The Execution Plan records boundaries** only if an axis is not periodic, so
+4. **Boundary mass fluxes are exact, and the runtime enforces them.** After the
+   operators run, and before the stage update or a flux register sees the result,
+   `limit_fluxes` changes the summed fluxes on domain faces:
+   - At a wall, or an outflow face that gas is not leaving, every flux that mirror
+     symmetry makes zero is set to exactly zero: mass, energy and tangential
+     momentum. The normal momentum flux, which is the pressure, is kept.
+   - At an outflow face that gas is leaving, a mass flux that points inward is set
+     to exactly zero.
+
+   Ghost cells alone do not give this. The mirrored state cancels in exact
+   arithmetic, but whether it does so in floating point depends on each solver.
+5. **The Execution Plan records boundaries** only if an axis is not periodic, so
    plans of periodic cases do not change.
 
 ## Consequences
 
 - One launch per phase instead of one per box and side, which matters on GPUs.
   GPU execution is still deferred and has not been tested.
-- Operators need no boundary code.
-- Zero-gradient outflow lets gas flow back in if the velocity at the boundary
-  points inward, and partly reflects subsonic waves.
+- Operators need no boundary code, and none can let mass in, whatever it computes.
+- Outflow partly reflects subsonic waves. Gas near the boundary that moves inward
+  leaves a rarefaction, because nothing replaces it.
+- Outflow needs a momentum, so scalar advection cannot use it.
+- Zeroing fluxes at a wall assumes no transport through it. Viscous stress or heat
+  conduction at a wall would need a rule of its own.
 - `conserved_mass` counts gas that leaves the domain as drift. A ledger of
   boundary fluxes is separate work.
 
@@ -48,7 +66,8 @@ which component of a Field a wall flips.
 
 Quokka gives each problem a host function that launches its own per-cell lambda
 after the built-in fill. PyQuokka has no such hook yet, because no operator needs
-one: both kinds here are built-in AMReX rules. A prescribed inflow or a
+one. Quokka's diode acts on ghost cells only; PyQuokka also fixes the boundary
+fluxes, as in decision 4. A prescribed inflow or a
 hydrostatic boundary would be the first consumer, and the tagged regions are what
 it would receive.
 
@@ -56,15 +75,22 @@ it would receive.
 
 - **`amrex::PhysBCFunct` with `GpuBndryFuncFab`:** the same values, but one launch
   per box and region.
-- **Prescribing wall fluxes instead of ghost cells:** exact for a wall, but every
-  operator would need its own code, and reconstruction still needs ghost cells.
+- **Zero-gradient outflow:** lets gas flow back in.
+- **Setting the ghost normal momentum to zero:** does not block inflow, because the
+  interior state still carries mass inward in the numerical flux.
+- **Relying on ghost cells alone:** blocks inflow only to rounding.
 - **Inferring vectors from shape:** wrong for families, as above.
 
 ## Verification
 
-- Bit-for-bit agreement with `GpuBndryFuncFab` for every mix of periodic, outflow
-  and wall axes (`test_physical_boundary_matches_amrex`).
+- Bit-for-bit agreement with `GpuBndryFuncFab` for walls and for outflow with all
+  gas leaving, and with its walls for outflow with all gas moving in. Mixed
+  directions match an independent recursion (`test_physical_boundary_fill`).
+- Arbitrary fluxes come out exactly zero where required and are otherwise
+  untouched (`test_boundary_fluxes_are_exact`). A step with an operator that always
+  pushes mass inward lets none in (`test_step_blocks_inflow_from_any_operator`).
+- The mass of each material never rises in random flows open on every side.
 - A wall agrees to roundoff with the same flow beside its mirror image on a
   periodic domain, on one and two levels.
-- Shocks leaving through outflow and reflecting from a wall converge to exact
-  Riemann solutions.
+- Shocks leaving through outflow, shocks reflecting from a wall, and gas moving
+  away from a closed side converge to exact Riemann solutions.
