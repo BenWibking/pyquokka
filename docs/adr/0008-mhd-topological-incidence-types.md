@@ -30,7 +30,7 @@ source of silent corruption
   `#1886`, `#1960`, `#2044`, `#2158`).
 
 [ADR 0005](0005-static-stencil-offsets.md) and
-[ADR 0006](0006-bounded-loop-combinators.md) already check normal face-relative
+[ADR 0007](0007-bounded-loop-combinators.md) already check normal face-relative
 reads (`CellReadView<Q, S>::neighbor<n>(LoopFace<A>)`) and enforce bounded
 loop tokens (`LoopCell`, `LoopFace<A>`), but explicitly defer face-centered
 read views, transverse face-relative reads, and edge-centered EMF views until a
@@ -77,7 +77,7 @@ incidence-indexed face/edge views** and runtime-owned constrained transport:
      canonical orientation convention (`A < B` or explicit permutation helper).
    - `LoopEdge<A, B>` has private constructors accessible only to
      `for_each_edge(EdgeEmfView<EmfT, A, B>, fn)`, matching
-     [ADR 0006](0006-bounded-loop-combinators.md).
+     [ADR 0007](0007-bounded-loop-combinators.md).
    - Reading the four surrounding faces or cells from a `LoopEdge<A, B>` uses
      statically checked incidence accessors (for example, `face_a<da, db>(edge)`
      and `face_b<da, db>(edge)`) so passing an `x`-face view where a `y`-face
