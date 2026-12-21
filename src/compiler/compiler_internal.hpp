@@ -48,11 +48,11 @@ void resolve_families(ComponentInstance &instance);
 // coefficients from the instance's parameters. Call after resolve_families.
 void resolve_interpolation(ComponentInstance &instance);
 
-// Marks the Fields whose normal component a reflecting wall flips, and rejects
-// Fields and meshes for which a wall is undefined.
-void plan_reflections(std::vector<StorageBinding> &storage,
-                      std::map<std::string, FieldSchema> const &fields,
-                      MeshConfiguration const &mesh);
+// Marks the vectors a physical boundary flips and the momentum that decides
+// outflow, and rejects Fields and meshes for which a boundary is undefined.
+void plan_boundaries(std::vector<StorageBinding> &storage,
+                     ValidatedContracts const &contracts,
+                     MeshConfiguration const &mesh);
 
 ValidatedContracts validate_contracts(CompileInput const &input);
 

@@ -31,8 +31,8 @@ struct AmrHierarchyConfig {
   int ghost_cells = 0;
   std::array<int, AMREX_SPACEDIM> periodic{};
   std::vector<InterpolationReference> interpolation_references;
-  // One per state component; empty when every axis is periodic.
-  std::vector<amrex::BCRec> boundary_conditions;
+  // Without conditions when every axis is periodic.
+  BoundaryRules boundary_rules;
 };
 
 struct AmrHierarchyCallbacks {
@@ -77,9 +77,8 @@ public:
   FluxRegister *flux_register(int fine_level = 1) noexcept;
   // Used for every coarse-to-fine transfer: ghost fills, new levels, regrids.
   StateInterpolater &interpolater() noexcept { return interpolater_; }
-  [[nodiscard]] amrex::Vector<amrex::BCRec> const &
-  boundary_conditions() const noexcept {
-    return boundary_conditions_;
+  [[nodiscard]] BoundaryRules const &boundary_rules() const noexcept {
+    return boundary_rules_;
   }
   // Fills ghost cells from the same level, periodic images and physical
   // boundaries. Ghost cells over a coarser level are left alone.
@@ -114,7 +113,7 @@ private:
 
   AmrHierarchyConfig config_;
   StateInterpolater interpolater_;
-  amrex::Vector<amrex::BCRec> boundary_conditions_;
+  BoundaryRules boundary_rules_;
   AmrHierarchyCallbacks callbacks_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_old_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_new_;
