@@ -266,7 +266,76 @@ functions free and host-callable so they can be property-tested directly (see
   checked reads. When the choice is loop-invariant, make it outside the loop
   (as the stock upwind operator does) so the loop still vectorizes.
 - **Transverse face-relative reads are not available yet.** `neighbor` reaches
-  along the face normal only.
+  along the face normal only. Do transverse work in a cell-centered
+  `derive_cells` pass (below).
+
+### Plugin-private scratch
+
+When a per-cell quantity is expensive and several faces read it (primitive
+variables, an equation-of-state closure, slopes), compute it once per cell
+with `pyquokka::derive_cells` and read the result at faces. Do not recompute
+it inside the face loop. The scratch is private to one callback invocation on
+one box; it is not a Field or Resource and never appears in the Execution Plan
+(see [ADR 0007](adr/0007-bounded-loop-combinators.md)).
+
+```cpp
+constexpr pyquokka::Stencil reach = pyquokka::plugin::isotropic_stencil(1);
+
+struct Reads {
+  pyquokka::CellReadView<Density, reach> density;
+  pyquokka::CellReadView<Energy, reach> energy;
+};
+
+int closure_rhs(Reads const &reads, TransportFluxes const &fluxes) {
+  auto const density = reads.density;
+  auto const energy = reads.energy;
+  // One value of each quantity for every cell of the update box grown by
+  // `reach`. The kernel returns the values; it never indexes the scratch.
+  auto const scratch = pyquokka::derive_cells<reach, Pressure, SoundSpeed>(
+      density,
+      [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<reach> cell) noexcept {
+        return closure(density.at(cell), energy.at(cell));
+      });
+  auto const pressure = scratch.view<0>();    // CellReadView<Pressure, reach>
+  auto const sound_speed = scratch.view<1>(); // CellReadView<SoundSpeed, reach>
+
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    constexpr pyquokka::Axis A = axis_tag.value;
+    auto const flux = fluxes.density.template axis<A>();
+    pyquokka::for_each_face(
+        flux, [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
+          flux.store(face, numerical_flux(pressure.template neighbor<-1>(face),
+                                          pressure.template neighbor<0>(face),
+                                          sound_speed.template neighbor<-1>(face),
+                                          sound_speed.template neighbor<0>(face)));
+        });
+  });
+  return 0;
+}
+```
+
+Here `closure` returns `amrex::GpuTuple<Pressure, SoundSpeed>`; with a single
+scratch quantity the kernel may return it directly.
+
+- **The scratch extent is a Stencil.** `derive_cells<G, Q...>` fills the update
+  box grown by `G`'s ghost width on each axis, and `view<I>()` is a
+  `CellReadView<Q, G>`, so reads of the scratch are checked against `G` like
+  any other read.
+- **Reads during the fill are checked against extent plus offset.** A read
+  `input.at<di, dj, dk>(cell)` of a `GrownCell<G>` compiles only if `G` shifted
+  by the offset stays inside the input's declared Stencil. To fill scratch of
+  extent 2 with a stencil that reaches one cell further, declare the input
+  Field with a 3-cell Stencil.
+- **Scratch can be chained.** A scratch view is an ordinary read view, so a
+  second `derive_cells` may read the first under the same rule.
+- **Keep the `CellScratch` alive** until every loop that reads its views has
+  run. A view cannot be taken from a temporary scratch.
+- **A `GrownCell` is not an update cell.** It cannot index a flux or rate view;
+  write contributions only from `for_each_cell` and `for_each_face`.
+- **Not covered:** a kernel that captures a raw `amrex::Array4` bypasses these
+  checks, and contract sentinel auditing does not see scratch. The scratch is
+  allocated on every call and is not shared with the Task's `.timestep()`
+  callback.
 
 ### Kernel rules and execution primitives
 

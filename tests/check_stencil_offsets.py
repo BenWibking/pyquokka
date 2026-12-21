@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that reads outside a declared Stencil fail to compile.
+"""Verify that reads outside a declared Stencil or scratch extent fail to compile.
 
 Compiles tests/cpp/stencil_offset_cases.cpp once with no case selected (the
 positive control, which must compile) and once per case, each of which must be
@@ -18,6 +18,19 @@ OFFSET = "read offset is outside the Stencil declared for this CellReadView"
 FACE_OFFSET = (
     "face-relative read offset is outside the Stencil declared for this "
     "CellReadView"
+)
+GROWN_OFFSET = (
+    "read offset plus the GrownCell extent is outside the Stencil declared "
+    "for this CellReadView"
+)
+DERIVE_RESULT = (
+    "derive_cells kernel must return amrex::GpuTuple of the scratch "
+    "quantities, in order"
+)
+DELETED_DIAGNOSTICS = (
+    "deleted function",
+    "explicitly deleted",
+    "use of deleted",
 )
 INVALID_STENCIL = (
     "CellReadView Stencil must contain 0 on every active axis and be zero "
@@ -73,6 +86,31 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("store",),
         NO_MATCHING_STORE_DIAGNOSTICS,
     ),
+    "CASE_GROWN_CELL_OVERREACH": ((GROWN_OFFSET,), ()),
+    "CASE_GROWN_CELL_EXTENT": ((GROWN_OFFSET,), ()),
+    "CASE_GROWN_CELL_TRANSVERSE": ((GROWN_OFFSET,), ()),
+    "CASE_GROWN_CELL_STORE_RATE": (
+        ("LoopCell",),
+        CONVERSION_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_GROWN_CELL": (
+        ("GrownCell",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_CELL_READ_VIEW": (
+        ("CellReadView",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_CELL_SCRATCH": (
+        ("CellScratch",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_SCRATCH_VIEW_FROM_TEMPORARY": (
+        ("view",),
+        DELETED_DIAGNOSTICS,
+    ),
+    "CASE_SCRATCH_FACE_ABOVE": ((FACE_OFFSET,), ()),
+    "CASE_DERIVE_WRONG_RESULT": ((DERIVE_RESULT,), ()),
 }
 
 

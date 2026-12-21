@@ -84,6 +84,7 @@ def main(argv: list[str]) -> int:
     pairs = [
         ("hydro_pressure", "raw_hydro_pressure_kernel", "typed_hydro_pressure_kernel"),
         ("flux_view", "raw_flux_view_kernel", "typed_flux_view_kernel"),
+        ("scratch", "raw_scratch_kernel", "typed_scratch_kernel"),
     ]
     for label, raw_sym, typed_sym in pairs:
         raw_insns = extract_function_instructions(asm_text, raw_sym)

@@ -3,13 +3,17 @@
 #include <AMReX.H>
 #include <AMReX_Array4.H>
 #include <AMReX_Box.H>
+#include <AMReX_FArrayBox.H>
 #include <AMReX_GpuLaunch.H>
 #include <AMReX_REAL.H>
 #include <AMReX_Reduce.H>
+#include <AMReX_Tuple.H>
 
 #include <pyquokka/contracts.hpp>
 #include <pyquokka/source/v1/quantity.hpp>
 
+#include <cstddef>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -79,6 +83,7 @@ using RealFaceFluxView =
 
 namespace detail {
 struct LoopIndexAccess;
+struct ViewAccess;
 } // namespace detail
 
 // The cell or face a bounded loop combinator (`for_each_cell`,
@@ -130,8 +135,42 @@ private:
   int k_;
 };
 
+// The cell `derive_cells<G, ...>` is currently visiting: a cell of the update
+// box grown by Stencil G. Like LoopCell it has no public constructor and no
+// arithmetic. Its extent is part of its type, so a read at a compile-time
+// offset from it is checked against the extent plus the offset.
+template <Stencil G> class GrownCell {
+public:
+  static constexpr Stencil extent = G;
+
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int i() const noexcept {
+    return i_;
+  }
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int j() const noexcept {
+    return j_;
+  }
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int k() const noexcept {
+    return k_;
+  }
+
+private:
+  AMREX_GPU_HOST_DEVICE constexpr GrownCell(int i, int j, int k) noexcept
+      : i_(i), j_(j), k_(k) {}
+  friend struct detail::LoopIndexAccess;
+  int i_;
+  int j_;
+  int k_;
+};
+
 namespace detail {
 struct LoopIndexAccess {
+  template <Stencil G>
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static constexpr
+      GrownCell<G>
+      grown(int i, int j, int k) noexcept {
+    return GrownCell<G>(i, j, k);
+  }
+
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static constexpr
       LoopCell
       cell(int i, int j, int k) noexcept {
@@ -163,7 +202,8 @@ struct LoopIndexAccess {
 // oversized box.
 //
 // Limitations: the guarantee assumes all views passed to one callback share
-// the same underlying update box (enforced by `invoke_operator`). `neighbor`
+// the same underlying update box (enforced by `invoke_operator`; views handed
+// out by a `CellScratch` share it by construction). `neighbor`
 // covers offsets along the face normal only. An offset chosen at run time must
 // be written as a selection between statically checked reads. Run-time
 // auditing of ghost reads (PYQUOKKA_AUDIT_CONTRACTS) remains an independent
@@ -177,13 +217,6 @@ public:
 
   using quantity_type = QuantityT;
   static constexpr Stencil stencil = S;
-
-  explicit CellReadView(RealCellReadView const &view)
-      : region_(view.region()), array_(view.array()) {
-    if (!view.ok() || view.components() != QuantityT::components) {
-      amrex::Abort("invalid typed CellReadView binding");
-    }
-  }
 
   [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
 
@@ -214,6 +247,18 @@ public:
     return load(cell.i() + di, cell.j() + dj, cell.k() + dk);
   }
 
+  // The cell displaced by (di, dj, dk) from a cell of the update box grown by
+  // G, visited by `derive_cells<G, ...>`. In bounds only if G shifted by the
+  // offset stays inside S.
+  template <int di = 0, int dj = 0, int dk = 0, Stencil G = Stencil{}>
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
+  at(GrownCell<G> cell) const noexcept {
+    static_assert(S.contains_grown_cell_offset(G, di, dj, dk),
+                  "read offset plus the GrownCell extent is outside the "
+                  "Stencil declared for this CellReadView");
+    return load(cell.i() + di, cell.j() + dj, cell.k() + dk);
+  }
+
   // The cell at (face index + normal) along the face's axis: neighbor<-1> is
   // the cell on the low side of the face and neighbor<0> the cell on the high
   // side.
@@ -229,6 +274,23 @@ public:
   }
 
 private:
+  // Only the typed-task binder and CellScratch bind a typed read view, through
+  // detail::ViewAccess. A kernel cannot wrap storage it allocated itself.
+  friend struct detail::ViewAccess;
+
+  explicit CellReadView(RealCellReadView const &view)
+      : region_(view.region()), array_(view.array()) {
+    if (!view.ok() || view.components() != QuantityT::components) {
+      amrex::Abort("invalid typed CellReadView binding");
+    }
+  }
+
+  // For storage whose box and component count are correct by construction
+  // (CellScratch), so the structural checks above have nothing to test.
+  CellReadView(amrex::Box const &region,
+               amrex::Array4<amrex::Real const> const &array) noexcept
+      : region_(region), array_(array) {}
+
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
   load(int i, int j, int k) const noexcept {
     if constexpr (QuantityT::components == 1) {
@@ -245,6 +307,23 @@ private:
   amrex::Box region_;
   amrex::Array4<amrex::Real const> array_;
 };
+
+namespace detail {
+struct ViewAccess {
+  template <typename QuantityT, Stencil S = Stencil{}>
+  [[nodiscard]] static CellReadView<QuantityT, S>
+  cell_read(RealCellReadView const &view) {
+    return CellReadView<QuantityT, S>(view);
+  }
+
+  template <typename QuantityT, Stencil S>
+  [[nodiscard]] static CellReadView<QuantityT, S>
+  scratch_cell_read(amrex::Box const &region,
+                    amrex::Array4<amrex::Real const> const &array) noexcept {
+    return CellReadView<QuantityT, S>(region, array);
+  }
+};
+} // namespace detail
 
 template <typename FluxT, Axis A> class FaceFluxView {
 public:
@@ -400,6 +479,167 @@ template <typename ReduceOp, typename QuantityT, Stencil S, typename Fn>
                     return {fn(detail::LoopIndexAccess::cell(i, j, k))};
                   });
   return amrex::get<0>(reduce_data.value());
+}
+
+namespace detail {
+struct ScratchAccess;
+
+template <std::size_t Index, typename... QuantityTs>
+inline constexpr int scratch_component_offset = [] {
+  constexpr int counts[] = {QuantityTs::components...};
+  int offset = 0;
+  for (std::size_t i = 0; i < Index; ++i) {
+    offset += counts[i];
+  }
+  return offset;
+}();
+
+template <typename QuantityT>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+store_scratch(amrex::Array4<amrex::Real> const &array, int i, int j, int k,
+              int offset, QuantityT const &value) noexcept {
+  if constexpr (QuantityT::components == 1) {
+    array(i, j, k, offset) = value.raw();
+  } else {
+    auto const &values = value.raw();
+    for (int c = 0; c < QuantityT::components; ++c) {
+      array(i, j, k, offset + c) = values[c];
+    }
+  }
+}
+
+template <typename... QuantityTs, std::size_t... Index>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+store_scratch_tuple(amrex::Array4<amrex::Real> const &array, int i, int j,
+                    int k, amrex::GpuTuple<QuantityTs...> const &values,
+                    std::index_sequence<Index...>) noexcept {
+  (store_scratch(array, i, j, k,
+                 scratch_component_offset<Index, QuantityTs...>,
+                 amrex::get<Index>(values)),
+   ...);
+}
+} // namespace detail
+
+// Plugin-private scratch filled by `derive_cells<G, Q...>`: one value of each
+// quantity Q for every cell of the update box grown by Stencil G.
+//
+// Guarantee: `view<I>()` is a CellReadView<Q_I, G>, so every later read of the
+// scratch is checked against G exactly as a read of a runtime-bound Field is
+// checked against its declared Stencil. Every cell was written by
+// `derive_cells`; none is uninitialized.
+//
+// Limitations: the scratch owns its storage and its views borrow it, so it
+// must outlive every loop that reads them; a view cannot be taken from a
+// temporary. It lives for one callback invocation on one box and is not shared
+// with other Tasks, other boxes, or the Task's timestep callback. It is not a
+// Field or Resource and is invisible to the Execution Plan.
+template <Stencil G, typename... QuantityTs> class CellScratch {
+public:
+  static_assert(sizeof...(QuantityTs) >= 1,
+                "CellScratch needs at least one quantity");
+
+  static constexpr Stencil extent = G;
+  static constexpr int components = (QuantityTs::components + ...);
+
+  CellScratch(CellScratch &&) noexcept = default;
+  CellScratch &operator=(CellScratch &&) noexcept = default;
+  CellScratch(CellScratch const &) = delete;
+  CellScratch &operator=(CellScratch const &) = delete;
+
+  template <std::size_t Index>
+  using quantity_type =
+      std::tuple_element_t<Index, std::tuple<QuantityTs...>>;
+
+  template <std::size_t Index>
+  [[nodiscard]] CellReadView<quantity_type<Index>, G> view() const & {
+    return detail::ViewAccess::scratch_cell_read<quantity_type<Index>, G>(
+        data_.box(),
+        data_.const_array(
+            detail::scratch_component_offset<Index, QuantityTs...>));
+  }
+
+  template <std::size_t Index> void view() const && = delete;
+
+private:
+  friend struct detail::ScratchAccess;
+
+  explicit CellScratch(amrex::Box const &box)
+      : data_(box, components, amrex::The_Async_Arena()) {}
+
+  amrex::FArrayBox data_;
+};
+
+namespace detail {
+struct ScratchAccess {
+  template <Stencil G, typename... QuantityTs>
+  [[nodiscard]] static CellScratch<G, QuantityTs...>
+  make(amrex::Box const &box) {
+    return CellScratch<G, QuantityTs...>(box);
+  }
+
+  template <Stencil G, typename... QuantityTs>
+  [[nodiscard]] static amrex::Array4<amrex::Real>
+  array(CellScratch<G, QuantityTs...> &scratch) noexcept {
+    return scratch.data_.array();
+  }
+};
+} // namespace detail
+
+// Fills plugin-private scratch: evaluates `fn` once for every cell of the
+// update box grown by Stencil G and stores what it returns. `view` supplies
+// the update box; any typed read view bound to the callback names the same
+// one. `fn` takes a GrownCell<G> and returns amrex::GpuTuple<Q...> (or a bare
+// Q when there is one quantity).
+//
+// Guarantee: the loop box is chosen here, not by the kernel, and a read of an
+// input view at offset d inside `fn` compiles only if G shifted by d lies
+// inside that view's declared Stencil. `fn` returns values and never indexes
+// the scratch, so every scratch cell is written.
+//
+// Limitations: the grown box extends G's ghost width on both sides of each
+// axis, as runtime-bound read regions do, so an asymmetric G is checked as
+// its symmetric hull. The scratch is allocated on every call.
+template <Stencil G, typename... QuantityTs, typename AnchorT, Stencil S,
+          typename Fn>
+[[nodiscard]] CellScratch<G, QuantityTs...>
+derive_cells(CellReadView<AnchorT, S> const &view, Fn fn) {
+  using ResultT = std::invoke_result_t<Fn, GrownCell<G>>;
+  constexpr bool bare_result =
+      sizeof...(QuantityTs) == 1 &&
+      (std::is_same_v<ResultT, QuantityTs> && ...);
+  static_assert(
+      bare_result || std::is_same_v<ResultT, amrex::GpuTuple<QuantityTs...>>,
+      "derive_cells kernel must return amrex::GpuTuple of the scratch "
+      "quantities, in order");
+
+  auto const update = view.valid_box();
+  if (!update.ok()) {
+    amrex::Abort("invalid scratch update box");
+  }
+  // The view's region is the update box grown by S's ghost widths, so the
+  // update box grown by G's is that region resized by the difference, which
+  // is a compile-time constant (zero when the widths agree).
+  constexpr auto scratch_widths = G.ghost_axes(AMREX_SPACEDIM);
+  constexpr auto view_widths = S.ghost_axes(AMREX_SPACEDIM);
+  auto const grown = amrex::grow(
+      view.region(),
+      amrex::IntVect(AMREX_D_DECL(scratch_widths[0] - view_widths[0],
+                                  scratch_widths[1] - view_widths[1],
+                                  scratch_widths[2] - view_widths[2])));
+  auto scratch = detail::ScratchAccess::make<G, QuantityTs...>(grown);
+  auto const array = detail::ScratchAccess::array(scratch);
+  amrex::ParallelFor(
+      grown, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        auto const values = fn(detail::LoopIndexAccess::grown<G>(i, j, k));
+        if constexpr (bare_result) {
+          detail::store_scratch(array, i, j, k, 0, values);
+        } else {
+          detail::store_scratch_tuple(
+              array, i, j, k, values,
+              std::index_sequence_for<QuantityTs...>{});
+        }
+      });
+  return scratch;
 }
 
 } // namespace pyquokka

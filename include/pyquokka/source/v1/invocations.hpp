@@ -173,7 +173,8 @@ struct InvocationAccess {
   template <typename QuantityT, pyquokka::Stencil S = pyquokka::Stencil{}>
   [[nodiscard]] static pyquokka::CellReadView<QuantityT, S>
   read_as(OperatorInvocation const &invocation, Field const &field) {
-    return pyquokka::CellReadView<QuantityT, S>(invocation.read(field));
+    return pyquokka::detail::ViewAccess::cell_read<QuantityT, S>(
+        invocation.read(field));
   }
 
   template <typename QuantityT, pyquokka::Axis A>

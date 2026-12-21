@@ -117,6 +117,19 @@ static_assert(!std::is_convertible_v<pyquokka::LoopFace<pyquokka::Axis::x>,
                                      pyquokka::LoopCell>);
 static_assert(!std::is_convertible_v<pyquokka::LoopFace<pyquokka::Axis::x>,
                                      pyquokka::LoopFace<pyquokka::Axis::y>>);
+static_assert(!std::is_constructible_v<
+              pyquokka::GrownCell<pyquokka::plugin::isotropic_stencil(1)>, int,
+              int, int>);
+static_assert(!std::is_convertible_v<
+              pyquokka::GrownCell<pyquokka::plugin::isotropic_stencil(1)>,
+              pyquokka::LoopCell>);
+static_assert(!std::is_convertible_v<
+              pyquokka::LoopCell,
+              pyquokka::GrownCell<pyquokka::plugin::isotropic_stencil(1)>>);
+// Only the runtime binder and CellScratch may bind a typed read view.
+static_assert(!std::is_constructible_v<
+              pyquokka::CellReadView<pyquokka::hydro::Density>,
+              pyquokka::RealCellReadView const &>);
 // The unchecked integer accessor must stay removed from CellReadView.
 template <typename View>
 concept HasRawIntegerAt = requires(View const &view) {
@@ -464,9 +477,9 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
     amrex::LoopOnCpu(offset_box, [&](int i, int j, int k) noexcept {
       arr(i, j, k, 0) = encode(i, j, k);
     });
-    pyquokka::CellReadView<pyquokka::hydro::Density, test_anisotropic_stencil>
-        const varying_view(pyquokka::RealCellReadView(
-            offset_box, varying_fab.const_array(), 1));
+    auto const varying_view = pyquokka::detail::ViewAccess::cell_read<
+        pyquokka::hydro::Density, test_anisotropic_stencil>(
+        pyquokka::RealCellReadView(offset_box, varying_fab.const_array(), 1));
     assert(varying_view.valid_box() == center_box);
     constexpr int j0 = AMREX_SPACEDIM >= 2 ? 2 : 0;
     int cell_visits = 0;
@@ -524,6 +537,95 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
         });
     assert(yface_visits == 1);
 #endif
+
+    // Plugin-private scratch: derive_cells visits every cell of the update box
+    // grown by the scratch extent exactly once, stores each returned quantity
+    // in its own components, and hands back views that read those values at
+    // the offsets the extent allows.
+    constexpr pyquokka::Stencil scratch_extent =
+        pyquokka::Stencil::cells({{-1, 1}});
+    using ScratchCell = pyquokka::GrownCell<scratch_extent>;
+    int scratch_visits = 0;
+    auto const scratch = pyquokka::derive_cells<
+        scratch_extent, pyquokka::hydro::Density, pyquokka::hydro::Momentum,
+        pyquokka::hydro::TotalEnergy>(
+        varying_view, [&](ScratchCell cell) {
+          ++scratch_visits;
+          amrex::Real transverse = 0.0;
+#if AMREX_SPACEDIM >= 2
+          transverse = (varying_view.at<0, 1>(cell).raw());
+#endif
+          return amrex::makeTuple(
+              pyquokka::QuantityAccess::make<pyquokka::hydro::Density>(
+                  varying_view.at<-1>(cell).raw() +
+                  varying_view.at<1>(cell).raw()),
+              pyquokka::QuantityAccess::make<pyquokka::hydro::Momentum>(
+                  amrex::GpuArray<amrex::Real, 3>{
+                      varying_view.at<-1>(cell).raw(),
+                      varying_view.at(cell).raw(),
+                      varying_view.at<1>(cell).raw()}),
+              pyquokka::QuantityAccess::make<pyquokka::hydro::TotalEnergy>(
+                  transverse));
+        });
+    assert(scratch_visits == 3);
+    auto const scratch_density = scratch.view<0>();
+    auto const scratch_momentum = scratch.view<1>();
+    auto const scratch_energy = scratch.view<2>();
+    static_assert(std::is_same_v<
+                  decltype(scratch_momentum),
+                  pyquokka::CellReadView<pyquokka::hydro::Momentum,
+                                         scratch_extent> const>);
+    assert(scratch_density.region() ==
+           amrex::grow(center_box, amrex::IntVect(AMREX_D_DECL(1, 0, 0))));
+    assert(scratch_density.valid_box() == center_box);
+    assert(scratch_momentum.region() == scratch_density.region());
+    int scratch_reads = 0;
+    pyquokka::for_each_cell(scratch_density, [&](pyquokka::LoopCell center) {
+      ++scratch_reads;
+      assert(scratch_density.at<-1>(center).raw() ==
+             encode(0, j0, 0) + encode(2, j0, 0));
+      assert(scratch_density.at(center).raw() ==
+             encode(1, j0, 0) + encode(3, j0, 0));
+      assert(scratch_density.at<1>(center).raw() ==
+             encode(2, j0, 0) + encode(4, j0, 0));
+      for (int shift = -1; shift <= 1; ++shift) {
+        auto const momentum = shift < 0   ? scratch_momentum.at<-1>(center)
+                              : shift > 0 ? scratch_momentum.at<1>(center)
+                                          : scratch_momentum.at(center);
+        assert(momentum[0] == encode(1 + shift, j0, 0));
+        assert(momentum[1] == encode(2 + shift, j0, 0));
+        assert(momentum[2] == encode(3 + shift, j0, 0));
+      }
+#if AMREX_SPACEDIM >= 2
+      assert(scratch_energy.at<1>(center).raw() == encode(3, j0 + 1, 0));
+#else
+      assert(scratch_energy.at<1>(center).raw() == 0.0);
+#endif
+    });
+    assert(scratch_reads == 1);
+    pyquokka::for_each_face(
+        single_xflux, [&](pyquokka::LoopFace<pyquokka::Axis::x> xface) {
+          assert(scratch_density.neighbor<-1>(xface).raw() ==
+                 encode(0, j0, 0) + encode(2, j0, 0));
+          assert(scratch_density.neighbor<0>(xface).raw() ==
+                 encode(1, j0, 0) + encode(3, j0, 0));
+        });
+
+    // A second scratch may be derived from the first: with zero extent it may
+    // read the first at the first's full reach.
+    auto const chained = pyquokka::derive_cells<pyquokka::Stencil{},
+                                                pyquokka::hydro::Density>(
+        scratch_density, [&](pyquokka::GrownCell<pyquokka::Stencil{}> cell) {
+          return pyquokka::QuantityAccess::make<pyquokka::hydro::Density>(
+              scratch_density.at<-1>(cell).raw() -
+              scratch_density.at<1>(cell).raw());
+        });
+    auto const chained_density = chained.view<0>();
+    assert(chained_density.region() == center_box);
+    pyquokka::for_each_cell(chained_density, [&](pyquokka::LoopCell center) {
+      assert(chained_density.at(center).raw() ==
+             encode(0, j0, 0) - encode(4, j0, 0));
+    });
   }
 
   // Kinetic energy exceeds total energy -> invalid internal energy recovery.
