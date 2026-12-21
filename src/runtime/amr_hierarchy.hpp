@@ -3,6 +3,7 @@
 #pragma once
 
 #include "boundary_fill.hpp"
+#include "boundary_ledger.hpp"
 #include "flux_register.hpp"
 #include "state_interpolater.hpp"
 
@@ -80,6 +81,12 @@ public:
   [[nodiscard]] BoundaryRules const &boundary_rules() const noexcept {
     return boundary_rules_;
   }
+  // What has left the domain since initialization. Part of the evolved state:
+  // it is checkpointed, and regridding does not change it.
+  BoundaryLedger &boundary_ledger() noexcept { return boundary_ledger_; }
+  [[nodiscard]] BoundaryLedger const &boundary_ledger() const noexcept {
+    return boundary_ledger_;
+  }
   // Fills ghost cells from the same level, periodic images and physical
   // boundaries. Ghost cells over a coarser level are left alone.
   void fill_same_level(amrex::MultiFab &state, int level,
@@ -114,6 +121,7 @@ private:
   AmrHierarchyConfig config_;
   StateInterpolater interpolater_;
   BoundaryRules boundary_rules_;
+  BoundaryLedger boundary_ledger_;
   AmrHierarchyCallbacks callbacks_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_old_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_new_;

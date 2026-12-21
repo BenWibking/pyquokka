@@ -100,6 +100,7 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
       config_(std::move(config)),
       interpolater_(config_.interpolation_references),
       boundary_rules_(complete_rules(config_)),
+      boundary_ledger_(std::max(config_.state_components, 0)),
       callbacks_(std::move(callbacks)),
       state_old_(static_cast<std::size_t>(config_.max_level + 1)),
       state_new_(static_cast<std::size_t>(config_.max_level + 1)),
@@ -145,6 +146,7 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
 }
 
 void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
+  boundary_ledger_.reset();
   InitFromScratch(time);
   ++epoch_.value;
 } catch (FatalError const &) {

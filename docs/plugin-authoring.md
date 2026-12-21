@@ -662,6 +662,10 @@ With a physical boundary, a Field that has several components and is neither a v
 family is a contract error
 ([ADR 0011](adr/0011-physical-boundary-fills.md)).
 
+A diagnostic that checks conservation should add
+`invocation.boundary_outflow(field)`, the net amount that has left the domain, to
+its volume integral ([ADR 0012](adr/0012-boundary-ledger.md)).
+
 ### AMR interpolation of coupled Fields
 
 AMR limits each Field separately when it fills fine ghost cells or creates fine
