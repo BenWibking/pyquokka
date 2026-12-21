@@ -426,34 +426,53 @@ void resolve_interpolation(ComponentInstance &instance) {
   }
 }
 
-void plan_reflections(std::vector<StorageBinding> &storage,
-                      std::map<std::string, FieldSchema> const &fields,
-                      MeshConfiguration const &mesh) {
-  if (!mesh.has_reflecting_wall()) {
+void plan_boundaries(std::vector<StorageBinding> &storage,
+                     ValidatedContracts const &contracts,
+                     MeshConfiguration const &mesh) {
+  if (mesh.boundaries.empty()) {
     return;
   }
+  int momenta = 0;
+  int masses = 0;
   for (auto &item : storage) {
     if (item.bundle != "cell_state") {
       continue;
     }
-    auto const &field = fields.at(item.semantic_type_id);
+    auto const &field = contracts.fields.at(item.semantic_type_id);
     if (field.components > 1 && field.family.empty() && !field.spatial_vector) {
       throw ContractFailure("field " + item.semantic_type_id +
                             " has several components but is neither a "
-                            "spatial_vector nor a family, so a reflecting "
-                            "wall is undefined for it");
+                            "spatial_vector nor a family, so a physical "
+                            "boundary is undefined for it");
     }
     item.reflects_as_vector = field.spatial_vector;
+    if (mesh.has_boundary(BoundaryKind::outflow)) {
+      auto const dimensions =
+          contracts.semantic_types.at(item.semantic_type_id).dimensions;
+      item.decides_outflow =
+          field.spatial_vector &&
+          dimensions == pyquokka::DimensionSpec::momentum_density();
+      item.blocks_inflow =
+          dimensions == pyquokka::DimensionSpec::mass_density();
+      momenta += item.decides_outflow ? 1 : 0;
+      masses += item.blocks_inflow ? 1 : 0;
+    }
     for (std::size_t axis = 0; axis < mesh.boundaries.size(); ++axis) {
-      auto const &pair = mesh.boundaries[axis];
-      if ((pair[0] == BoundaryKind::reflecting ||
-           pair[1] == BoundaryKind::reflecting) &&
+      if (mesh.periodic[axis] == 0 &&
           mesh.base_cells[axis] < item.ghost_cells) {
         throw ContractFailure("axis " + std::to_string(axis) +
-                              " has a reflecting wall and needs at least " +
+                              " is not periodic and needs at least " +
                               std::to_string(item.ghost_cells) + " cells");
       }
     }
+  }
+  if (mesh.has_boundary(BoundaryKind::outflow) &&
+      (momenta != 1 || masses == 0)) {
+    throw ContractFailure(
+        "an outflow boundary keeps gas from flowing in, so it needs exactly one "
+        "spatial_vector field with dimensions of momentum density and at least "
+        "one mass density; this simulation has " +
+        std::to_string(momenta) + " and " + std::to_string(masses));
   }
 }
 

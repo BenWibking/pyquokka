@@ -84,7 +84,7 @@ void fill_fine_state(amrex::MultiFab &fine_state, int fine_level,
       hierarchy.new_state(coarse_level), coarse_time + coarse_dt, fill_time,
       hierarchy.geometry(coarse_level), hierarchy.geometry(fine_level),
       hierarchy.refinement_ratio(), hierarchy.interpolater(),
-      hierarchy.boundary_conditions());
+      hierarchy.boundary_rules());
 }
 
 } // namespace
@@ -353,6 +353,10 @@ std::uint64_t StepExecutor::execute_coarse_step(
                                0, 0, step_start.nComp(), 0);
         }
       }
+      // Before anything uses the fluxes, including the flux registers.
+      PhysicalBoundary(hierarchy.geometry(node.level),
+                       hierarchy.boundary_rules())
+          .limit_fluxes(stage_input, stage_flux);
       amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> applied_flux{};
       for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
         applied_flux[direction] = stage_flux[direction];

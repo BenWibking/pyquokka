@@ -563,7 +563,7 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
                            amrex::Geometry const &fine_geometry,
                            int refinement_ratio,
                            amrex::Interpolater &interpolater,
-                           amrex::Vector<amrex::BCRec> const &boundary_conditions) {
+                           BoundaryRules const &boundary_rules) {
   if (refinement_ratio <= 0) {
     amrex::Abort("refinement ratio must be positive");
   }
@@ -576,13 +576,13 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
       coarse_new.nComp() != components) {
     amrex::Abort("fill patch state bundles are incompatible");
   }
-  PhysicalBoundary coarse_boundary(coarse_geometry, boundary_conditions);
-  PhysicalBoundary fine_boundary(fine_geometry, boundary_conditions);
+  PhysicalBoundary coarse_boundary(coarse_geometry, boundary_rules);
+  PhysicalBoundary fine_boundary(fine_geometry, boundary_rules);
   amrex::FillPatchTwoLevels(fine_state, time, coarse_sources, coarse_times,
                             fine_sources, fine_times, 0, 0, components,
                             coarse_geometry, fine_geometry, coarse_boundary, 0,
                             fine_boundary, 0, amrex::IntVect(refinement_ratio),
-                            &interpolater, boundary_conditions, 0);
+                            &interpolater, boundary_rules.conditions, 0);
 }
 
 void average_down(amrex::MultiFab const &fine_state,

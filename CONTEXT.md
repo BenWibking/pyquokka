@@ -43,11 +43,12 @@ interpolation.
 
 **Physical Boundary**:
 What lies beyond one side of a non-periodic axis, chosen in the case file:
-outflow or reflecting. The runtime fills those ghost cells; operators do not.
+outflow or reflecting. Outflow lets gas leave and never lets it in. The runtime
+fills those ghost cells and limits the fluxes; operators do not.
 
 **Spatial Vector**:
 A Field whose three components are the x, y and z parts of a vector, declared
-with `spatial_vector`. A reflecting Physical Boundary flips the normal one.
+with `spatial_vector`. A Physical Boundary can flip the normal one.
 
 **Method-of-Lines Operator**:
 A spatial discretization Task that evaluates an explicit right-hand side from

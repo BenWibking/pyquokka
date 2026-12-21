@@ -392,13 +392,16 @@ fill_family_flux(flux, face, [&](FamilyIndex<Materials> k) {
 ### Vector Fields and walls
 
 The runtime fills ghost cells beyond the domain, so operators need no boundary
-code. A reflecting wall flips the normal component of vectors, so declare them:
+code. After the operators run, it also sets the fluxes through closed boundary
+faces to exactly zero, except the pressure. Boundaries flip the normal component
+of vectors, and outflow reads the flow direction from the momentum, so declare
+vectors:
 
 ```cpp
 momentum.spatial_vector();  // three components: x, y and z in every dimension
 ```
 
-With a wall, a Field that has several components and is neither a vector nor a
+With a physical boundary, a Field that has several components and is neither a vector nor a
 family is a contract error
 ([ADR 0010](adr/0010-physical-boundary-fills.md)).
 

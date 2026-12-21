@@ -321,21 +321,17 @@ def test_walls_conserve_mass_and_energy(
         assert end[index].sum() == pytest.approx(before.sum(), rel=1.0e-13)
 
 
-@pytest.mark.parametrize("velocity", [(0.7, -0.4, 0.2), (-3.0, 2.0, 0.0)])
 @ALL
-def test_outflow_preserves_uniform_flow(tmp_path: Path, operator: Operator, velocity) -> None:
+def test_gas_sliding_along_outflow_is_undisturbed(tmp_path: Path, operator: Operator) -> None:
     cells = (16,) * DIMENSION
-    uniform = Flow(
-        np.full(cells, 1.3),
-        np.array(velocity).reshape((3,) + (1,) * DIMENSION) * np.ones((3,) + cells),
-        np.full(cells, 0.9),
-    )
+    velocity = np.array([0.0, -0.4, 0.2]).reshape((3,) + (1,) * DIMENSION)
+    uniform = Flow(np.full(cells, 1.3), velocity * np.ones((3,) + cells), np.full(cells, 0.9))
     end = final_state(
         tmp_path,
         operator,
         lambda level: refined(uniform, 2**level),
         cells=cells,
-        boundaries=[(OUTFLOW, OUTFLOW)] * DIMENSION,
+        boundaries=[(OUTFLOW, OUTFLOW)] + [None] * (DIMENSION - 1),
         spacing=1.0 / 16,
         tag=lambda x, *_: x < 0.4,
         stop_time=0.1,
@@ -344,6 +340,41 @@ def test_outflow_preserves_uniform_flow(tmp_path: Path, operator: Operator, velo
         for values in state:
             present = values[np.isfinite(values)]
             assert np.ptp(present) <= 1.0e-13 * max(1.0, np.abs(present).max())
+
+
+@pytest.mark.parametrize("max_level", [0, 1])
+@pytest.mark.parametrize("seed", range(3))
+@ALL
+def test_outflow_never_lets_gas_in(
+    tmp_path: Path, operator: Operator, seed: int, max_level: int
+) -> None:
+    """The mass of every material can only fall, step by step.
+
+    Near each side some gas moves in and some out, so copying the nearest cell
+    whatever its direction would let mass in.
+    """
+    cells = (16,) * DIMENSION
+    flow = random_flow(seed, cells)
+    simulation = build(
+        tmp_path,
+        operator,
+        flow,
+        cells=cells,
+        boundaries=[(OUTFLOW, OUTFLOW)] * DIMENSION,
+        spacing=1.0 / 16,
+        tag=(lambda x, *_: x < 0.4) if max_level else None,
+        plot_interval=1,
+    )
+    result = simulation.run(stop_time=0.2)
+    assert len(result.plotfiles) > 5
+    masses = []
+    for path in result.plotfiles:
+        data = testing.read_plotfile(str(path))
+        names = [n for n in sorted(data) if "mass_density" in n or "partial_density" in n]
+        masses.append([data[n][0].sum() for n in names])
+    masses = np.array(masses)
+    assert np.all(np.diff(masses, axis=0) <= 1.0e-13 * masses[0])
+    assert np.all(masses[-1] < masses[0] * (1.0 - 1.0e-4))
 
 
 def riemann(left, right, speed):
@@ -394,9 +425,18 @@ def riemann(left, right, speed):
 
 
 def tube_error(
-    directory: Path, operator, left, right, origin, stop_time, boundary, cells, flip
+    directory: Path,
+    operator,
+    left,
+    right,
+    origin,
+    stop_time,
+    boundary,
+    cells,
+    flip,
+    window=1.0,
 ):
-    """L1 density error against the exact solution, which ignores boundaries."""
+    """Mean density error over x < ``window``, against the exact solution on a line."""
     shape = (cells,) + (8,) * (DIMENSION - 1)
     # Eight samples per cell stand in for the cell average.
     x = (np.arange(8 * cells) + 0.5) / (8 * cells)
@@ -423,7 +463,8 @@ def tube_error(
         stop_time=stop_time,
     )[0]
     exact = riemann(left, right, (x - origin) / stop_time)[0].reshape(cells, 8).mean(1)
-    return np.abs(end[0] - along_x(exact)).mean()
+    within = along_x((np.arange(cells) + 0.5) / cells < window)
+    return np.abs(end[0] - along_x(exact))[within].mean()
 
 
 @pytest.mark.parametrize("flip", [False, True], ids=["upper", "lower"])
@@ -446,19 +487,30 @@ def test_a_shock_leaves_through_outflow(tmp_path: Path, operator: Operator, flip
 
 
 @pytest.mark.parametrize("flip", [False, True], ids=["lower", "upper"])
+@pytest.mark.parametrize("side", [WALL, OUTFLOW], ids=["wall", "outflow"])
+@pytest.mark.parametrize("speed", [-1.5, 0.5], ids=["toward", "away"])
 @IDEAL_GAS
-def test_a_shock_reflects_from_a_wall(tmp_path: Path, operator: Operator, flip: bool) -> None:
-    """Gas running into a wall is half of a symmetric two-shock Riemann problem."""
-    toward, away = (1.0, 1.5, 1.0), (1.0, -1.5, 1.0)
-    # The wall is at x = 0, so only the right half of the solution is in the domain.
+def test_a_side_that_blocks_gas_matches_riemann(
+    tmp_path: Path, operator: Operator, side, speed: float, flip: bool
+) -> None:
+    """Gas meeting a wall, or moving in from outflow, against half a Riemann problem.
+
+    The exact solution is symmetric about x = 0. Gas moving toward the wall
+    drives a shock back. Gas moving away leaves a rarefaction, because nothing
+    replaces it; copying the nearest cell would let it flow in and stay uniform.
+    """
+    if side is OUTFLOW and speed < 0.0:
+        pytest.skip("gas leaves through this side; covered by the shock tube")
+    # The far side disturbs the gas too, but not x < 0.4 by this time.
+    problem = ((1.0, -speed, 1.0), (1.0, speed, 1.0), 0.0, 0.2)
     coarse, fine = (
         tube_error(
-            tmp_path / str(n), operator, toward, away, 0.0, 0.5, (WALL, OUTFLOW), n, flip
+            tmp_path / str(n), operator, *problem, (side, WALL), n, flip, window=0.4
         )
         for n in (64, 128)
     )
-    assert fine < 0.65 * coarse
-    assert fine < 0.02
+    assert fine < 0.75 * coarse
+    assert fine < 0.04
 
 
 @pytest.mark.parametrize(
@@ -495,12 +547,39 @@ def test_plan_records_boundaries_only_when_there_are_some(tmp_path: Path) -> Non
     rest = [None] * (DIMENSION - 1)
     wall = plan([(OUTFLOW, WALL)] + rest)
     assert wall["mesh"]["boundaries"][0] == ["outflow", "reflecting"]
-    vectors = [
-        item["semantic_type_id"] for item in wall["storage"] if "reflects_as_vector" in item
-    ]
-    assert vectors == ["org.pyquokka.hydro.momentum_density.cell_average@1"]
-    assert "reflects_as_vector" not in str(plan([(OUTFLOW, OUTFLOW)] + rest))
-    assert "boundaries" not in plan([None] + rest)["mesh"]
+    momentum = ["org.pyquokka.hydro.momentum_density.cell_average@1"]
+
+    def marked(canonical, key):
+        return [item["semantic_type_id"] for item in canonical["storage"] if key in item]
+
+    assert marked(wall, "reflects_as_vector") == momentum
+    assert marked(wall, "decides_outflow") == momentum
+    assert marked(wall, "blocks_inflow") == ["org.pyquokka.hydro.mass_density.cell_average@1"]
+    assert marked(plan([(WALL, WALL)] + rest), "decides_outflow") == []
+    periodic = plan([None] + rest)
+    assert "boundaries" not in periodic["mesh"]
+    assert marked(periodic, "reflects_as_vector") == []
+
+
+def test_outflow_needs_a_momentum(tmp_path: Path) -> None:
+    """Scalar advection has none, so inflow could not be blocked."""
+    simulation = qk.Simulation(
+        dimension=DIMENSION,
+        domain=qk.Domain(
+            cells=(16,) * DIMENSION,
+            lower=(0.0,) * DIMENSION,
+            upper=(1.0,) * DIMENSION,
+            periodic=(False,) + (True,) * (DIMENSION - 1),
+            boundaries=((OUTFLOW, OUTFLOW),) + (None,) * (DIMENSION - 1),
+        ),
+        amr=qk.AMR(max_level=0, refinement_ratio=2, subcycling=True, max_grid_size=16),
+        output_directory=tmp_path,
+    )
+    advection = simulation.add("org.pyquokka.advection:upwind", velocity=(1.0,) * DIMENSION, cfl=0.4)
+    simulation.set_integrator("org.pyquokka.integrator:ssprk2")
+    simulation.initial_condition(advection.scalar)(lambda ctx: None)
+    with pytest.raises(ContractError, match="exactly one spatial_vector field"):
+        simulation.compile()
 
 
 def test_a_wall_needs_as_many_cells_as_ghost_cells(tmp_path: Path) -> None:

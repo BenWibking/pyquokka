@@ -104,7 +104,7 @@ struct FieldSchema {
   std::string interpolation_carrier;
   std::string interpolation_coefficient;
   std::vector<double> interpolation_coefficients;
-  // Components are the x, y and z parts of a vector; a wall flips the normal one.
+  // Components are the x, y and z parts of a vector; a boundary can flip the normal one.
   bool spatial_vector = false;
 
   bool operator==(FieldSchema const &) const = default;
@@ -279,8 +279,12 @@ struct StorageBinding {
   // Set when AMR interpolates this Field relative to a carrier Field.
   std::string interpolation_carrier;
   std::vector<double> interpolation_coefficients;
-  // Set when a reflecting wall flips this Field's normal component.
+  // Set when a physical boundary flips this Field's normal component.
   bool reflects_as_vector = false;
+  // Set on the momentum that decides whether gas leaves through an outflow side.
+  bool decides_outflow = false;
+  // Set on mass densities, which must not enter through an outflow side.
+  bool blocks_inflow = false;
 
   Value canonical() const;
 };
@@ -304,7 +308,7 @@ struct MeshConfiguration {
   // Lower and upper kind per axis. Empty when every axis is periodic.
   std::vector<std::array<BoundaryKind, 2>> boundaries;
 
-  [[nodiscard]] bool has_reflecting_wall() const;
+  [[nodiscard]] bool has_boundary(BoundaryKind kind) const;
   Value canonical() const;
 };
 

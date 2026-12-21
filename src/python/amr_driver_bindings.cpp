@@ -122,22 +122,32 @@ initializer_bindings(pyquokka::compiler::ExecutionPlan const &plan,
   return result;
 }
 
-// Outflow copies the nearest interior cell. A wall mirrors the interior and
-// flips the normal component of vectors.
-std::vector<amrex::BCRec>
-boundary_conditions(pyquokka::compiler::ExecutionPlan const &plan,
-                    int state_components) {
+pyquokka::runtime::BoundaryRules
+boundary_rules(pyquokka::compiler::ExecutionPlan const &plan,
+               int state_components) {
   using pyquokka::compiler::BoundaryKind;
   if (plan.mesh.boundaries.empty()) {
     return {};
   }
-  std::vector<amrex::BCRec> result(static_cast<std::size_t>(state_components));
+  pyquokka::runtime::BoundaryRules result;
+  result.conditions.resize(static_cast<std::size_t>(state_components));
   for (auto const &item : plan.storage) {
     if (item.bundle != "cell_state") {
       continue;
     }
+    if (item.reflects_as_vector) {
+      result.vectors.push_back(item.component_offset);
+    }
+    if (item.decides_outflow) {
+      result.momentum = item.component_offset;
+    }
+    if (item.blocks_inflow) {
+      for (int n = 0; n < item.components; ++n) {
+        result.masses.push_back(item.component_offset + n);
+      }
+    }
     for (int component = 0; component < item.components; ++component) {
-      auto &condition = result.at(
+      auto &condition = result.conditions.at(
           static_cast<std::size_t>(item.component_offset + component));
       for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
         auto const rule = [&](BoundaryKind kind) -> int {
@@ -197,7 +207,7 @@ hierarchy_config(pyquokka::compiler::ExecutionPlan const &plan) {
       ghosts,
       fixed_array<int>(plan.mesh.periodic, "mesh periodicity"),
       std::move(references),
-      boundary_conditions(plan, state_components),
+      boundary_rules(plan, state_components),
   };
 }
 

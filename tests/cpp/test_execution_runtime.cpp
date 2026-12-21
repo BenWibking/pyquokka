@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -429,6 +430,116 @@ void test_ssprk2_stage_execution() {
   hierarchy.clear();
 }
 
+// Component n < AMREX_SPACEDIM is the momentum along axis n; the last is a
+// scalar. `kinds` holds the lower and upper rule of each axis for a scalar.
+using BoundaryKinds = std::array<std::array<int, 2>, AMREX_SPACEDIM>;
+
+amrex::Vector<amrex::BCRec> vector_conditions(BoundaryKinds const &kinds) {
+  amrex::Vector<amrex::BCRec> result(AMREX_SPACEDIM + 1);
+  for (int n = 0; n < static_cast<int>(result.size()); ++n) {
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      auto const rule = [&](int kind) -> int {
+        return kind == amrex::BCType::reflect_even && n == axis
+                   ? amrex::BCType::reflect_odd
+                   : kind;
+      };
+      result[n].setLo(axis, rule(kinds[axis][0]));
+      result[n].setHi(axis, rule(kinds[axis][1]));
+    }
+  }
+  return result;
+}
+
+// Pushes mass toward +x through every face, whatever the state is.
+pyquokka::plugin::Component const &pushing_operator_component() {
+  using namespace pyquokka::plugin;
+  static Component const component = [] {
+    Component c = Component::operator_component("test:pushing");
+    c.task(
+        Task("push")
+            .method_of_lines()
+            .timestep([](OperatorInvocation const &) { return amrex::Real{0.1}; })
+            .evaluate_rhs([](OperatorInvocation const &invocation) {
+              auto const fluxes =
+                  detail::InvocationAccess::raw_fluxes(invocation);
+              auto const flux = fluxes[0].view;
+              auto const values = flux.array();
+              amrex::ParallelFor(flux.region(),
+                                 [=](int i, int j, int k) noexcept {
+                                   values(i, j, k, AMREX_SPACEDIM) = 1.0;
+                                 });
+              amrex::Gpu::streamSynchronize();
+              return 0;
+            }));
+    return c;
+  }();
+  return component;
+}
+
+// A whole step with an operator that ignores the boundary. The gas is at rest,
+// so both sides of x are closed and only the end cells may change.
+void test_step_blocks_inflow_from_any_operator() {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  constexpr int components = AMREX_SPACEDIM + 1;
+  constexpr int cells = 8;
+  for (int const upper : {static_cast<int>(amrex::BCType::reflect_even),
+                          static_cast<int>(amrex::BCType::foextrap)}) {
+    pyquokka::runtime::AmrHierarchyCallbacks hierarchy_callbacks;
+    hierarchy_callbacks.initialize = [](int, amrex::Real,
+                                        amrex::Geometry const &,
+                                        amrex::MultiFab &state) {
+      state.setVal(0.0);
+      state.setVal(1.0, AMREX_SPACEDIM, 1, 0);
+    };
+    BoundaryKinds kinds{};
+    kinds.fill({amrex::BCType::foextrap, upper});
+    pyquokka::runtime::AmrHierarchyConfig config{
+        uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+        uniform_array<int>(cells), 0, 2, components, 0, uniform_array<int>(0)};
+    config.boundary_rules = {
+        vector_conditions(kinds), {0}, 0, {AMREX_SPACEDIM}};
+    pyquokka::runtime::AmrHierarchy hierarchy(config,
+                                              std::move(hierarchy_callbacks));
+    hierarchy.initialize_from_scratch(0.0);
+    pyquokka::compiler::InvocationBinding const invocation{
+        "push", "push", &pushing_operator_component(),
+        {},     {},     {{"state", "face_flux", 0, components, 0}},
+        {}};
+    pyquokka::compiler::ExecutionPlan plan;
+    plan.bound_nodes = {
+        BoundNode{NodeOp::BeginCoarseStep, -1},
+        BoundNode{NodeOp::FillGhosts, 0},
+        BoundNode{NodeOp::Advance, 0, std::nullopt, 1.0, false, std::nullopt,
+                  {invocation}, 0, 1},
+        BoundNode{NodeOp::CommitCoarseStep, 0},
+    };
+    pyquokka::runtime::RunCallbacks callbacks;
+    callbacks.steering_commands = [](int, double, std::string_view) {
+      return std::vector<pyquokka::runtime::SteeringCommand>{};
+    };
+    pyquokka::runtime::RunSession session(
+        plan, hierarchy, std::filesystem::temp_directory_path(),
+        pyquokka::compiler::Value::Object{{"identity", 1}},
+        pyquokka::compiler::Value::Object{{"plan", 1}}, "inflow-test",
+        std::move(callbacks));
+    session.initialize();
+    auto const outcome = session.run(0.0625, 0, 0.0);
+    assert(outcome.coarse_steps == 1);
+    // dt / dx = 1 / 2, exactly.
+    auto const &state = hierarchy.old_state(0);
+    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+      auto const values = state.const_array(iterator);
+      for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+        int const i = cell()[0];
+        assert(values(cell(), AMREX_SPACEDIM) ==
+               (i == 0 ? 0.5 : i == cells - 1 ? 1.5 : 1.0));
+      }
+    }
+    hierarchy.clear();
+  }
+}
+
 pyquokka::runtime::AmrHierarchy make_hierarchy() {
   pyquokka::runtime::AmrHierarchyCallbacks callbacks;
   callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
@@ -521,7 +632,7 @@ void test_fine_ghost_fill_is_properly_nested() {
             fine, 0.0, hierarchy.old_state(level - 1), 0.0,
             hierarchy.new_state(level - 1), 1.0, 0.0,
             hierarchy.geometry(level - 1), hierarchy.geometry(level), 2,
-            hierarchy.interpolater(), hierarchy.boundary_conditions());
+            hierarchy.interpolater(), hierarchy.boundary_rules());
         for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
           auto const values = fine.const_array(iterator);
           for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
@@ -625,80 +736,230 @@ bool regrids_keep_thermal_energy_bounded(bool use_reference) {
   return bounded;
 }
 
-// Every ghost cell of every level and box must match AMReX's own filler, for
-// each mix of periodic, outflow and wall axes, and none may stay unset.
-void test_physical_boundary_matches_amrex() {
-  namespace BCType = amrex::BCType;
-  int const kinds[][2] = {{BCType::int_dir, BCType::int_dir},
-                          {BCType::foextrap, BCType::reflect_even},
-                          {BCType::reflect_even, BCType::foextrap}};
-  constexpr int components = AMREX_SPACEDIM + 1;
-  constexpr int ghosts = 3;
-  int const cases = AMREX_D_TERM(3, *3, *3);
-  for (int code = 0; code < cases; ++code) {
-    amrex::Array<int, AMREX_SPACEDIM> periodic{};
-    amrex::Vector<amrex::BCRec> conditions(components);
-    int digits = code;
-    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-      auto const &pair = kinds[digits % 3];
-      digits /= 3;
-      periodic[axis] = pair[0] == BCType::int_dir ? 1 : 0;
-      for (int n = 0; n < components; ++n) {
-        auto const rule = [&](int kind) {
-          return kind == BCType::reflect_even && n == axis ? BCType::reflect_odd
-                                                           : kind;
-        };
-        conditions[n].setLo(axis, rule(pair[0]));
-        conditions[n].setHi(axis, rule(pair[1]));
+// The boundary rule written as a recursion on the unbounded index space, from
+// the interior values alone.
+amrex::Real expected_beyond(amrex::Box const &domain, BoundaryKinds const &kinds,
+                            std::function<amrex::Real(amrex::IntVect, int)> const
+                                &interior,
+                            amrex::IntVect cell, int component) {
+  for (int axis = AMREX_SPACEDIM - 1; axis >= 0; --axis) {
+    int const low = domain.smallEnd(axis);
+    int const high = domain.bigEnd(axis);
+    if (cell[axis] >= low && cell[axis] <= high) {
+      continue;
+    }
+    bool const below = cell[axis] < low;
+    int const kind = kinds[axis][below ? 0 : 1];
+    amrex::IntVect source = cell;
+    if (kind == amrex::BCType::int_dir) {
+      continue;
+    }
+    source[axis] = below ? low : high;
+    if (kind == amrex::BCType::foextrap) {
+      amrex::Real const normal =
+          expected_beyond(domain, kinds, interior, source, axis);
+      if (below ? normal < 0.0 : normal > 0.0) {
+        return expected_beyond(domain, kinds, interior, source, component);
       }
     }
-    amrex::Box const domain(amrex::IntVect(0), amrex::IntVect(11));
-    amrex::Geometry const geometry(
-        domain, amrex::RealBox(AMREX_D_DECL(0.0, 0.0, 0.0),
-                               AMREX_D_DECL(1.0, 1.0, 1.0)),
-        0, periodic);
+    source[axis] = below ? 2 * low - 1 - cell[axis] : 2 * high + 1 - cell[axis];
+    amrex::Real const value =
+        expected_beyond(domain, kinds, interior, source, component);
+    return component == axis ? -value : value;
+  }
+  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+    int const cells = domain.length(axis);
+    cell[axis] = (cell[axis] % cells + cells) % cells;
+  }
+  return interior(cell, component);
+}
+
+// Every ghost cell of every box, for each mix of periodic, outflow and wall
+// axes. Walls must match AMReX's filler, as must outflow when all gas leaves; if
+// all gas moves inward, outflow must match AMReX's walls. With scattered
+// directions the reference is the recursion above.
+void test_physical_boundary_fill() {
+  constexpr int foextrap = amrex::BCType::foextrap;
+  constexpr int int_dir = amrex::BCType::int_dir;
+  constexpr int reflect_even = amrex::BCType::reflect_even;
+  enum class Flow { outward, inward, scattered };
+  std::array<std::array<int, 2>, 4> const pairs{{{int_dir, int_dir},
+                                                 {foextrap, reflect_even},
+                                                 {reflect_even, foextrap},
+                                                 {foextrap, foextrap}}};
+  constexpr int components = AMREX_SPACEDIM + 1;
+  constexpr int ghosts = 3;
+  constexpr int cells = 12;
+  amrex::Box const domain(amrex::IntVect(0), amrex::IntVect(cells - 1));
+  // Both outflow branches must occur in the scattered case.
+  int blocked = 0;
+  int leaving = 0;
+  for (int draw = 0; draw < 10; ++draw) {
+    Flow const flow = draw == 0   ? Flow::outward
+                      : draw == 1 ? Flow::inward
+                                  : Flow::scattered;
+    int const cases = AMREX_D_TERM(4, *4, *4);
+    for (int code = 0; code < cases; ++code) {
+      BoundaryKinds kinds{};
+      amrex::Array<int, AMREX_SPACEDIM> periodic{};
+      int digits = code;
+      for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+        kinds[axis] = pairs[static_cast<std::size_t>(digits % 4)];
+        digits /= 4;
+        periodic[axis] = kinds[axis][0] == int_dir ? 1 : 0;
+      }
+      auto const interior = [&](amrex::IntVect cell, int n) -> amrex::Real {
+        amrex::Real const size = 0.5 + scattered(cell, n + 1);
+        if (n == AMREX_SPACEDIM) {
+          return size;
+        }
+        bool positive = scattered(cell, n + 7 * draw) > 0.5;
+        if (flow != Flow::scattered) {
+          positive = (cell[n] >= cells / 2) == (flow == Flow::outward);
+        }
+        return positive ? size : -size;
+      };
+      amrex::Geometry const geometry(
+          domain, amrex::RealBox(AMREX_D_DECL(0.0, 0.0, 0.0),
+                                 AMREX_D_DECL(1.0, 1.0, 1.0)),
+          0, periodic);
+      amrex::BoxArray boxes(domain);
+      boxes.maxSize(5);
+      amrex::MultiFab state(boxes, amrex::DistributionMapping(boxes),
+                            components, ghosts);
+      state.setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
+      for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+        auto const values = state.array(iterator);
+        for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+          for (int n = 0; n < components; ++n) {
+            values(cell(), n) = interior(cell(), n);
+          }
+        }
+      }
+      state.FillBoundary(geometry.periodicity());
+      amrex::MultiFab reference(boxes, state.DistributionMap(), components,
+                                ghosts);
+      amrex::MultiFab::Copy(reference, state, 0, 0, components, ghosts);
+      auto reference_kinds = kinds;
+      if (flow == Flow::inward) {
+        for (auto &pair : reference_kinds) {
+          for (auto &kind : pair) {
+            kind = kind == foextrap ? reflect_even : kind;
+          }
+        }
+      }
+      amrex::PhysBCFunct<amrex::GpuBndryFuncFab<amrex::FabFillNoOp>> amrex_fill(
+          geometry, vector_conditions(reference_kinds),
+          amrex::GpuBndryFuncFab<amrex::FabFillNoOp>(amrex::FabFillNoOp{}));
+      amrex_fill(reference, 0, components, amrex::IntVect(ghosts), 0.0, 0);
+      pyquokka::runtime::PhysicalBoundary const boundary(
+          geometry, {vector_conditions(kinds), {0}, 0, {AMREX_SPACEDIM}});
+      boundary(state, 0, components, amrex::IntVect(ghosts), 0.0, 0);
+      for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+        auto const values = state.const_array(iterator);
+        auto const filled = reference.const_array(iterator);
+        for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+          for (int n = 0; n < components; ++n) {
+            assert(values(cell(), n) ==
+                   expected_beyond(domain, kinds, interior, cell(), n));
+            assert(flow == Flow::scattered ||
+                   values(cell(), n) == filled(cell(), n));
+          }
+          amrex::IntVect inside = cell();
+          inside[0] = 0;
+          if (flow == Flow::scattered && cell()[0] == -1 &&
+              kinds[0][0] == foextrap && domain.contains(inside)) {
+            (interior(inside, 0) < 0.0 ? leaving : blocked) += 1;
+          }
+        }
+      }
+    }
+  }
+  amrex::ParallelDescriptor::ReduceIntSum(leaving);
+  amrex::ParallelDescriptor::ReduceIntSum(blocked);
+  assert(leaving > 0 && blocked > 0);
+}
+
+// The runtime, not the operator, decides what crosses a boundary: arbitrary
+// fluxes must come out exactly zero where the rules say so, and otherwise be
+// untouched.
+void test_boundary_fluxes_are_exact() {
+  constexpr int foextrap = amrex::BCType::foextrap;
+  constexpr int reflect_even = amrex::BCType::reflect_even;
+  constexpr int components = AMREX_SPACEDIM + 1;
+  constexpr int mass = AMREX_SPACEDIM;
+  amrex::Box const domain(amrex::IntVect(0), amrex::IntVect(11));
+  amrex::Array<int, AMREX_SPACEDIM> periodic{};
+  amrex::Geometry const geometry(
+      domain, amrex::RealBox(AMREX_D_DECL(0.0, 0.0, 0.0),
+                             AMREX_D_DECL(1.0, 1.0, 1.0)),
+      0, periodic);
+  for (auto const &pair : {std::array{foextrap, reflect_even},
+                           std::array{reflect_even, foextrap},
+                           std::array{foextrap, foextrap}}) {
+    BoundaryKinds kinds{};
+    kinds.fill(pair);
     amrex::BoxArray boxes(domain);
     boxes.maxSize(5);
-    amrex::MultiFab state(boxes, amrex::DistributionMapping(boxes), components,
-                          ghosts);
-    state.setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
+    amrex::DistributionMapping const mapping(boxes);
+    // No ghost cells: only interior data may decide.
+    amrex::MultiFab state(boxes, mapping, components, 0);
+    std::array<amrex::MultiFab, AMREX_SPACEDIM> storage;
+    amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> fluxes{};
+    auto const momentum = [](amrex::IntVect const &cell, int axis) {
+      // Exactly at rest in some cells; those faces are closed too.
+      amrex::Real const value = scattered(cell, axis + 1);
+      return value < 0.2 ? 0.0 : value - 0.6;
+    };
+    auto const raw = [](amrex::IntVect const &face, int axis, int n) {
+      return scattered(face, 10 * axis + n + 20) - 0.5;
+    };
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      storage[axis].define(
+          amrex::convert(boxes, amrex::IntVect::TheDimensionVector(axis)),
+          mapping, components, 0);
+      fluxes[axis] = &storage[axis];
+      for (amrex::MFIter iterator(storage[axis]); iterator.isValid();
+           ++iterator) {
+        auto const values = storage[axis].array(iterator);
+        for (amrex::BoxIterator face(iterator.validbox()); face.ok(); ++face) {
+          for (int n = 0; n < components; ++n) {
+            values(face(), n) = raw(face(), axis, n);
+          }
+        }
+      }
+    }
     for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
       auto const values = state.array(iterator);
       for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
-        for (int n = 0; n < components; ++n) {
-          values(cell(), n) = 0.5 + scattered(cell(), n + 1);
+        for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+          values(cell(), axis) = momentum(cell(), axis);
         }
+        values(cell(), mass) = 1.0;
       }
     }
-    state.FillBoundary(geometry.periodicity());
-    amrex::MultiFab reference(boxes, state.DistributionMap(), components,
-                              ghosts);
-    amrex::MultiFab::Copy(reference, state, 0, 0, components, ghosts);
-    amrex::PhysBCFunct<amrex::GpuBndryFuncFab<amrex::FabFillNoOp>> amrex_fill(
-        geometry, conditions,
-        amrex::GpuBndryFuncFab<amrex::FabFillNoOp>(amrex::FabFillNoOp{}));
-    amrex_fill(reference, 0, components, amrex::IntVect(ghosts), 0.0, 0);
-    // Two calls, so component and condition offsets are used.
-    pyquokka::runtime::PhysicalBoundary const boundary(geometry, conditions);
-    boundary(state, 0, 1, amrex::IntVect(ghosts), 0.0, 0);
-    boundary(state, 1, components - 1, amrex::IntVect(ghosts), 0.0, 1);
-    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
-      auto const values = state.const_array(iterator);
-      auto const expected = reference.const_array(iterator);
-      for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
-        for (int n = 0; n < components; ++n) {
-          assert(values(cell(), n) == expected(cell(), n));
-        }
-        // A direct check at the lower x boundary, without AMReX's filler.
-        int const outside = -1 - cell()[0];
-        if (outside >= 0 && periodic[0] == 0) {
-          bool const wall = conditions[1].lo(0) == BCType::reflect_even;
-          amrex::IntVect inside = cell();
-          inside[0] = wall ? outside : 0;
-          if (iterator.fabbox().contains(inside)) {
-            assert(values(cell(), 0) ==
-                   (wall ? -1.0 : 1.0) * values(inside, 0));
-            assert(values(cell(), 1) == values(inside, 1));
+    pyquokka::runtime::PhysicalBoundary(
+        geometry, {vector_conditions(kinds), {0}, 0, {mass}})
+        .limit_fluxes(state, fluxes);
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      for (amrex::MFIter iterator(storage[axis]); iterator.isValid();
+           ++iterator) {
+        auto const values = storage[axis].const_array(iterator);
+        for (amrex::BoxIterator face(iterator.validbox()); face.ok(); ++face) {
+          int const side = face()[axis] == 0 ? -1 : face()[axis] == 12 ? 1 : 0;
+          amrex::IntVect inside = face();
+          inside[axis] -= side > 0 ? 1 : 0;
+          bool const open = side != 0 && pair[side > 0 ? 1 : 0] == foextrap &&
+                            side * momentum(inside, axis) > 0.0;
+          for (int n = 0; n < components; ++n) {
+            amrex::Real const before = raw(face(), axis, n);
+            amrex::Real const after = values(face(), n);
+            if (side != 0 && n == mass) {
+              assert(side * after >= 0.0);
+            }
+            bool const zero = side != 0 && (open ? n == mass && side * before < 0.0
+                                                 : n != axis);
+            assert(after == (zero ? 0.0 : before));
           }
         }
       }
@@ -714,7 +975,8 @@ void test_fine_levels_touch_physical_boundaries() {
   callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
                             amrex::MultiFab &state) {
     state.setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
-    state.setVal(2.0, 0, 1, 0);
+    state.setVal(0.0, 0, AMREX_SPACEDIM, 0);
+    state.setVal(2.0, AMREX_SPACEDIM, 1, 0);
   };
   callbacks.tag_cells = [&](int, amrex::Geometry const &,
                             amrex::MultiFab const &, amrex::TagBoxArray &tags) {
@@ -727,13 +989,10 @@ void test_fine_levels_touch_physical_boundaries() {
   };
   pyquokka::runtime::AmrHierarchyConfig config{
       uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
-      uniform_array<int>(32), 1, 2, 1, 2, uniform_array<int>(0)};
-  amrex::BCRec condition;
-  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-    condition.setLo(axis, amrex::BCType::reflect_even);
-    condition.setHi(axis, amrex::BCType::foextrap);
-  }
-  config.boundary_conditions = {condition};
+      uniform_array<int>(32), 1, 2, AMREX_SPACEDIM + 1, 2, uniform_array<int>(0)};
+  BoundaryKinds kinds{};
+  kinds.fill({amrex::BCType::reflect_even, amrex::BCType::foextrap});
+  config.boundary_rules = {vector_conditions(kinds), {0}, 0, {AMREX_SPACEDIM}};
   pyquokka::runtime::AmrHierarchy hierarchy(config, callbacks);
   hierarchy.initialize_from_scratch(0.0);
   assert(hierarchy.level_count() == 1);
@@ -743,14 +1002,14 @@ void test_fine_levels_touch_physical_boundaries() {
     hierarchy.regrid_level(0, 0.0);
     assert(hierarchy.level_count() == 2);
     auto &fine = hierarchy.old_state(1);
-    assert(!fine.contains_nan(0, 1, 0));
+    assert(!fine.contains_nan(0, AMREX_SPACEDIM + 1, 0));
     fine.setBndry(std::numeric_limits<amrex::Real>::quiet_NaN());
     pyquokka::runtime::fill_patch_two_levels(
         fine, 0.0, hierarchy.old_state(0), 0.0, hierarchy.new_state(0), 1.0,
         0.0, hierarchy.geometry(0), hierarchy.geometry(1), 2,
-        hierarchy.interpolater(), hierarchy.boundary_conditions());
-    assert(!fine.contains_nan(0, 1, 2));
-    assert(fine.min(0, 2) == 2.0 && fine.max(0, 2) == 2.0);
+        hierarchy.interpolater(), hierarchy.boundary_rules());
+    assert(!fine.contains_nan(0, AMREX_SPACEDIM + 1, 2));
+    assert(fine.min(AMREX_SPACEDIM, 2) == 2.0 && fine.max(AMREX_SPACEDIM, 2) == 2.0);
   }
   hierarchy.clear();
 }
@@ -1341,7 +1600,9 @@ int main(int argc, char **argv) {
     test_ssprk2_stage_execution();
     test_fine_ghost_fill_is_properly_nested();
     test_regrid_interpolates_relative_to_carriers();
-    test_physical_boundary_matches_amrex();
+    test_physical_boundary_fill();
+    test_boundary_fluxes_are_exact();
+    test_step_blocks_inflow_from_any_operator();
     test_fine_levels_touch_physical_boundaries();
     auto hierarchy = make_hierarchy();
     auto const epoch_initial = hierarchy.epoch();
