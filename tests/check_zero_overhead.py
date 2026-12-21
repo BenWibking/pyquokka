@@ -10,14 +10,13 @@ import tempfile
 from pathlib import Path
 
 
-def extract_function_instructions(asm_text: str, symbol: str) -> list[str]:
-    """Extract normalized machine instructions for an extern "C" symbol."""
+def extract_function_items(asm_text: str, symbol: str) -> list[tuple[str, str]]:
+    """Return ("label" | "insn", text) items for an extern "C" symbol."""
     # Match both ELF (`symbol:`) and Mach-O (`_symbol: ; @symbol`) function labels.
     start_re = re.compile(rf"^_?{re.escape(symbol)}:(?:\s|$)")
-    lines = asm_text.splitlines()
     in_fn = False
-    instructions: list[str] = []
-    for raw in lines:
+    items: list[tuple[str, str]] = []
+    for raw in asm_text.splitlines():
         line = raw.strip()
         if not in_fn:
             if start_re.match(line):
@@ -30,16 +29,84 @@ def extract_function_instructions(asm_text: str, symbol: str) -> list[str]:
         # Stop at next non-local label or explicit function end directive.
         if code.startswith(".cfi_endproc") or code.startswith(".size"):
             break
-        if (
-            code.endswith(":")
-            and not code.startswith(".")
-            and not code.startswith("L")
-        ):
-            break
-        if code.startswith(".") or code.endswith(":"):
-            continue
-        instructions.append(code)
-    return instructions
+        if code.endswith(":"):
+            if not code.startswith((".", "L")):
+                break
+            items.append(("label", code[:-1]))
+        elif not code.startswith("."):
+            items.append(("insn", code))
+    return items
+
+
+def extract_function_instructions(asm_text: str, symbol: str) -> list[str]:
+    """Extract normalized machine instructions for an extern "C" symbol."""
+    items = extract_function_items(asm_text, symbol)
+    return [text for kind, text in items if kind == "insn"]
+
+
+def innermost_loop_sizes(items: list[tuple[str, str]]) -> list[int]:
+    """Instruction count of every innermost loop, found from backward branches."""
+    position = {text: i for i, (kind, text) in enumerate(items) if kind == "label"}
+    loops = set()
+    for i, (kind, text) in enumerate(items):
+        # x86 jumps start with j; Arm branches with b, cb or tb.
+        if kind == "insn" and re.match(r"(?:j|b|cb|tb)", text):
+            start = position.get(re.split(r"[\s,]+", text)[-1])
+            if start is not None and start < i:
+                loops.add((start, i))
+    innermost = [
+        (start, end)
+        for start, end in loops
+        if not any(
+            other != (start, end) and start <= other[0] and other[1] <= end
+            for other in loops
+        )
+    ]
+    return sorted(
+        sum(kind == "insn" for kind, _ in items[start : end + 1])
+        for start, end in innermost
+    )
+
+
+def count_calls(instructions: list[str]) -> int:
+    return sum(bool(re.match(r"(?:callq?|blr?)\s", insn)) for insn in instructions)
+
+
+def check_per_cell_overhead(asm_text: str, label: str, spacedim: str) -> bool:
+    """Compare what a kernel pair does per cell, ignoring once-per-box setup.
+
+    For a pair that allocates storage, total instruction count is dominated by
+    straight-line setup that differs between compilers and runs once per box.
+    The loops are what must cost nothing extra. Their number must match too: a
+    per-cell branch can stop vectorization, which leaves fewer, smaller loops.
+    One instruction of slack per loop covers scheduling.
+    """
+    raw = extract_function_items(asm_text, f"raw_{label}_kernel")
+    typed = extract_function_items(asm_text, f"typed_{label}_kernel")
+    raw_loops, typed_loops = innermost_loop_sizes(raw), innermost_loop_sizes(typed)
+    if not raw_loops or not typed_loops:
+        print(f"[{label}] Could not find the kernel loops", file=sys.stderr)
+        return False
+    raw_calls = count_calls([text for kind, text in raw if kind == "insn"])
+    typed_calls = count_calls([text for kind, text in typed if kind == "insn"])
+    same_loops = len(typed_loops) == len(raw_loops) and all(
+        typed_size <= raw_size + 1
+        for raw_size, typed_size in zip(raw_loops, typed_loops)
+    )
+    if not same_loops or typed_calls > raw_calls:
+        print(
+            f"[{label}] Typed kernel adds per-cell work or calls: loop sizes "
+            f"typed={typed_loops} vs raw={raw_loops}, calls typed={typed_calls} "
+            f"vs raw={raw_calls}",
+            file=sys.stderr,
+        )
+        return False
+    print(
+        f"zero-overhead check [{label}] passed ({spacedim}D): loop sizes "
+        f"raw={raw_loops}, typed={typed_loops}, calls raw={raw_calls}, "
+        f"typed={typed_calls}"
+    )
+    return True
 
 
 def main(argv: list[str]) -> int:
@@ -84,7 +151,6 @@ def main(argv: list[str]) -> int:
     pairs = [
         ("hydro_pressure", "raw_hydro_pressure_kernel", "typed_hydro_pressure_kernel"),
         ("flux_view", "raw_flux_view_kernel", "typed_flux_view_kernel"),
-        ("scratch", "raw_scratch_kernel", "typed_scratch_kernel"),
     ]
     for label, raw_sym, typed_sym in pairs:
         raw_insns = extract_function_instructions(asm_text, raw_sym)
@@ -122,7 +188,7 @@ def main(argv: list[str]) -> int:
             f"zero-overhead check [{label}] passed ({spacedim}D): "
             f"raw={len(raw_insns)} insns, typed={len(typed_insns)} insns, 0 wrapper calls"
         )
-    return 0
+    return 0 if check_per_cell_overhead(asm_text, "scratch", spacedim) else 1
 
 
 if __name__ == "__main__":

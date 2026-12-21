@@ -107,7 +107,9 @@ produced by iterating over the valid domain.
 
 All combinators and `derive_cells` wrap `amrex::ParallelFor` /
 `amrex::ReduceOps` directly and inline away under `-O2` (verified by
-`zero-overhead-codegen`).
+`zero-overhead-codegen`). For `derive_cells` the check compares the loops and
+the number of calls, not total instructions: the total is dominated by
+allocation setup that runs once per box and varies between compilers.
 
 ## Consequences
 
