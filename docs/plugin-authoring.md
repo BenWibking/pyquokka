@@ -204,10 +204,13 @@ parameters, and the read views and returning the largest stable timestep.
 
 ### Reading neighboring cells
 
-A read's Stencil is part of its view type, and a kernel names every cell it
-reads by a compile-time offset from the cell or face its loop is visiting. An
-offset outside the declared Stencil does not compile (see
-[ADR 0005](adr/0005-static-stencil-offsets.md)).
+A read's Stencil is part of its view type, and a kernel receives opaque cell or
+face tokens only from PyQuokka's bounded loop combinators (`for_each_cell`,
+`for_each_face`, `reduce_cells`). Every read names a compile-time offset from
+the visited token, so an offset outside the declared Stencil—or an attempt to
+forge a shifted index or write to raw integer coordinates—does not compile (see
+[ADR 0005](adr/0005-static-stencil-offsets.md) and
+[ADR 0007](adr/0007-bounded-loop-combinators.md)).
 
 ```cpp
 int transport_rhs(TransportReads const &reads, TransportFluxes const &fluxes) {
@@ -215,9 +218,8 @@ int transport_rhs(TransportReads const &reads, TransportFluxes const &fluxes) {
     constexpr pyquokka::Axis A = axis_tag.value;
     auto const density = reads.density;
     auto const flux = fluxes.density.template axis<A>();
-    amrex::ParallelFor(
-        flux.region(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-          auto const face = pyquokka::loop_face<A>(i, j, k);
+    pyquokka::for_each_face(
+        flux, [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
           auto const left = density.template neighbor<-1>(face);  // low side
           auto const right = density.template neighbor<0>(face);  // high side
           // density.template neighbor<1>(face) does not compile here: with a
@@ -231,9 +233,8 @@ int transport_rhs(TransportReads const &reads, TransportFluxes const &fluxes) {
 int heating_rhs(HeatingReads const &reads, HeatingSources const &sources) {
   auto const energy = reads.energy;
   auto const source = sources.energy;
-  amrex::ParallelFor(
-      source.region(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-        auto const cell = pyquokka::loop_cell(i, j, k);
+  pyquokka::for_each_cell(
+      source, [=] AMREX_GPU_DEVICE(pyquokka::LoopCell cell) noexcept {
         source.store(cell, heating_rate(energy.at(cell)));
       });
   return 0;
@@ -245,21 +246,22 @@ physics, returning a `FluxOf<Density>` and a `RateOf<Energy>`. Keep such
 functions free and host-callable so they can be property-tested directly (see
 [Testing physics operators](#testing-physics-operators)).
 
-- **`at<di, dj, dk>(cell)`** reads relative to an update cell from
-  `pyquokka::loop_cell(i, j, k)`. Each offset must lie in that axis's declared
-  range. `at(cell)` reads the cell itself.
+- **`at<di, dj, dk>(cell)`** reads relative to an update cell yielded by
+  `pyquokka::for_each_cell` or `pyquokka::reduce_cells<ReduceOp>`. Each offset
+  must lie in that axis's declared range. `at(cell)` reads the cell itself.
 - **`neighbor<n>(face)`** reads the cell at face index plus `n` along the face
-  normal, from `pyquokka::loop_face<A>(i, j, k)`. For a declared range
-  `[lower, upper]` the legal offsets are `lower` through `upper - 1`, because
-  the flux at a face updates the cells on both sides of it.
+  normal, from a `LoopFace<A>` yielded by `pyquokka::for_each_face`. For a
+  declared range `[lower, upper]` the legal offsets are `lower` through
+  `upper - 1`, because the flux at a face updates the cells on both sides of it.
 - **Declare the Stencil once.** The same constant appears in the view member
   type and in `read_field<Q, S>`; if they differ, the registration does not
   compile. Use `isotropic_stencil(r)` for the same reach on every axis, or
   `Stencil::cells({{lower, upper}, ...})` for per-axis ranges.
-- **Call `loop_cell` and `loop_face` once per iteration, on the unmodified loop
-  indices.** The check covers the offset, not the loop: passing shifted indices,
-  or looping over a box larger than the Task's update region, defeats it.
-  Debug-build contract auditing remains the check for those mistakes.
+- **Loop bounds are owned by the combinator.** `for_each_cell`,
+  `for_each_face`, and `reduce_cells` iterate strictly over the view's valid
+  update box or face box, and are the sole constructors of `LoopCell` and
+  `LoopFace<A>`. Debug-build contract auditing remains as independent defense
+  in depth.
 - **A run-time choice of offset** is written as a choice between statically
   checked reads. When the choice is loop-invariant, make it outside the loop
   (as the stock upwind operator does) so the loop still vectorizes.
