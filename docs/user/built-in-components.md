@@ -17,7 +17,7 @@ pyquokka components inspect org.pyquokka.hydro:euler_hllc --dimension 2
 First-order upwind scalar advection contributing a conservative face-centered
 Transport Flux.
 
-- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-1, 1]` (1 ghost cell).
 - **Exposed Fields:**
 
@@ -44,7 +44,7 @@ primitive-variable piecewise-linear (PLM) reconstruction with Quokka's default
 Sweby limiter and an HLLC Riemann solver. Contributes conservative face-centered
 Transport Fluxes for mass, momentum, and total energy.
 
-- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
 - **Exposed Fields:**
 
@@ -61,7 +61,7 @@ Transport Fluxes for mass, momentum, and total energy.
   | `gamma` | real | `5.0 / 3.0` | No | Adiabatic index (`gamma > 1`) |
   | `cfl` | real | `0.4` | Yes (`AFTER_COARSE_STEP`) | Must lie in `(0, 1]` |
 
-- **Current limitations:** Periodic boundaries only. Intentionally does not yet
+- **Current limitations:** Intentionally does not yet
   include Quokka's PPM reconstruction, dual-energy formalism, first-order flux
   correction (FOFC), timestep retry, passive scalars, physical boundary
   conditions, MHD, dust, or radiation coupling.
@@ -95,7 +95,7 @@ hydro = simulation.add(
 )
 ```
 
-- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
 - **Exposed Fields:** `.partial_densities` (a family Field with one scalar
   member per material, in mapping key order: mass of that material per total
@@ -116,7 +116,7 @@ hydro = simulation.add(
 - **Guarantees:** each material's mass is conserved to roundoff, and a contact
   between two materials at equal pressure, temperature and velocity stays so to
   roundoff (bit for bit at rest on one grid with HLLC).
-- **Current limitations:** Periodic boundaries only. HLLC adds less dissipation
+- **Current limitations:** HLLC adds less dissipation
   than LLF, so strong shocks and rarefactions into near-vacuum can leave the EOS
   domain without first-order fallback, and grid-aligned shocks can grow
   carbuncles in 2D; `_llf` smears contacts, even at rest. Materials in one cell
