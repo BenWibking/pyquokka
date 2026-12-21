@@ -6,7 +6,10 @@
 // block adds exactly one read that the stencil does not allow and must be
 // rejected with the diagnostic named in check_stencil_offsets.py.
 #include <pyquokka/physics/hydro.hpp>
+#include <pyquokka/resolved_view.hpp>
+#if defined(CASE_BINDING_STENCIL_MISMATCH)
 #include <pyquokka/source/v1/plugin.hpp>
+#endif
 
 namespace {
 
@@ -85,9 +88,19 @@ amrex::Real rejected(PointView const &view) {
 amrex::Real rejected(PointView const &view) {
   return view.neighbor<0>(pyquokka::loop_face<Axis::x>(0, 0, 0)).raw();
 }
-#elif defined(CASE_RAW_INTEGER_INDEX)
-// The unchecked integer accessor must stay removed.
-amrex::Real rejected(WideView const &view) { return view.at(0, 0, 0).raw(); }
+#elif defined(CASE_INVALID_STENCIL_RANGE)
+// An active axis range that excludes 0 is rejected at view instantiation.
+using BadRangeView = CellReadView<Density, Stencil::cells({{1, 2}})>;
+amrex::Real rejected(BadRangeView const &view) {
+  return view.at<1>(pyquokka::loop_cell(0, 0, 0)).raw();
+}
+#elif defined(CASE_INACTIVE_AXIS_STENCIL)
+// Stencil::isotropic(1) defaults to dims=3, so inactive axes are non-zero in
+// 1D and 2D builds.
+using InactiveAxisView = CellReadView<Density, Stencil::isotropic(1)>;
+amrex::Real rejected(InactiveAxisView const &view) {
+  return view.at(pyquokka::loop_cell(0, 0, 0)).raw();
+}
 #elif defined(CASE_BINDING_STENCIL_MISMATCH)
 // The view struct declares one stencil and the Task contract another.
 struct Views {

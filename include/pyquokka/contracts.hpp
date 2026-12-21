@@ -175,6 +175,22 @@ struct Stencil {
     return high;
   }
 
+  // True when every active axis includes 0 (lower <= 0 <= upper) and every
+  // inactive axis is zero. Matches validate_component_task in the compiler.
+  [[nodiscard]] constexpr bool valid_for_dimension(int dims) const noexcept {
+    for (int axis = 0; axis < 3; ++axis) {
+      auto const &range = axes[static_cast<std::size_t>(axis)];
+      if (axis < dims) {
+        if (range.lower > 0 || range.upper < 0) {
+          return false;
+        }
+      } else if (range.lower != 0 || range.upper != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // True when a kernel visiting an update cell may read the cell displaced
   // by (di, dj, dk) from it.
   [[nodiscard]] constexpr bool contains_cell_offset(int di, int dj,
@@ -187,14 +203,15 @@ struct Stencil {
   // True when a kernel visiting a face normal to `axis` may read the cell at
   // (face index + normal) along that axis. Face f separates cells f - 1 and f
   // and its flux updates both, so a read must lie inside the declared range of
-  // each: lower <= normal and normal + 1 <= upper.
+  // each: lower <= normal and normal + 1 <= upper (written normal < upper to
+  // avoid signed overflow).
   [[nodiscard]] constexpr bool contains_face_offset(int axis,
                                                     int normal) const noexcept {
     if (axis < 0 || axis >= 3) {
       return false;
     }
     auto const &range = axes[static_cast<std::size_t>(axis)];
-    return range.lower <= normal && normal + 1 <= range.upper;
+    return range.lower <= normal && normal < range.upper;
   }
 
   [[nodiscard]] constexpr bool is_zero(int dims = 3) const noexcept {

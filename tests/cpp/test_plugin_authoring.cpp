@@ -114,14 +114,32 @@ static_assert(!std::is_convertible_v<pyquokka::LoopFace<pyquokka::Axis::x>,
                                      pyquokka::LoopCell>);
 static_assert(!std::is_convertible_v<pyquokka::LoopFace<pyquokka::Axis::x>,
                                      pyquokka::LoopFace<pyquokka::Axis::y>>);
-static_assert(
-    std::is_invocable_v<decltype(&EnergyRateView::store),
-                        EnergyRateView const &, int, int, int,
-                        pyquokka::RateOf<pyquokka::hydro::TotalEnergy> const &>);
-static_assert(
-    !std::is_invocable_v<decltype(&EnergyRateView::store),
-                         EnergyRateView const &, int, int, int,
-                         pyquokka::RateOf<pyquokka::hydro::Density> const &>);
+// The unchecked integer accessor must stay removed from CellReadView.
+template <typename View>
+concept HasRawIntegerAt = requires(View const &view) {
+  view.at(0, 0, 0);
+};
+static_assert(!HasRawIntegerAt<pyquokka::CellReadView<
+                  pyquokka::hydro::Density,
+                  pyquokka::plugin::isotropic_stencil(2)>>);
+static_assert(!HasRawIntegerAt<pyquokka::CellReadView<pyquokka::hydro::Density>>);
+template <typename View, typename Cell, typename Rate>
+concept StoresAtCell =
+    requires(View const &view, Cell cell, Rate const &rate) {
+      view.store(cell, rate);
+    };
+static_assert(StoresAtInts<EnergyRateView,
+                           pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>);
+static_assert(!StoresAtInts<EnergyRateView,
+                            pyquokka::RateOf<pyquokka::hydro::Density>>);
+static_assert(StoresAtCell<EnergyRateView, pyquokka::LoopCell,
+                           pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>);
+static_assert(!StoresAtCell<EnergyRateView, pyquokka::LoopCell,
+                            pyquokka::RateOf<pyquokka::hydro::Density>>);
+// A face index cannot store into a cell-centered rate view.
+static_assert(!StoresAtCell<EnergyRateView,
+                            pyquokka::LoopFace<pyquokka::Axis::x>,
+                            pyquokka::RateOf<pyquokka::hydro::TotalEnergy>>);
 
 static_assert(!std::is_same_v<pyquokka::AbsoluteTime, pyquokka::Duration>);
 static_assert(
@@ -195,6 +213,12 @@ struct TestTypedStateViews {
 
 // Offsets inside the declared stencil are usable; the rejected cases are
 // compile-fail tests in tests/cpp/stencil_offset_cases.cpp.
+static_assert(test_anisotropic_stencil.valid_for_dimension(AMREX_SPACEDIM));
+static_assert(pyquokka::Stencil::zero().valid_for_dimension(AMREX_SPACEDIM));
+static_assert(!pyquokka::Stencil::cells({{1, 2}}).valid_for_dimension(1));
+static_assert(!pyquokka::Stencil::cells({{-2, -1}}).valid_for_dimension(1));
+static_assert(!pyquokka::Stencil::isotropic(1, 2).valid_for_dimension(1));
+static_assert(!pyquokka::Stencil::isotropic(1, 3).valid_for_dimension(2));
 static_assert(test_anisotropic_stencil.contains_cell_offset(-2, 0, 0));
 static_assert(test_anisotropic_stencil.contains_cell_offset(2, 0, 0));
 static_assert(!test_anisotropic_stencil.contains_cell_offset(3, 0, 0));
@@ -203,6 +227,8 @@ static_assert(test_anisotropic_stencil.contains_face_offset(0, -2));
 static_assert(test_anisotropic_stencil.contains_face_offset(0, 1));
 static_assert(!test_anisotropic_stencil.contains_face_offset(0, 2));
 static_assert(!test_anisotropic_stencil.contains_face_offset(0, -3));
+static_assert(!test_anisotropic_stencil.contains_face_offset(
+    0, std::numeric_limits<int>::max()));
 static_assert(!pyquokka::Stencil::zero().contains_face_offset(0, 0));
 static_assert(!pyquokka::Stencil::zero().contains_face_offset(0, -1));
 static_assert(pyquokka::Stencil::zero().contains_cell_offset(0, 0, 0));
@@ -356,10 +382,11 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
             assert(std::abs(prim.pressure - 2.0) < 1e-12);
             auto const flux = pyquokka::hydro::euler_hllc_flux(
                 prim, prim, gamma, pyquokka::Axis::x);
-            flux_views.density.axis<pyquokka::Axis::x>().store(1, 0, 0,
+            auto const xface = pyquokka::loop_face<pyquokka::Axis::x>(1, 0, 0);
+            flux_views.density.axis<pyquokka::Axis::x>().store(xface,
                                                                flux.mass);
             source_views.total_energy.store(
-                1, 0, 0,
+                cell,
                 pyquokka::RateOf<pyquokka::hydro::TotalEnergy>::from_raw(
                     -0.25));
             return 0;
@@ -390,6 +417,50 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
           invocation, total_energy);
   assert(rho_view.valid_box(1) == amrex::grow(cell_box, -1));
   assert(rho_view.valid_box(isotropic_stencil(1)) == amrex::grow(cell_box, -1));
+  assert(rho_view.valid_box() == cell_box);
+
+  // Verify displaced cell and face reads on spatially varying data so a sign
+  // or axis mistake in CellReadView::at / neighbor cannot pass unnoticed.
+  {
+    amrex::Box const offset_box(amrex::IntVect(AMREX_D_DECL(0, 0, 0)),
+                                amrex::IntVect(AMREX_D_DECL(4, 4, 4)));
+    amrex::FArrayBox varying_fab(offset_box, 1);
+    auto const arr = varying_fab.array();
+    auto const encode = [](int i, int j, int k) noexcept -> amrex::Real {
+      return 100.0 * static_cast<amrex::Real>(i) +
+             10.0 * static_cast<amrex::Real>(j) +
+             static_cast<amrex::Real>(k) + 1.0;
+    };
+    amrex::LoopOnCpu(offset_box, [&](int i, int j, int k) noexcept {
+      arr(i, j, k, 0) = encode(i, j, k);
+    });
+    pyquokka::CellReadView<pyquokka::hydro::Density, test_anisotropic_stencil>
+        const varying_view(pyquokka::RealCellReadView(
+            offset_box, varying_fab.const_array(), 1));
+    assert(varying_view.valid_box() ==
+           varying_view.valid_box(test_anisotropic_stencil));
+    constexpr int j0 = AMREX_SPACEDIM >= 2 ? 2 : 0;
+    auto const center = pyquokka::loop_cell(2, j0, 0);
+    assert(varying_view.at<-2>(center).raw() == encode(0, j0, 0));
+    assert(varying_view.at<-1>(center).raw() == encode(1, j0, 0));
+    assert(varying_view.at(center).raw() == encode(2, j0, 0));
+    assert(varying_view.at<1>(center).raw() == encode(3, j0, 0));
+    assert(varying_view.at<2>(center).raw() == encode(4, j0, 0));
+    auto const xface = pyquokka::loop_face<pyquokka::Axis::x>(2, j0, 0);
+    assert(varying_view.neighbor<-2>(xface).raw() == encode(0, j0, 0));
+    assert(varying_view.neighbor<-1>(xface).raw() == encode(1, j0, 0));
+    assert(varying_view.neighbor<0>(xface).raw() == encode(2, j0, 0));
+    assert(varying_view.neighbor<1>(xface).raw() == encode(3, j0, 0));
+#if AMREX_SPACEDIM >= 2
+    assert((varying_view.at<0, -1>(center).raw() == encode(2, j0 - 1, 0)));
+    assert((varying_view.at<0, 1>(center).raw() == encode(2, j0 + 1, 0)));
+    assert((varying_view.at<-2, 1>(center).raw() == encode(0, j0 + 1, 0)));
+    assert((varying_view.at<2, -1>(center).raw() == encode(4, j0 - 1, 0)));
+    auto const yface = pyquokka::loop_face<pyquokka::Axis::y>(2, j0, 0);
+    assert(varying_view.neighbor<-1>(yface).raw() == encode(2, j0 - 1, 0));
+    assert(varying_view.neighbor<0>(yface).raw() == encode(2, j0, 0));
+#endif
+  }
 
   // Kinetic energy exceeds total energy -> invalid internal energy recovery.
   etot_fab.setVal<amrex::RunOn::Host>(0.5);
