@@ -63,7 +63,7 @@ than mutating mesh or particle state directly:
    - `FollowCarrier<FamilyTag>` — applies the declared `CarryPolicy` (for
      example, proportional to transferred mass) across every runtime-selected
      member of a carried scalar family (combining with
-     [ADR 0007](0007-runtime-cardinality-effect-completeness.md));
+     [ADR 0010](0010-runtime-cardinality-effect-completeness.md));
    - `PhysicalSource<Q>` — explicitly records non-conservative physical
      injection or loss (such as radiative cooling or supernova thermal energy)
      separately from conservative transfers, requiring explicit
