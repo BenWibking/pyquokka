@@ -1,4 +1,4 @@
-# ADR 0007: Runtime-cardinality effect completeness with indexed family combinators
+# ADR 0010: Runtime-cardinality effect completeness with indexed family combinators
 
 ## Status
 
@@ -44,7 +44,7 @@ so kernels supply every family member by construction:
 2. **Opaque family member tokens (`FamilyIndex<FamilyTag>`).**
    Each family defines an opaque index token (`FamilyIndex<FamilyTag>`) with no
    public constructor and no integer arithmetic, analogous to `LoopCell` and
-   `LoopFace<A>` in [ADR 0006](0006-bounded-loop-combinators.md). A kernel
+   `LoopFace<A>` in [ADR 0007](0007-bounded-loop-combinators.md). A kernel
    cannot index family slot `m` with a raw `int`.
 3. **Total family effect combinators instead of raw mutable spans.**
    Family output views (`FamilyFaceFluxView<Q, FamilyTag, A>`,
