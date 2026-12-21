@@ -51,9 +51,10 @@ and constitutive boundaries. Equal scalar representations do not make two
 Canonical Physical Quantities interchangeable.
 
 **Lifecycle Predicate**
-: A plan-visible fact that must hold before an operation may execute or that an
-operation establishes, such as `GhostsValid`, `CandidateValidated`,
-`HierarchySynchronized`, or `CommittedStepStart`.
+: A plan-visible fact, tracked per level or per coarse-fine interface, that an
+operation requires, forbids, establishes or invalidates. The four are
+`GhostsValid`, `CandidateValidated`, `FluxDebtLive` and `AverageDownPending`.
+Every Lifecycle Predicate recorded in a plan was enforced when it was compiled.
 
 **Hierarchy Epoch**
 : The identity of one hierarchy layout and ownership generation. Regridding

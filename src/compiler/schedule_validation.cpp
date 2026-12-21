@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pyquokka::compiler::detail {
@@ -141,6 +142,32 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
 
 } // namespace
 
+bool operator_contributes_flux(
+    std::vector<ComponentInstance> const &instances) {
+  return std::any_of(
+      instances.begin(), instances.end(), [](auto const &instance) {
+        return instance.contract.kind == "operator" &&
+               std::any_of(instance.contract.tasks.begin(),
+                           instance.contract.tasks.end(), [](auto const &task) {
+                             return !task.flux_contributions.empty();
+                           });
+      });
+}
+
+void record_lifecycle_facts(std::vector<ResolvedNode> &nodes,
+                            std::vector<ComponentInstance> const &instances,
+                            MeshConfiguration const &mesh) {
+  bool const flux = operator_contributes_flux(instances);
+  for (auto &node : nodes) {
+    auto record =
+        record_lifecycle(lifecycle_rules(), node, mesh.max_level, flux);
+    node.requires_predicates = std::move(record.requires_facts);
+    node.forbids_predicates = std::move(record.forbids_facts);
+    node.establishes_predicates = std::move(record.establishes_facts);
+    node.invalidates_predicates = std::move(record.invalidates_facts);
+  }
+}
+
 void validate_schedule(std::vector<ResolvedNode> const &nodes,
                        std::vector<ComponentInstance> const &instances,
                        MeshConfiguration const &mesh) {
@@ -162,13 +189,7 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
     }
   }
   bool const operator_contributes_flux =
-      std::any_of(instances.begin(), instances.end(), [](auto const &instance) {
-        return instance.contract.kind == "operator" &&
-               std::any_of(instance.contract.tasks.begin(),
-                           instance.contract.tasks.end(), [](auto const &task) {
-                             return !task.flux_contributions.empty();
-                           });
-      });
+      detail::operator_contributes_flux(instances);
 
   validate_stage_sequences(nodes);
   validate_subcycles(nodes, mesh);

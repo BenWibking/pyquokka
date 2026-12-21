@@ -15,6 +15,9 @@ CompiledPlan compile(CompileInput const &input) {
       detail::plan_storage(input.components, validated.fields, input.dimension);
   detail::validate_schedule(input.integrator_nodes, input.components,
                             input.mesh);
+  // The plan records the lifecycle facts that were just enforced.
+  auto nodes = input.integrator_nodes;
+  detail::record_lifecycle_facts(nodes, input.components, input.mesh);
 
   Value::Array semantic_components;
   std::vector<Value::Object> component_records;
@@ -114,14 +117,13 @@ CompiledPlan compile(CompileInput const &input) {
                         input.mesh,
                         std::move(component_records),
                         std::move(field_records),
-                        input.integrator_nodes,
+                        nodes,
                         std::move(safe_points),
                         input.compiled_components};
   ExecutionPlan execution{0, input.mesh, std::move(storage),
                           std::move(runtime_parameters)};
   execution.bound_nodes =
-      bind_nodes(input.integrator_nodes, input.components, execution.storage,
-                 input.dimension);
+      bind_nodes(nodes, input.components, execution.storage, input.dimension);
   return CompiledPlan{SemanticGraph{std::move(semantic)}, std::move(resolved),
                       std::move(execution)};
 }

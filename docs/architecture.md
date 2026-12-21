@@ -30,11 +30,12 @@ C++ validates and lowers that request through three deterministic forms:
 2. **Resolved Graph** — versioned logical Resources, coarse-grained AMR
    operations such as `FillPatch`, `Advance`, `Reflux`, and `AverageDown`, and
    plan-visible **Lifecycle Predicates** (`GhostsValid`, `CandidateValidated`,
-   `HierarchySynchronized`, `CommittedStepStart`).
+   `FluxDebtLive`, `AverageDownPending`).
 3. **Execution Plan** — the authoritative runtime input containing the mesh,
    packed Field slices, inferred per-axis ghost widths (`ghost_axes`), typed
    parameters, bound invocations, subcycle loops, concrete time and timestep
-   bindings, and each node's `requires_predicates` / `establishes_predicates`.
+   bindings, and each node's `requires_predicates`, `forbids_predicates`,
+   `establishes_predicates` and `invalidates_predicates`.
 
 All three forms, canonical JSON serialization, and plan SHA-256 hashing are C++
 value types exposed to Python as read-only inspection objects (via
@@ -99,22 +100,27 @@ The compiler enforces three additional rules on Local Sources:
 
 The compiler also validates structured field metadata, per-resource per-axis
 `Stencil`s (lowered into per-axis `ghost_axes`), and plan-visible **Lifecycle
-Predicates** (`GhostsValid`, `CandidateValidated`, `HierarchySynchronized`,
-`CommittedStepStart`) across every node in the schedule.
+Predicates** (`GhostsValid`, `CandidateValidated`, `FluxDebtLive`,
+`AverageDownPending`) across every node in the schedule.
 
-Lifecycle rules live in one table, `src/compiler/lifecycle_rules.cpp`. Each row
+Lifecycle rules live in one table, `src/compiler/lifecycle_rules.cpp`
+([ADR 0004](adr/0004-plan-records-enforced-lifecycle-facts.md)). Each row
 names an operation and stage position and lists the facts it needs, forbids,
-sets and clears. A generic loop enforces the rows, builds each failure message
-from the row, and generates the node's `requires_predicates` /
-`establishes_predicates` from the same rows. A new lifecycle rule is a new row.
-Four facts are tracked per level or per coarse-fine interface (`GhostsValid`,
-`CandidateValidated`, `FluxDebtLive`, `AverageDownPending`). The other recorded
-names, including `HierarchySynchronized` and `CommittedStepStart`, are labels:
-the plan records them but no state backs them. Some enforced terms, and all
-forbids and clears, are not recorded in the plan. Changing which terms are
-recorded changes the canonical Execution Plan and restart identity. Subcycle
-nesting, stage coefficients, required nodes and control-node ordering are
-structural checks and remain code in `src/compiler/schedule_validation.cpp`.
+sets and clears. A generic loop enforces the rows and builds each failure
+message from the row. A new lifecycle rule is a new row.
+
+The plan records exactly what was enforced. Each node carries four lists,
+`requires`, `forbids`, `establishes` and `invalidates`, generated from the rows
+that applied to it and resolved to concrete levels, for example
+`GhostsValid(level=1)` or `FluxDebtLive(level=0..2)`. Flux rows are recorded
+only when an operator contributes a flux. A synchronized hierarchy is not a
+separate predicate: it is the `forbids` list on `Diagnostics` and
+`OptionalCheckpoint`. Editing the table therefore changes the canonical
+Execution Plan and restart identity.
+
+Subcycle nesting, stage coefficients, required nodes, control-node ordering
+and level domains are structural checks. They are enforced but are not
+Lifecycle Predicates and are not recorded on nodes.
 
 The v1 interface does not yet schedule transient preparation Fields, so nonlocal
 source preparation is outside the Local Source callback. The compiler also

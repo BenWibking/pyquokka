@@ -15,27 +15,16 @@
 
 namespace pyquokka::compiler::detail {
 
-// Tracked facts are one bit per level (or per coarse-fine interface) and are
-// enforced by apply_lifecycle_rules. Label facts carry no state: they are
-// names the canonical Execution Plan has always recorded, kept so the plan
-// text, plan hash and restart identity do not change. A label on a row is a
-// declaration, not a check.
+// Every fact is one bit per level, or per coarse-fine interface, and every
+// term in the table is enforced by apply_lifecycle_rules. The plan records the
+// same terms, so there are no names in the plan without a check behind them.
 enum class Fact {
-  // Tracked per level, 0..max_level.
+  // Per level, 0..max_level.
   GhostsValid,
   CandidateValidated,
-  // Tracked per interface below a fine level, 0..max_level-1.
+  // Per interface below a fine level, 0..max_level-1.
   FluxDebtLive,
   AverageDownPending,
-  // Labels.
-  StageReady,
-  HierarchySynchronized,
-  CommittedStepStart,
-  HierarchyEpochCurrent,
-  FluxRegisterZeroed,
-  CommittedSubstep,
-  FluxCorrected,
-  InterfaceSynchronized,
 };
 
 // Which levels a term addresses, relative to the node's level. A missing node
@@ -47,17 +36,14 @@ enum class At {
   self_and_finer,
   every_level,
   every_fine_level,
-  hierarchy, // no level argument; only meaningful for label facts
 };
 
 // Stage position of an Advance. Operations without stages match only `always`.
 // An Advance without stage metadata counts as both first and last stage.
 enum class When {
   always,
-  first_stage,       // stage_index <= 0
-  later_stage,       // stage_index > 0
-  last_stage,        // no later stage in this method
-  before_last_stage, // a later stage follows
+  first_stage, // stage_index <= 0
+  last_stage,  // no later stage in this method
 };
 
 // Levels the operation may be scheduled on. A node outside its row's domain
@@ -74,16 +60,9 @@ enum class Levels {
 // contributes a face flux. Without one, no flux debt ever exists.
 enum class Guard { none, flux_contributed };
 
-// Whether a term appears in the plan's requires/establishes strings. Only
-// needs and sets can be recorded; the plan format has no slot for forbids or
-// clears. Terms marked `unrecorded` are enforced but were never part of the
-// plan text.
-enum class Record { in_plan, unrecorded };
-
 struct Term {
   Fact fact;
   At at;
-  Record record = Record::in_plan;
 };
 
 struct Terms {
@@ -120,7 +99,6 @@ struct Rule {
 
 [[nodiscard]] std::span<Rule const> lifecycle_rules();
 [[nodiscard]] const char *fact_name(Fact fact);
-[[nodiscard]] bool fact_is_tracked(Fact fact);
 
 // Walks `nodes` once and throws GraphFailure at the first node whose row
 // domain, needs or forbids do not hold. Guarantees: the accept/reject decision
@@ -133,12 +111,20 @@ void apply_lifecycle_rules(std::span<Rule const> rules,
                            std::vector<ResolvedNode> const &nodes,
                            int max_level, bool operator_contributes_flux);
 
-// The plan-visible strings for one node, generated from the rows that match
-// its operation and stage position. Guards and level domains are ignored here:
-// the plan records the rule as declared.
-[[nodiscard]] std::vector<std::string>
-recorded_requires(std::span<Rule const> rules, ResolvedNode const &node);
-[[nodiscard]] std::vector<std::string>
-recorded_establishes(std::span<Rule const> rules, ResolvedNode const &node);
+// What the plan records for one node: the terms of every row that applies to
+// it, resolved to concrete levels with the same matching, guard and target
+// logic the interpreter uses. Text is "Fact(level=L)" or "Fact(level=A..B)".
+// A term whose target does not exist on this hierarchy is omitted.
+struct LifecycleRecord {
+  std::vector<std::string> requires_facts;
+  std::vector<std::string> forbids_facts;
+  std::vector<std::string> establishes_facts;
+  std::vector<std::string> invalidates_facts;
+};
+
+[[nodiscard]] LifecycleRecord record_lifecycle(std::span<Rule const> rules,
+                                               ResolvedNode const &node,
+                                               int max_level,
+                                               bool operator_contributes_flux);
 
 } // namespace pyquokka::compiler::detail

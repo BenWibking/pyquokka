@@ -367,10 +367,16 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
       .def_prop_ro("contributes",
                    [](ResolvedNode const &) { return nb::tuple(); })
       .def_prop_ro("requires", [](ResolvedNode const &value) {
-        return vector_to_tuple(value.required_predicates());
+        return vector_to_tuple(value.requires_predicates);
+      })
+      .def_prop_ro("forbids", [](ResolvedNode const &value) {
+        return vector_to_tuple(value.forbids_predicates);
       })
       .def_prop_ro("establishes", [](ResolvedNode const &value) {
-        return vector_to_tuple(value.established_predicates());
+        return vector_to_tuple(value.establishes_predicates);
+      })
+      .def_prop_ro("invalidates", [](ResolvedNode const &value) {
+        return vector_to_tuple(value.invalidates_predicates);
       })
       .def_prop_ro("produces", [](ResolvedNode const &value) {
         return nb::cast(value.logical_creates());
@@ -504,9 +510,17 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
                    [](pyquokka::compiler::BoundNode const &value) {
                      return vector_to_tuple(value.requires_predicates);
                    })
+      .def_prop_ro("forbids_predicates",
+                   [](pyquokka::compiler::BoundNode const &value) {
+                     return vector_to_tuple(value.forbids_predicates);
+                   })
       .def_prop_ro("establishes_predicates",
                    [](pyquokka::compiler::BoundNode const &value) {
                      return vector_to_tuple(value.establishes_predicates);
+                   })
+      .def_prop_ro("invalidates_predicates",
+                   [](pyquokka::compiler::BoundNode const &value) {
+                     return vector_to_tuple(value.invalidates_predicates);
                    })
       .def_prop_ro(
           "time_offset",

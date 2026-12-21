@@ -10,8 +10,10 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,11 +22,11 @@ using namespace pyquokka::compiler;
 using namespace pyquokka::compiler::detail;
 
 // ---------------------------------------------------------------------------
-// Frozen reference. These four functions are the pre-table implementation,
-// copied from schedule_validation.cpp and canonical.cpp at commit ded5289 with
-// only their names changed. They are the independent oracle for this file. Do
-// not edit them to follow the table. When a lifecycle rule is changed on
-// purpose, replace the affected comparison with a test of the new rule.
+// Frozen reference. These two functions are the pre-table validators, copied
+// from schedule_validation.cpp at commit ded5289 with only their names
+// changed. They are the independent oracle for this file. Do not edit them to
+// follow the table. When a lifecycle rule is changed on purpose, replace the
+// affected comparison with a test of the new rule.
 // ---------------------------------------------------------------------------
 
 void reference_synchronization_debt(std::vector<ResolvedNode> const &nodes,
@@ -181,77 +183,6 @@ void reference_lifecycle_predicates(std::vector<ResolvedNode> const &nodes,
       break;
     }
   }
-}
-
-std::vector<std::string> reference_requires(ResolvedNode const &node) {
-  int const lvl = node.level.value_or(0);
-  int const stage_index = node.stage_index;
-  switch (node.op) {
-  case NodeOp::FillPatch:
-    return {"CandidateValidated(level=" + std::to_string(lvl - 1) + ")"};
-  case NodeOp::Advance:
-    if (stage_index <= 0) {
-      return {"GhostsValid(level=" + std::to_string(lvl) + ")"};
-    }
-    return {"StageReady(level=" + std::to_string(lvl) +
-            ",stage=" + std::to_string(stage_index) + ")"};
-  case NodeOp::CommitFineSubstep:
-    return {"CandidateValidated(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Reflux:
-    return {"FluxDebtLive(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Diagnostics:
-  case NodeOp::OptionalCheckpoint:
-  case NodeOp::CommitCoarseStep:
-    return {"CandidateValidated(level=0)", "HierarchySynchronized"};
-  case NodeOp::SteeringSafePoint:
-    return {"HierarchySynchronized"};
-  case NodeOp::BeginCoarseStep:
-  case NodeOp::MaybeRegrid:
-  case NodeOp::ZeroFluxRegister:
-  case NodeOp::FillGhosts:
-  case NodeOp::AverageDown:
-  case NodeOp::BeginSubcycle:
-  case NodeOp::EndSubcycle:
-    return {};
-  }
-  return {};
-}
-
-std::vector<std::string> reference_establishes(ResolvedNode const &node) {
-  int const lvl = node.level.value_or(0);
-  int const stage_index = node.stage_index;
-  int const stage_count = node.stage_count;
-  switch (node.op) {
-  case NodeOp::BeginCoarseStep:
-  case NodeOp::CommitCoarseStep:
-    return {"CommittedStepStart(level=0)"};
-  case NodeOp::MaybeRegrid:
-    return {"HierarchyEpochCurrent(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::ZeroFluxRegister:
-    return {"FluxRegisterZeroed(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::FillGhosts:
-  case NodeOp::FillPatch:
-    return {"GhostsValid(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Advance:
-    if (stage_index < 0 || stage_count <= 1 || stage_index + 1 >= stage_count) {
-      return {"CandidateValidated(level=" + std::to_string(lvl) + ")"};
-    }
-    return {"StageReady(level=" + std::to_string(lvl) +
-            ",stage=" + std::to_string(stage_index + 1) + ")"};
-  case NodeOp::CommitFineSubstep:
-    return {"CommittedSubstep(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Reflux:
-    return {"FluxCorrected(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::AverageDown:
-    return {"InterfaceSynchronized(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Diagnostics:
-  case NodeOp::SteeringSafePoint:
-  case NodeOp::OptionalCheckpoint:
-  case NodeOp::BeginSubcycle:
-  case NodeOp::EndSubcycle:
-    return {};
-  }
-  return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -510,26 +441,148 @@ std::vector<Sample> make_corpus() {
   return corpus;
 }
 
-// The recorded strings must equal the old switch for every operation, level
-// and stage position, including nodes no valid plan contains. A wrong label,
-// a wrong level offset, a wrong stage number or a reordered term fails here.
-void test_recorded_strings_match_reference() {
-  for (NodeOp op : all_ops) {
-    for (int level = -1; level <= 4; ++level) {
-      for (int stage_count = 0; stage_count <= 4; ++stage_count) {
-        for (int stage_index = -1; stage_index <= 4; ++stage_index) {
-          ResolvedNode node(0, op);
-          if (level >= 0) {
-            node.level = level;
-          }
-          node.stage_index = stage_index;
-          node.stage_count = stage_count;
-          assert(node.required_predicates() == reference_requires(node));
-          assert(node.established_predicates() == reference_establishes(node));
+// Replays a schedule from the recorded strings alone, the way a reader of the
+// plan would: requires must be present, forbids absent, then invalidates are
+// removed and establishes added. It parses the text, so it shares no code with
+// the interpreter beyond record_lifecycle itself.
+bool replay_accepts(Sample const &sample) {
+  std::set<std::pair<std::string, int>> held;
+  auto each = [](std::vector<std::string> const &texts, auto const &visit) {
+    for (auto const &text : texts) {
+      auto const open = text.find("(level=");
+      assert(open != std::string::npos && text.back() == ')');
+      std::string const name = text.substr(0, open);
+      std::string const range = text.substr(open + 7, text.size() - open - 8);
+      auto const dots = range.find("..");
+      int const lower = std::stoi(range.substr(0, dots));
+      int const upper =
+          dots == std::string::npos ? lower : std::stoi(range.substr(dots + 2));
+      assert(lower <= upper);
+      for (int level = lower; level <= upper; ++level) {
+        if (!visit(std::pair<std::string, int>(name, level))) {
+          return false;
         }
       }
     }
+    return true;
+  };
+  for (auto const &node : sample.nodes) {
+    auto const record = record_lifecycle(lifecycle_rules(), node,
+                                         sample.max_level, sample.flux);
+    if (!each(record.requires_facts,
+              [&](auto const &fact) { return held.contains(fact); }) ||
+        !each(record.forbids_facts,
+              [&](auto const &fact) { return !held.contains(fact); })) {
+      return false;
+    }
+    each(record.invalidates_facts, [&](auto const &fact) {
+      held.erase(fact);
+      return true;
+    });
+    each(record.establishes_facts, [&](auto const &fact) {
+      held.insert(fact);
+      return true;
+    });
   }
+  return true;
+}
+
+// The plan must record exactly what is enforced. If it does, the recorded
+// strings alone decide a schedule the same way the reference validators do. A
+// term that is enforced but not recorded, recorded but not enforced, recorded
+// at the wrong level, or recorded when its guard is off fails here.
+void test_recorded_facts_reproduce_decisions(
+    std::vector<Sample> const &corpus, std::vector<bool> const &expected) {
+  // Level-domain failures are not facts and are not recorded, so on arbitrary
+  // input the record can only be checked one way.
+  for (std::size_t i = 0; i < corpus.size(); ++i) {
+    if (expected[i] && !replay_accepts(corpus[i])) {
+      std::cerr << "recorded facts reject an accepted schedule: "
+                << describe(corpus[i]) << "\n";
+      assert(false && "recorded facts are stricter than enforcement");
+    }
+  }
+  // Reordering, deleting or repeating the nodes of a stock schedule keeps
+  // every node inside its level domain, so there the two must agree exactly.
+  std::mt19937_64 rng(0x2545f4914f6cdd1dULL);
+  auto below = [&](std::size_t bound) {
+    return static_cast<std::size_t>(rng() % bound);
+  };
+  std::size_t accepted = 0;
+  std::size_t total = 0;
+  for (int trial = 0; trial < 40000; ++trial) {
+    Sample sample;
+    sample.max_level = static_cast<int>(below(4));
+    sample.flux = below(4) != 0;
+    sample.nodes =
+        valid_schedule(sample.max_level, 1 + static_cast<int>(below(3)));
+    auto &nodes = sample.nodes;
+    for (std::size_t edits = below(3); edits > 0 && nodes.size() > 1; --edits) {
+      auto const at = below(nodes.size());
+      auto const where = nodes.begin() + static_cast<std::ptrdiff_t>(at);
+      switch (below(3)) {
+      case 0:
+        nodes.erase(where);
+        break;
+      case 1:
+        std::swap(nodes[at], nodes[below(nodes.size())]);
+        break;
+      default:
+        nodes.insert(where, nodes[at]);
+        break;
+      }
+    }
+    nodes.erase(nodes.begin() +
+                    static_cast<std::ptrdiff_t>(1 + below(nodes.size())),
+                nodes.end());
+    bool const reference = reference_accepts(sample);
+    if (replay_accepts(sample) != reference) {
+      std::cerr << "recorded facts disagree (reference "
+                << (reference ? "accepts" : "rejects")
+                << "): " << describe(sample) << "\n";
+      assert(false && "the plan does not record what is enforced");
+    }
+    accepted += reference ? 1 : 0;
+    ++total;
+  }
+  assert(accepted > total / 20);
+  assert(total - accepted > total / 20);
+}
+
+// Range terms are recorded with the concrete levels they cover, and a term
+// whose target does not exist is left out.
+void test_recorded_text() {
+  auto const begin = record_lifecycle(
+      lifecycle_rules(), make(NodeOp::BeginCoarseStep, 0), 3, true);
+  assert((begin.invalidates_facts ==
+          std::vector<std::string>{"GhostsValid(level=0..3)",
+                                   "CandidateValidated(level=0..3)"}));
+  auto const diagnostics = record_lifecycle(
+      lifecycle_rules(), make(NodeOp::Diagnostics, std::nullopt), 2, true);
+  assert((diagnostics.requires_facts ==
+          std::vector<std::string>{"CandidateValidated(level=0)"}));
+  assert((diagnostics.forbids_facts ==
+          std::vector<std::string>{"CandidateValidated(level=1..2)",
+                                   "FluxDebtLive(level=0..1)",
+                                   "AverageDownPending(level=0..1)"}));
+  // On a single level there are no fine levels or interfaces to forbid.
+  assert(record_lifecycle(lifecycle_rules(),
+                          make(NodeOp::Diagnostics, std::nullopt), 0, true)
+             .forbids_facts.empty());
+  // The finest level has no interface above it; the coarsest has none below.
+  auto const finest =
+      record_lifecycle(lifecycle_rules(), make(NodeOp::Advance, 2), 2, true);
+  assert((finest.establishes_facts ==
+          std::vector<std::string>{"FluxDebtLive(level=1)",
+                                   "AverageDownPending(level=1)",
+                                   "CandidateValidated(level=2)"}));
+  // Flux rows are recorded only when they are enforced.
+  auto const no_flux =
+      record_lifecycle(lifecycle_rules(), make(NodeOp::Reflux, 0), 1, false);
+  assert(no_flux.requires_facts.empty() && no_flux.establishes_facts.empty());
+  auto const middle = record_lifecycle(
+      lifecycle_rules(), make(NodeOp::Advance, 0, 1, 3), 0, false);
+  assert(middle.requires_facts.empty() && middle.establishes_facts.empty());
 }
 
 // The table must accept exactly the node sequences the old validators did.
@@ -552,7 +605,7 @@ void test_decisions_match_reference(std::vector<Sample> const &corpus,
   assert(corpus.size() - accepted > corpus.size() / 20);
 }
 
-// Every enforced entry in the table must matter: deleting any tracked term, or
+// Every entry in the table must matter: deleting any term, or
 // widening any level domain, must change at least one decision on the corpus.
 // This shows the comparison above can catch a dropped precondition, a missing
 // invalidation or a missing level check in every row. The two mutants listed
@@ -580,9 +633,6 @@ void test_every_table_entry_is_detected(std::vector<Sample> const &corpus,
          {&Rule::needs, &Rule::forbids, &Rule::sets, &Rule::clears}) {
       Terms const &terms = original[row].*column;
       for (std::size_t drop = 0; drop < terms.count; ++drop) {
-        if (!fact_is_tracked(terms.items[drop].fact)) {
-          continue;
-        }
         std::vector<Rule> mutant(original.begin(), original.end());
         Terms reduced;
         for (std::size_t keep = 0; keep < terms.count; ++keep) {
@@ -678,7 +728,7 @@ void test_messages_come_from_rows() {
 } // namespace
 
 int main() {
-  test_recorded_strings_match_reference();
+  test_recorded_text();
   auto const corpus = make_corpus();
   std::vector<bool> expected;
   expected.reserve(corpus.size());
@@ -687,6 +737,7 @@ int main() {
   }
   test_decisions_match_reference(corpus, expected);
   test_every_table_entry_is_detected(corpus, expected);
+  test_recorded_facts_reproduce_decisions(corpus, expected);
   test_messages_come_from_rows();
   return 0;
 }

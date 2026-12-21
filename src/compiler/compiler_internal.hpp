@@ -46,6 +46,16 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
                        std::vector<ComponentInstance> const &instances,
                        MeshConfiguration const &mesh);
 
+// True when some operator Task contributes a face flux, which is what makes
+// flux-register debt exist.
+bool operator_contributes_flux(std::vector<ComponentInstance> const &instances);
+
+// Fills each node's lifecycle predicate lists with the facts validate_schedule
+// enforced at it. Call only on a schedule that validate_schedule accepted.
+void record_lifecycle_facts(std::vector<ResolvedNode> &nodes,
+                            std::vector<ComponentInstance> const &instances,
+                            MeshConfiguration const &mesh);
+
 std::vector<StorageBinding>
 plan_storage(std::vector<ComponentInstance> const &instances,
              std::map<std::string, FieldSchema> const &fields, int dimension);

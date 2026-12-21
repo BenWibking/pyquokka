@@ -215,8 +215,10 @@ bind_nodes(std::vector<ResolvedNode> const &nodes,
     BoundNode bound;
     bound.op = node.op;
     bound.repeat_count = node.repeat_count;
-    bound.requires_predicates = node.required_predicates();
-    bound.establishes_predicates = node.established_predicates();
+    bound.requires_predicates = node.requires_predicates;
+    bound.forbids_predicates = node.forbids_predicates;
+    bound.establishes_predicates = node.establishes_predicates;
+    bound.invalidates_predicates = node.invalidates_predicates;
     if (node.op == NodeOp::Advance) {
       bound.invocations =
           bind_invocations("operator", instances, storage, dimension);

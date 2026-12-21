@@ -79,6 +79,9 @@ sentinel auditing:
      (`GhostsValid`, `CandidateValidated`, `HierarchySynchronized`,
      `CommittedStepStart`) and records `requires_predicates` /
      `establishes_predicates` in the canonical Execution Plan.
+     ([ADR 0004](0004-plan-records-enforced-lifecycle-facts.md) later replaced
+     the unenforced names in this list and added `forbids_predicates` and
+     `invalidates_predicates`.)
    - Runtime execution enforces `HierarchyEpoch` and `StageTimeId` binding.
 4. **Runtime-owned diagnostic reductions & typed index coordinates**
    (`include/pyquokka/source/v1/geometry.hpp`,
