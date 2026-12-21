@@ -2,6 +2,7 @@
 // ABOUTME: Covers AMR data motion, time slots, validation, and run outcomes.
 #include "amr_execution.hpp"
 #include "amr_hierarchy.hpp"
+#include "boundary_ledger.hpp"
 #include "checkpoint.hpp"
 #include "execution_runtime.hpp"
 #include "runtime_environment.hpp"
@@ -734,6 +735,99 @@ bool regrids_keep_thermal_energy_bounded(bool use_reference) {
   }
   hierarchy.clear();
   return bounded;
+}
+
+// Level fluxes on two levels against a direct sum, with a fine level that
+// covers part of the lower x side.
+void test_boundary_ledger_counts_uncovered_faces() {
+  constexpr int components = 2;
+  amrex::Box const domain(amrex::IntVect(0), amrex::IntVect(15));
+  amrex::Array<int, AMREX_SPACEDIM> periodic{};
+  amrex::RealBox const bounds(AMREX_D_DECL(0.0, 0.0, 0.0),
+                              AMREX_D_DECL(1.0, 1.0, 1.0));
+  amrex::Geometry const coarse(domain, bounds, 0, periodic);
+  amrex::Geometry const fine(amrex::refine(domain, 2), bounds, 0, periodic);
+  amrex::BoxArray coarse_boxes(domain);
+  coarse_boxes.maxSize(8);
+  // Coarse cells 0..3 in x, and 0..7 across.
+  amrex::IntVect corner(15);
+  corner[0] = 7;
+  amrex::Box const fine_box(amrex::IntVect(0), corner);
+  amrex::BoxArray fine_boxes(fine_box);
+  fine_boxes.maxSize(8);
+  auto const value = [](amrex::IntVect const &face, int axis, int n,
+                        int level) {
+    return scattered(face, 3 * axis + n + 5 * level + 1) - 0.4;
+  };
+  pyquokka::runtime::BoundaryLedger ledger(components);
+  std::vector<amrex::Real> expected(ledger.totals().size(), 0.0);
+  for (int const level : {0, 1}) {
+    auto const &geometry = level == 0 ? coarse : fine;
+    auto const &boxes = level == 0 ? coarse_boxes : fine_boxes;
+    amrex::DistributionMapping const mapping(boxes);
+    amrex::MultiFab const state(boxes, mapping, components, 0);
+    std::array<amrex::MultiFab, AMREX_SPACEDIM> storage;
+    amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> fluxes{};
+    amrex::Real const dt = level == 0 ? 0.5 : 0.25;
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      storage[axis].define(
+          amrex::convert(boxes, amrex::IntVect::TheDimensionVector(axis)),
+          mapping, components, 0);
+      fluxes[axis] = &storage[axis];
+      for (amrex::MFIter iterator(storage[axis]); iterator.isValid();
+           ++iterator) {
+        auto const values = storage[axis].array(iterator);
+        for (amrex::BoxIterator face(iterator.validbox()); face.ok(); ++face) {
+          for (int n = 0; n < components; ++n) {
+            values(face(), n) = value(face(), axis, n, level);
+          }
+        }
+      }
+      // Every rank visits every cell of the level, so no reduction is needed.
+      amrex::Real const area =
+          std::pow(geometry.CellSize(0), AMREX_SPACEDIM - 1);
+      amrex::Box const region = level == 0 ? domain : fine_box;
+      for (amrex::BoxIterator cell(region); cell.ok(); ++cell) {
+        if (level == 0 && amrex::coarsen(fine_box, 2).contains(cell())) {
+          continue;
+        }
+        for (int side = 0; side < 2; ++side) {
+          int const edge = side == 0 ? geometry.Domain().smallEnd(axis)
+                                     : geometry.Domain().bigEnd(axis);
+          if (cell()[axis] != edge) {
+            continue;
+          }
+          amrex::IntVect face = cell();
+          face[axis] += side;
+          for (int n = 0; n < components; ++n) {
+            expected[static_cast<std::size_t>(n * 2 * AMREX_SPACEDIM +
+                                              2 * axis + side)] +=
+                (side == 0 ? -1.0 : 1.0) * dt * area *
+                value(face, axis, n, level);
+          }
+        }
+      }
+    }
+    // Two fine steps to one coarse step would each add their own flux; one is
+    // enough here.
+    ledger.accumulate(fluxes, state, geometry,
+                      level == 0 ? &fine_boxes : nullptr, 2, dt);
+  }
+  ledger.commit();
+  ledger.commit(); // Nothing is pending, so this must not add anything.
+  for (int n = 0; n < components; ++n) {
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      for (int side = 0; side < 2; ++side) {
+        auto const slot = static_cast<std::size_t>(n * 2 * AMREX_SPACEDIM +
+                                                   2 * axis + side);
+        assert(std::abs(ledger.outflow(n, axis, side) - expected[slot]) <
+               1.0e-13);
+        assert(expected[slot] != 0.0);
+      }
+    }
+  }
+  ledger.reset();
+  assert(ledger.outflow(0, 0, 0) == 0.0);
 }
 
 // The boundary rule written as a recursion on the unbounded index space, from
@@ -1603,6 +1697,7 @@ int main(int argc, char **argv) {
     test_physical_boundary_fill();
     test_boundary_fluxes_are_exact();
     test_step_blocks_inflow_from_any_operator();
+    test_boundary_ledger_counts_uncovered_faces();
     test_fine_levels_touch_physical_boundaries();
     auto hierarchy = make_hierarchy();
     auto const epoch_initial = hierarchy.epoch();

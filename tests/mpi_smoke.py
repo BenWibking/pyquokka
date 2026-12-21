@@ -1,13 +1,56 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
 from mpi4py import MPI
 
+import pyquokka as qk
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from helpers import make_simulation
 from test_mixture_hydro import FIVE, build, interacting
+
+
+def check_boundary_ledger(root: Path, comm) -> None:
+    """Each rank owns some boundary faces; the totals must include them all."""
+    # Imported late, after the backend dimension is chosen.
+    from tests.test_boundaries import EULER, OUTFLOW, WALL, build, random_flow
+
+    def case(name: str):
+        simulation = build(
+            root / name,
+            EULER,
+            random_flow(4, (64,)),
+            cells=(64,),
+            boundaries=[(WALL, OUTFLOW)],
+            spacing=1.0 / 64,
+            tag=lambda x, *_: x > 0.6,
+        )
+        simulation.add_diagnostic(
+            "org.pyquokka.diagnostic:conserved_mass", field=simulation.energy, every=1
+        )
+
+        @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+        def save(status):
+            return [qk.RequestCheckpoint()] if status.coarse_step == 3 else []
+
+        return simulation
+
+    simulation = case("open")
+    result = simulation.run(stop_time=0.1)
+    last = result.diagnostics[-1]["values"]
+    totals = tuple(result.boundary_outflow[simulation.energy].ravel())
+    if len(set(comm.allgather(totals))) != 1:
+        raise RuntimeError("MPI ranks disagree on the boundary outflow")
+    if not last["outflow"] > 0.0 or last["relative_mass_error"] > 1.0e-13:
+        raise RuntimeError(f"open-boundary energy budget does not close: {last}")
+    restarted = case("open-restarted")
+    again = restarted.run(stop_time=0.1, restart=result.checkpoints[0])
+    if tuple(again.boundary_outflow[restarted.energy].ravel()) != totals:
+        raise RuntimeError("two-rank restart changed the boundary outflow")
 
 
 def main() -> None:
@@ -64,6 +107,7 @@ def main() -> None:
         raise RuntimeError("MPI ranks diverged in the mixture run")
     if max(drift) > 1.0e-13:
         raise RuntimeError(f"mixture energy drifted by {max(drift)}")
+    check_boundary_ledger(Path(root), comm)
     if comm.rank == 0:
         print(f"mixture state={'/'.join(map(str, mixture_fingerprints))}")
         print(

@@ -134,6 +134,8 @@ def build(
     boundaries,
     spacing: float,
     tag=None,
+    max_level: int = 1,
+    regrid_interval: int | None = None,
     plot_interval: int | None = None,
 ):
     """``flow(level)`` gives cell values on the whole index domain of a level."""
@@ -147,10 +149,11 @@ def build(
             boundaries=tuple(boundaries),
         ),
         amr=qk.AMR(
-            max_level=0 if tag is None else 1,
+            max_level=0 if tag is None else max_level,
             refinement_ratio=2,
             subcycling=True,
             max_grid_size=16,
+            regrid_interval=regrid_interval,
         ),
         output_directory=directory,
         plot_interval=plot_interval,
@@ -199,6 +202,11 @@ def build(
                     mask = mask & np.isfinite(block.cell_centers(d))
                 block.tag_where(mask)
 
+    simulation.mass, simulation.momentum, simulation.energy = (
+        mass,
+        hydro.momentum,
+        hydro.total_energy,
+    )
     return simulation
 
 
@@ -210,6 +218,11 @@ def final_state(directory: Path, *args, stop_time: float, **options):
     )
     assert result.plotfiles[-1].name == f"plt{steps:05d}"
     data = testing.read_plotfile(str(result.plotfiles[-1]))
+    return stack_components(data)
+
+
+def stack_components(data):
+    """Every component as (mass..., momentum, energy) arrays, one per level."""
     order = [
         name
         for key in ("mass_density", "partial_density", "momentum_density", "total_energy")

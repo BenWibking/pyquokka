@@ -40,6 +40,10 @@ public:
     check_level(level);
     return level_steps_[level];
   }
+  BoundaryLedger const &boundary_ledger() const {
+    check_epoch();
+    return hierarchy_->boundary_ledger();
+  }
   std::optional<std::pair<int, int>> fine_coarse_bounds() const {
     return fine_coarse_bounds_;
   }

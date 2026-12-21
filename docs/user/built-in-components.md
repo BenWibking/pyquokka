@@ -171,5 +171,8 @@ baseline. Baseline state persists across checkpoint/restart.
 
 - **Emitted quantities:**
   - `mass`: composite volume integral of `field` over the domain.
-  - `relative_mass_error`: relative difference from the step-0 baseline
-    (`|mass - baseline| / |baseline|`, or absolute difference if `baseline == 0`).
+  - `outflow`: net amount of `field` that has left through the domain boundaries
+    since the start of the run. Zero on a periodic domain.
+  - `relative_mass_error`: relative drift of `mass + outflow` from the step-0
+    baseline (`|mass + outflow - baseline| / |baseline|`, or the absolute
+    difference if `baseline == 0`). Gas that leaves is not an error.

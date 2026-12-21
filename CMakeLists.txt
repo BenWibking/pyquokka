@@ -184,6 +184,7 @@ foreach(dim IN LISTS PYQUOKKA_SPACEDIM)
     src/runtime/amr_hierarchy.cpp
     src/runtime/state_interpolater.cpp
     src/runtime/boundary_fill.cpp
+    src/runtime/boundary_ledger.cpp
     src/runtime/checkpoint.cpp
     src/runtime/diagnostic_runner.cpp
     src/runtime/execution_runtime.cpp

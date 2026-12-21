@@ -38,6 +38,8 @@ nb::dict restart_record(pyquokka::runtime::RestartRecord const &record) {
     states.emplace(instance_id, encoded);
   result["diagnostic_state"] = value_to_python(states);
   result["steering_log"] = value_to_python(record.steering_log);
+  result["boundary_outflow"] = value_to_python(Value::Array(
+      record.boundary_outflow.begin(), record.boundary_outflow.end()));
   nb::list levels;
   for (auto const &level : record.levels)
     levels.append(value_to_python(level.metadata.canonical()));

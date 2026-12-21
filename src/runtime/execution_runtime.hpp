@@ -40,6 +40,8 @@ struct RunOutcome {
   double wall_time_seconds = 0.0;
   std::uint64_t cell_updates = 0;
   bool stopped_by_steering = false;
+  // BoundaryLedger::totals() at the end of the run.
+  std::vector<amrex::Real> boundary_outflow;
 };
 
 class RunSession {

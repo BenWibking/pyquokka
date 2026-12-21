@@ -259,9 +259,18 @@ struct DiagnosticLevelData {
   amrex::Real cell_volume = 0.0;
 };
 
+// Amount of each component of a read Field that has left through each side of
+// the domain since the start of the run, already summed over ranks.
+struct NamedBoundaryOutflow {
+  std::string_view semantic_type_id;
+  // Side (lower, upper) varies fastest, then axis, then component.
+  std::span<amrex::Real const> values{};
+};
+
 struct DiagnosticHierarchy {
   std::span<DiagnosticLevelData const> levels{};
   int refinement_ratio = 1;
+  std::span<NamedBoundaryOutflow const> outflow{};
 };
 
 class MultiFabRead {
@@ -452,6 +461,31 @@ public:
   reduce_max(amrex::Real local_value) const {
     amrex::ParallelDescriptor::ReduceRealMax(local_value);
     return HierarchyReduction<amrex::Real, Max>(local_value);
+  }
+  // Net amount of one component that has left the domain since the start of the
+  // run, over all sides. Its volume integral plus this is constant unless a
+  // Local Source changes it. Zero on a periodic domain.
+  [[nodiscard]] HierarchyReduction<amrex::Real, Sum>
+  boundary_outflow(SemanticTypeParameter const &field,
+                   int component = 0) const {
+    auto const id = parameters_.get(field);
+    constexpr std::size_t sides = 2 * AMREX_SPACEDIM;
+    for (auto const &entry : hierarchy_->outflow) {
+      if (entry.semantic_type_id != id) {
+        continue;
+      }
+      auto const first = static_cast<std::size_t>(component) * sides;
+      if (component < 0 || first + sides > entry.values.size()) {
+        amrex::Abort("diagnostic outflow component is out of range");
+      }
+      amrex::Real total = 0.0;
+      for (amrex::Real const value : entry.values.subspan(first, sides)) {
+        total += value;
+      }
+      return HierarchyReduction<amrex::Real, Sum>(total);
+    }
+    amrex::Abort("missing diagnostic outflow");
+    return HierarchyReduction<amrex::Real, Sum>(0.0);
   }
   [[nodiscard]] IoProcessorResult<amrex::Real>
   broadcast_from_io(amrex::Real value) const {

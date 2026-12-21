@@ -59,8 +59,8 @@ which component of a Field a wall flips.
 - Outflow needs a momentum, so scalar advection cannot use it.
 - Zeroing fluxes at a wall assumes no transport through it. Viscous stress or heat
   conduction at a wall would need a rule of its own.
-- `conserved_mass` counts gas that leaves the domain as drift. A ledger of
-  boundary fluxes is separate work.
+- What leaves the domain is recorded separately; see
+  [ADR 0011](0011-boundary-ledger.md).
 
 ## Difference from Quokka
 

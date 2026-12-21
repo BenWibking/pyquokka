@@ -181,6 +181,16 @@ DiagnosticState decode_diagnostic_state(Value const &value) {
   return result;
 }
 
+std::vector<amrex::Real> decode_boundary_outflow(Value const &value) {
+  std::vector<amrex::Real> result;
+  for (auto const &item : array(value, "boundary outflow")) {
+    result.push_back(common::require_real(
+        item, "checkpoint boundary outflow",
+        [](std::string const &message) { mismatch(message); }));
+  }
+  return result;
+}
+
 Value::Array decode_steering_log(std::string const &jsonl) {
   Value::Array result;
   std::istringstream lines(jsonl);
@@ -267,6 +277,8 @@ RestartRecord inspect_impl(Path const &checkpoint,
   }
   result.diagnostic_state = decode_diagnostic_state(
       parse_json_file(checkpoint / "DiagnosticState.json", "diagnostic state"));
+  result.boundary_outflow = decode_boundary_outflow(
+      parse_json_file(checkpoint / "BoundaryOutflow.json", "boundary outflow"));
   result.steering_log =
       decode_steering_log(read_text(checkpoint / "SteeringLog.jsonl"));
 
@@ -396,6 +408,9 @@ CheckpointManager::write(SynchronizedHierarchyView const &view,
     write_json(destination / "Diagnostics.json", payload.diagnostics);
     write_json(destination / "DiagnosticState.json",
                diagnostic_state_value(payload.diagnostic_state));
+    auto const &outflow = view.boundary_ledger().totals();
+    write_json(destination / "BoundaryOutflow.json",
+               Value::Array(outflow.begin(), outflow.end()));
     write_text(destination / "SteeringLog.jsonl",
                encode_steering_log(payload.steering_log));
   }

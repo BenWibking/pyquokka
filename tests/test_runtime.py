@@ -47,7 +47,7 @@ def test_subcycling_reflux_steering_and_restart(tmp_path: Path, integrator: str,
     inspected = load_checkpoint(
         result.checkpoints[0], simulation=uninterrupted, compiled=uninterrupted.compile()
     )
-    assert inspected["header"]["schema"] == 5
+    assert inspected["header"]["schema"] == 6
     if max_level == 1:
         assert inspected["fine_bounds"] == (16, 48)
     assert inspected["diagnostics"][0] == result.diagnostics[0]

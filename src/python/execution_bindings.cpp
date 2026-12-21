@@ -209,6 +209,7 @@ private:
     result["wall_time_seconds"] = outcome.wall_time_seconds;
     result["cell_updates"] = outcome.cell_updates;
     result["stopped_by_steering"] = outcome.stopped_by_steering;
+    result["boundary_outflow"] = outcome.boundary_outflow;
     return result;
   }
 
