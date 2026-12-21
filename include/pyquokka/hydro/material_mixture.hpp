@@ -28,6 +28,8 @@ struct MixtureState {
   amrex::Real temperature = 0.0;
   // Isentropic sound speed at fixed composition with P and T equilibrated.
   amrex::Real sound_speed = 0.0;
+  // dP/du at fixed partial densities, with P and T equilibrated.
+  amrex::Real gruneisen = 0.0;
   bool valid = false;
 };
 
@@ -180,6 +182,7 @@ struct StiffenedGasMixture {
         result.temperature = x / sums.s;
         result.sound_speed =
             std::sqrt((target + x) * x / (present.density * target * slope));
+        result.gruneisen = x / (target * slope);
         result.valid = std::isfinite(result.pressure) &&
                        std::isfinite(result.temperature) &&
                        std::isfinite(result.sound_speed) &&

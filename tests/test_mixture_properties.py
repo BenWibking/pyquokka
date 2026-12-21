@@ -146,6 +146,31 @@ def test_sound_speed_satisfies_the_thermodynamic_identity(mixture) -> None:
 
 
 @given(mixtures())
+def test_gruneisen_parameter_is_the_pressure_derivative(mixture) -> None:
+    """dP/du at fixed partial densities is -v_T / (v_P rho cv).
+
+    The mass-weighted mean of gamma_k - 1 differs unless every P_inf is equal.
+    """
+    gamma, _, heat = mixture.eos
+    got = testing.mixture_state(
+        mixture.partial, mixture.thermal, [v.tolist() for v in mixture.eos]
+    )[:, 4]
+    density = mixture.partial.sum(axis=1)
+    share = mixture.partial / density[:, None]
+    total = mixture.excess[:, None] + mixture.stiffer
+    temperature = mixture.temperature
+    volume = share * (gamma - 1.0) * heat * temperature[:, None] / total
+    compression = (volume / total).sum(axis=1)  # -v_P
+    expansion = volume.sum(axis=1) / temperature
+    at_pressure = (share * gamma * heat).sum(axis=1)
+    at_volume = at_pressure - temperature * expansion**2 / compression
+    expected = expansion / (compression * density * at_volume)
+    noise = EPS * (mixture.conditioning() + at_pressure / at_volume)
+    rows = np.column_stack([mixture.partial, mixture.thermal])
+    report_failure(64.0 - np.abs(got - expected) / expected / noise, rows, eos=mixture.eos)
+
+
+@given(mixtures())
 def test_one_material_matches_the_stiffened_gas(mixture) -> None:
     """N = 1 is the EOS of the single-material operator."""
     gamma, stiffening, heat = (p[:1] for p in mixture.eos)
