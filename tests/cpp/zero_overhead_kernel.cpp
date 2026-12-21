@@ -55,25 +55,26 @@ extern "C" void typed_hydro_pressure_kernel(
 }
 
 // Both flux kernels choose the upwind side outside the loop, as the stock
-// upwind plugin does, so the pair differs only in the typed wrappers.
+// upwind plugin does, so the pair differs only in the typed wrappers and the
+// bounded `for_each_face` combinator.
 template <int shift>
-AMREX_FORCE_INLINE void raw_flux_loop(amrex::Array4<amrex::Real const> state,
+AMREX_FORCE_INLINE void raw_flux_loop(amrex::Box const &box,
+                                      amrex::Array4<amrex::Real const> state,
                                       amrex::Array4<amrex::Real> flux,
-                                      amrex::Real speed, int lo,
-                                      int hi) noexcept {
-  for (int i = lo; i <= hi; ++i) {
-    flux(i, 0, 0, 0) = speed * state(i + shift, 0, 0, 0);
-  }
+                                      amrex::Real speed) noexcept {
+  amrex::ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    flux(i, j, k, 0) = speed * state(i + shift, j, k, 0);
+  });
 }
 
-extern "C" void raw_flux_view_kernel(amrex::Array4<amrex::Real const> state,
+extern "C" void raw_flux_view_kernel(amrex::Box const &box,
+                                     amrex::Array4<amrex::Real const> state,
                                      amrex::Array4<amrex::Real> flux,
-                                     amrex::Real speed, int lo,
-                                     int hi) noexcept {
+                                     amrex::Real speed) noexcept {
   if (speed >= 0.0) {
-    raw_flux_loop<-1>(state, flux, speed, lo, hi);
+    raw_flux_loop<-1>(box, state, flux, speed);
   } else {
-    raw_flux_loop<0>(state, flux, speed, lo, hi);
+    raw_flux_loop<0>(box, state, flux, speed);
   }
 }
 
@@ -86,27 +87,27 @@ using XDensityFlux =
                            pyquokka::Axis::x>;
 
 // Mirrors the stock upwind plugin: the upwind side is chosen outside the loop
-// and each loop reads one statically checked offset.
+// and each loop iterates through `for_each_face` with one statically checked
+// offset.
 template <int upwind_offset>
 AMREX_FORCE_INLINE void typed_flux_loop(UpwindState const &state,
                                         XDensityFlux const &flux,
-                                        amrex::Real speed, int lo,
-                                        int hi) noexcept {
-  for (int i = lo; i <= hi; ++i) {
-    auto const face = pyquokka::loop_face<pyquokka::Axis::x>(i, 0, 0);
-    auto const upwind = state.neighbor<upwind_offset>(face);
-    flux.store(face, pyquokka::FluxOf<pyquokka::hydro::Density>::from_raw(
-                         speed * upwind.raw()));
-  }
+                                        amrex::Real speed) noexcept {
+  pyquokka::for_each_face(
+      flux,
+      [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<pyquokka::Axis::x> face) noexcept {
+        auto const upwind = state.neighbor<upwind_offset>(face);
+        flux.store(face, pyquokka::FluxOf<pyquokka::hydro::Density>::from_raw(
+                             speed * upwind.raw()));
+      });
 }
 } // namespace
 
 extern "C" void typed_flux_view_kernel(UpwindState state, XDensityFlux flux,
-                                       amrex::Real speed, int lo,
-                                       int hi) noexcept {
+                                       amrex::Real speed) noexcept {
   if (speed >= 0.0) {
-    typed_flux_loop<-1>(state, flux, speed, lo, hi);
+    typed_flux_loop<-1>(state, flux, speed);
   } else {
-    typed_flux_loop<0>(state, flux, speed, lo, hi);
+    typed_flux_loop<0>(state, flux, speed);
   }
 }

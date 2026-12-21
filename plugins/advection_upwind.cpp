@@ -36,9 +36,8 @@ void store_upwind_flux(
     CellReadView<AdvectedScalar, upwind_stencil> const &old_state,
     pyquokka::FaceFluxView<FluxOf<AdvectedScalar>, A> const &face_flux,
     amrex::Real speed) {
-  amrex::ParallelFor(
-      face_flux.region(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-        auto const face = pyquokka::loop_face<A>(i, j, k);
+  pyquokka::for_each_face(
+      face_flux, [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
         auto const upwind = old_state.template neighbor<upwind_offset>(face);
         face_flux.store(
             face, FluxOf<AdvectedScalar>::from_raw(speed * upwind.raw()));
