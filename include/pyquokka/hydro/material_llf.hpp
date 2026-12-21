@@ -1,4 +1,4 @@
-// ABOUTME: Energy-based single-material hydro device functions: EOS, PLM and LLF.
+// ABOUTME: Energy-based single-material hydro device functions: EOS, PLM and interface flux.
 // ABOUTME: The EOS is a template parameter; StiffenedGas is the only model so far.
 #pragma once
 
@@ -16,6 +16,7 @@
 // slopes at shocks; this kernel does not.
 
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
+#include <pyquokka/hydro/two_wave_flux.hpp>
 
 #include <AMReX_Array.H>
 #include <AMReX_Extension.H>
@@ -32,6 +33,7 @@ namespace pyquokka::hydro {
 struct MaterialState {
   amrex::Real pressure = 0.0;
   amrex::Real sound_speed = 0.0;
+  amrex::Real gruneisen = 0.0; // dP/d(rho e) at fixed density
   bool valid = false;
 };
 
@@ -64,6 +66,7 @@ struct StiffenedGas {
         density * (specific_energy - energy_offset) - stiffening_pressure;
     result.pressure = (gamma - 1.0) * thermal - stiffening_pressure;
     result.sound_speed = std::sqrt(gamma * (gamma - 1.0) * thermal / density);
+    result.gruneisen = gamma - 1.0;
     result.valid = thermal > 0.0 && std::isfinite(result.pressure) &&
                    std::isfinite(result.sound_speed) &&
                    result.sound_speed > 0.0;
@@ -118,43 +121,13 @@ reconstruct_material_plm(MaterialPrimitive const &minus,
   return result;
 }
 
-// Dissipation speed of the LLF flux: the larger normal signal speed.
-[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
-llf_speed(PrimitiveState const &left, PrimitiveState const &right,
-          int normal) noexcept {
-  return amrex::max(std::abs(left.velocity[normal]) + left.sound_speed,
-                    std::abs(right.velocity[normal]) + right.sound_speed);
-}
-
-// Local Lax-Friedrichs (Rusanov) flux. Uses only pressure and sound speed, so
-// it needs no EOS derivatives. All members of both states must be set.
+// Flux between two reconstructed states, with Solver = Hlle or Llf. `left_eos`
+// and `right_eos` must be valid.
+template <typename Solver>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
-llf_flux(PrimitiveState const &l, PrimitiveState const &r,
-         int normal) noexcept {
-  EulerFlux const fl = physical_flux(l, normal);
-  EulerFlux const fr = physical_flux(r, normal);
-  amrex::Real const speed = llf_speed(l, r, normal);
-  EulerFlux result{};
-  result.mass =
-      0.5 * (fl.mass + fr.mass) - 0.5 * speed * (r.density - l.density);
-  for (int component = 0; component < 3; ++component) {
-    result.momentum[component] =
-        0.5 * (fl.momentum[component] + fr.momentum[component]) -
-        0.5 * speed *
-            (r.density * r.velocity[component] -
-             l.density * l.velocity[component]);
-  }
-  result.total_energy = 0.5 * (fl.total_energy + fr.total_energy) -
-                        0.5 * speed * (r.total_energy - l.total_energy);
-  return result;
-}
-
-// `llf_flux` between two reconstructed states. `left_eos` and `right_eos` must
-// be valid.
-[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
-material_llf_flux(MaterialPrimitive const &left, MaterialState const &left_eos,
-                  MaterialPrimitive const &right,
-                  MaterialState const &right_eos, int normal) noexcept {
+material_flux(Solver, MaterialPrimitive const &left,
+              MaterialState const &left_eos, MaterialPrimitive const &right,
+              MaterialState const &right_eos, int normal) noexcept {
   auto complete = [](MaterialPrimitive const &primitive,
                      MaterialState const &eos) noexcept {
     PrimitiveState result{};
@@ -167,7 +140,11 @@ material_llf_flux(MaterialPrimitive const &left, MaterialState const &left_eos,
                              0.5 * squared_norm(primitive.velocity));
     return result;
   };
-  return llf_flux(complete(left, left_eos), complete(right, right_eos), normal);
+  PrimitiveState const l = complete(left, left_eos);
+  PrimitiveState const r = complete(right, right_eos);
+  amrex::Real const gruneisen =
+      amrex::max(left_eos.gruneisen, right_eos.gruneisen);
+  return two_wave_flux(Solver::weights(l, r, gruneisen, normal), l, r, normal);
 }
 
 } // namespace pyquokka::hydro

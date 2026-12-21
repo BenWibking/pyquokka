@@ -31,6 +31,7 @@
   - [ADR 0009: Interpolate Fields relative to a carrier Field across AMR levels](adr/0009-carrier-relative-amr-interpolation.md)
   - [ADR 0010: Fill physical boundaries by kind, with one tagged loop per phase](adr/0010-physical-boundary-fills.md)
   - [ADR 0011: Record what leaves through each side of the domain](adr/0011-boundary-ledger.md)
+  - [ADR 0012: Use HLLE as the default flux for material hydro](adr/0012-hlle-default-flux.md)
 
 # Design Proposals
 

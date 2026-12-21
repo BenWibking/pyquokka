@@ -5,8 +5,8 @@
 #include <AMReX_GpuBuffer.H>
 #include <AMReX_Reduce.H>
 
-#include <pyquokka/hydro/material_llf.hpp>
 #include <pyquokka/hydro/material_mixture.hpp>
+#include <pyquokka/hydro/two_wave_flux.hpp>
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/source/v1/plugin.hpp>
 
@@ -176,9 +176,10 @@ amrex::Real dt_constraint(TaskContext const &context,
   return cfl * minimum_spacing / maximum_signal;
 }
 
+template <typename Solver>
 int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
                  MixtureFluxes const &fluxes,
-                 MixtureParameters const &parameters) {
+                 MixtureParameters const &parameters, Solver) {
   auto const mixture = checked_mixture(lookup, parameters);
   auto const energy_offset = lookup.get(parameters.energy_offset);
   auto const partial_density = views.partial_density;
@@ -191,8 +192,10 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
               pyquokka::GrownCell<mixture_stencil> cell) noexcept {
             return velocity_and_thermal_energy(views, energy_offset, cell);
           });
-  auto const velocity = scratch.view<0>();
-  auto const thermal_energy = scratch.view<1>();
+  CellReadView<Velocity, mixture_stencil> const velocity =
+      scratch.template view<0>();
+  CellReadView<ThermalEnergy, mixture_stencil> const thermal_energy =
+      scratch.template view<1>();
 
   // Set by any face whose state leaves the EOS domain. for_each_face runs its
   // kernel in a noexcept lambda, so the abort has to wait until the loop ends.
@@ -236,10 +239,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
           // The face state's energy excludes the offsets; they are added to
           // the energy flux below, carried by each material's mass flux.
           auto const face_state = [&](auto const &partial, amrex::Real thermal,
-                                      bool &valid) noexcept {
-            MixtureState const eos =
-                mixture.from_thermal_energy(partial, thermal);
-            valid = eos.valid;
+                                      MixtureState &eos) noexcept {
+            eos = mixture.from_thermal_energy(partial, thermal);
             PrimitiveState state{};
             state.density =
                 pyquokka::fold_family<Sum>(materials, [&](MaterialIndex k) {
@@ -250,13 +251,13 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
             state.total_energy = thermal;
             return state;
           };
-          bool left_valid = false;
-          bool right_valid = false;
+          MixtureState left_eos{};
+          MixtureState right_eos{};
           PrimitiveState left =
-              face_state(partial_below, plm(u0, u1, u2, -1), left_valid);
+              face_state(partial_below, plm(u0, u1, u2, -1), left_eos);
           PrimitiveState right =
-              face_state(partial_above, plm(u1, u2, u3, +1), right_valid);
-          if (!left_valid || !right_valid) {
+              face_state(partial_above, plm(u1, u2, u3, +1), right_eos);
+          if (!left_eos.valid || !right_eos.valid) {
             amrex::Gpu::Atomic::Max(invalid, 1);
           }
           for (int c = 0; c < 3; ++c) {
@@ -270,15 +271,16 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
           }
 
           constexpr int normal = static_cast<int>(A);
-          auto const flux = pyquokka::hydro::llf_flux(left, right, normal);
-          amrex::Real const speed =
-              pyquokka::hydro::llf_speed(left, right, normal);
+          auto const weights = Solver::weights(
+              left, right, amrex::max(left_eos.gruneisen, right_eos.gruneisen),
+              normal);
+          auto const flux =
+              pyquokka::hydro::two_wave_flux(weights, left, right, normal);
           auto const mass_flux = [&](MaterialIndex k) noexcept {
             amrex::Real const below = partial_below(k);
             amrex::Real const above = partial_above(k);
-            return 0.5 * (below * left.velocity[normal] +
-                          above * right.velocity[normal]) -
-                   0.5 * speed * (above - below);
+            return weights.flux(below * left.velocity[normal],
+                                above * right.velocity[normal], below, above);
           };
           pyquokka::fill_family_flux(
               partial_flux, face, [&](MaterialIndex k) noexcept {
@@ -306,6 +308,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
 // pressure and temperature in each cell. N is the length of the per-material
 // parameter lists. The evolved Fields are the N partial densities, total
 // momentum and total energy; bulk density is always their sum.
+// `stiffened_gas` uses the HLLE flux, and `stiffened_gas_llf` the more diffusive
+// LLF flux.
 //
 // Guarantees
 // - Each material's mass, momentum and total energy are conserved to roundoff.
@@ -331,9 +335,9 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
 //   EOS domain, which stops the run.
 // - With three or more materials meeting in one stencil the limiter acts on
 //   each separately, so a contact is uniform only to truncation error.
-// - LLF smears contacts, including stationary ones. The stage update has no
+// - Both fluxes smear contacts, including stationary ones. The stage update has no
 //   first-order fallback, so strong shocks and rarefactions can stop the run.
-// - Not the reconstruction of org.pyquokka.hydro.material:stiffened_gas_llf,
+// - Not the reconstruction of org.pyquokka.hydro.material:stiffened_gas,
 //   which limits energy per mass. For N = 1 the two agree to second order, not
 //   to roundoff.
 // - 1D and 2D on CPU.
@@ -367,47 +371,56 @@ pyquokka::plugin::Plugin plugin_definition() {
   total_energy.interpolate_relative_to(partial_density, parameters.energy_offset);
 
   Plugin plugin("org.pyquokka.hydro.material_mixture", "0.1.0");
-  plugin
-      .add(Component::operator_component(
-          "org.pyquokka.hydro.material_mixture:stiffened_gas_llf"))
-      .field(partial_density)
-      .field(momentum)
-      .field(total_energy)
-      .provides({Capability::dt_constraint(total_energy),
-                 Capability::flux(partial_density), Capability::flux(momentum),
-                 Capability::flux(total_energy)})
-      .task(typed_task("StiffenedGasMixtureLlfFlux")
-                .method_of_lines()
-                .scope(Scope::level)
-                .reads<MixtureViews>(
-                    read_family<PartialDensity, Materials, mixture_stencil>(
-                        partial_density),
-                    read_field<Momentum, mixture_stencil>(momentum),
-                    read_field<TotalEnergy, mixture_stencil>(total_energy))
-                .contributes_flux<MixtureFluxes>(
-                    flux_family<PartialDensity, Materials>(partial_density),
-                    flux_field<Momentum>(momentum),
-                    flux_field<TotalEnergy>(total_energy))
-                .timestep([parameters](TaskContext const &context,
-                                       ParameterLookup const &lookup,
-                                       MixtureViews const &views) {
-                  return dt_constraint(context, lookup, views, parameters);
-                })
-                .evaluate_rhs([parameters](TaskContext const &,
-                                           ParameterLookup const &lookup,
-                                           MixtureViews const &views,
-                                           MixtureFluxes const &fluxes) {
-                  return evaluate_rhs(lookup, views, fluxes, parameters);
-                })
-                .build())
-      .parameter(parameters.gamma)
-      .parameter(parameters.stiffening_pressure)
-      .parameter(parameters.energy_offset)
-      .parameter(parameters.specific_heat)
-      .parameter(parameters.cfl)
-      .expose_field("partial_densities", partial_density)
-      .expose_field("momentum", momentum)
-      .expose_field("total_energy", total_energy);
+  // One operator per interface flux; they differ in nothing else.
+  auto const add_operator = [&](char const *id, char const *task,
+                                auto solver) {
+    plugin
+        .add(Component::operator_component(
+            id))
+        .field(partial_density)
+        .field(momentum)
+        .field(total_energy)
+        .provides({Capability::dt_constraint(total_energy),
+                   Capability::flux(partial_density), Capability::flux(momentum),
+                   Capability::flux(total_energy)})
+        .task(typed_task(task)
+                  .method_of_lines()
+                  .scope(Scope::level)
+                  .reads<MixtureViews>(
+                      read_family<PartialDensity, Materials, mixture_stencil>(
+                          partial_density),
+                      read_field<Momentum, mixture_stencil>(momentum),
+                      read_field<TotalEnergy, mixture_stencil>(total_energy))
+                  .contributes_flux<MixtureFluxes>(
+                      flux_family<PartialDensity, Materials>(partial_density),
+                      flux_field<Momentum>(momentum),
+                      flux_field<TotalEnergy>(total_energy))
+                  .timestep([parameters](TaskContext const &context,
+                                         ParameterLookup const &lookup,
+                                         MixtureViews const &views) {
+                    return dt_constraint(context, lookup, views, parameters);
+                  })
+                  .evaluate_rhs([parameters, solver](TaskContext const &,
+                                             ParameterLookup const &lookup,
+                                             MixtureViews const &views,
+                                             MixtureFluxes const &fluxes) {
+                    return evaluate_rhs(lookup, views, fluxes, parameters,
+                                        solver);
+                  })
+                  .build())
+        .parameter(parameters.gamma)
+        .parameter(parameters.stiffening_pressure)
+        .parameter(parameters.energy_offset)
+        .parameter(parameters.specific_heat)
+        .parameter(parameters.cfl)
+        .expose_field("partial_densities", partial_density)
+        .expose_field("momentum", momentum)
+        .expose_field("total_energy", total_energy);
+  };
+  add_operator("org.pyquokka.hydro.material_mixture:stiffened_gas", "StiffenedGasMixtureHlleFlux",
+               pyquokka::hydro::Hlle{});
+  add_operator("org.pyquokka.hydro.material_mixture:stiffened_gas_llf", "StiffenedGasMixtureLlfFlux",
+               pyquokka::hydro::Llf{});
   return plugin;
 }
 

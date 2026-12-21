@@ -1,4 +1,4 @@
-# ABOUTME: Runs of the stiffened-gas LLF operator against independent references.
+# ABOUTME: Runs of the stiffened-gas operators against independent references.
 # ABOUTME: An exact simple wave, Quokka's own output, AMR conservation, and failures.
 from __future__ import annotations
 
@@ -13,9 +13,17 @@ from pyquokka.errors import FatalRuntimeError
 
 testing = pytest.importorskip(f"pyquokka._testing_{native_backend().spacedim}d")
 DIMENSION = testing.spacedim
-COMPONENT = "org.pyquokka.hydro.material:stiffened_gas_llf"
+COMPONENT = "org.pyquokka.hydro.material:stiffened_gas"  # HLLE
 
 pytestmark = pytest.mark.amrex
+
+
+@pytest.fixture(params=["hlle", "llf"], autouse=True)
+def solver(request, monkeypatch) -> str:
+    """Every test here holds for both interface fluxes."""
+    if request.param == "llf":
+        monkeypatch.setitem(globals(), "COMPONENT", COMPONENT + "_llf")
+    return request.param
 
 
 def build(
@@ -220,12 +228,14 @@ def test_simple_wave_converges_at_second_order(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(DIMENSION != 1, reason="the Quokka reference run is 1D")
-def test_contact_matches_quokka(tmp_path: Path) -> None:
+def test_contact_matches_quokka(tmp_path: Path, solver: str) -> None:
     """Quokka's HydroMaterialEOS problem, run by Quokka with PLM and LLF.
 
     Quokka's two materials keep constant mass fractions there, so they act as
     one stiffened gas with energy offset X0 - 8 = -7.75.
     """
+    if solver != "llf":
+        pytest.skip("the Quokka reference used LLF")
     reference = np.loadtxt(
         Path(__file__).with_name("data") / "quokka_material_contact_plm.csv",
         delimiter=",",
