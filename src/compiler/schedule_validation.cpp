@@ -1,6 +1,7 @@
-// ABOUTME: Validates integrator schedules, Runge-Kutta stage algebra, and AMR sync.
-// ABOUTME: Enforces flux-register and average-down debt invariants before reads.
+// ABOUTME: Validates integrator schedule structure and Runge-Kutta stage algebra.
+// ABOUTME: Before-and-after lifecycle facts are delegated to the rule table.
 #include "compiler_internal.hpp"
+#include "lifecycle_rules.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -75,7 +76,7 @@ void validate_stage_sequences(std::vector<ResolvedNode> const &nodes) {
 
 // A loop repeats a complete child step, never a stage fragment or a control
 // operation. Each iteration settles its own interfaces and only accumulates
-// debt on the parent. Thus the debt pass below needs just one lexical visit.
+// debt on the parent. Thus the lifecycle rules need just one lexical visit.
 void validate_subcycles(std::vector<ResolvedNode> const &nodes,
                         MeshConfiguration const &mesh) {
   bool structured = false;
@@ -135,162 +136,6 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
   expect(NodeOp::CommitCoarseStep, 0);
   if (pos != nodes.size()) {
     throw GraphFailure("unexpected operation after structured coarse step");
-  }
-}
-
-void validate_synchronization_debt(std::vector<ResolvedNode> const &nodes,
-                                   int max_level, bool has_fine_level,
-                                   bool operator_contributes_flux) {
-  std::vector<int> flux_debt(static_cast<std::size_t>(max_level), 0);
-  std::vector<bool> average_down_debt(static_cast<std::size_t>(max_level),
-                                      false);
-  for (auto const &node : nodes) {
-    if (node.op == NodeOp::ZeroFluxRegister) {
-      if (!node.level || *node.level < 0 || *node.level >= max_level) {
-        throw GraphFailure("flux-register reset has an invalid interface");
-      }
-      flux_debt[static_cast<std::size_t>(*node.level)] = 0;
-    } else if (node.op == NodeOp::Advance) {
-      if (!node.level) {
-        throw GraphFailure("advance node has no level");
-      }
-      if (has_fine_level && operator_contributes_flux) {
-        if (*node.level < max_level) {
-          ++flux_debt[static_cast<std::size_t>(*node.level)];
-        }
-        if (*node.level > 0) {
-          ++flux_debt[static_cast<std::size_t>(*node.level - 1)];
-        }
-      }
-      if (*node.level > 0) {
-        average_down_debt[static_cast<std::size_t>(*node.level - 1)] = true;
-      }
-    } else if (node.op == NodeOp::Reflux && operator_contributes_flux) {
-      if (!node.level || *node.level < 0 || *node.level >= max_level ||
-          flux_debt[static_cast<std::size_t>(*node.level)] == 0) {
-        throw GraphFailure("reflux has no accumulated flux contributions");
-      }
-      flux_debt[static_cast<std::size_t>(*node.level)] = 0;
-      average_down_debt[static_cast<std::size_t>(*node.level)] = true;
-    } else if (node.op == NodeOp::AverageDown) {
-      if (!node.level || *node.level < 0 || *node.level >= max_level) {
-        throw GraphFailure("average-down has an invalid interface");
-      }
-      if (operator_contributes_flux &&
-          flux_debt[static_cast<std::size_t>(*node.level)] != 0) {
-        throw GraphFailure(
-            "synchronized diagnostics must run after flux correction and "
-            "average-down");
-      }
-      average_down_debt[static_cast<std::size_t>(*node.level)] = false;
-    } else if (node.op == NodeOp::Diagnostics ||
-               node.op == NodeOp::OptionalCheckpoint) {
-      if (std::any_of(flux_debt.begin(), flux_debt.end(),
-                      [](int debt) { return debt != 0; })) {
-        throw GraphFailure(std::string(node_op_name(node.op)) +
-                           " is scheduled while flux-register debt is live");
-      }
-      if (std::any_of(average_down_debt.begin(), average_down_debt.end(),
-                      [](bool pending) { return pending; })) {
-        if (node.op == NodeOp::OptionalCheckpoint) {
-          throw GraphFailure(
-              "checkpoints are only legal at synchronized coarse-step "
-              "boundaries");
-        }
-        throw GraphFailure(
-            "synchronized diagnostics must run after flux correction and "
-            "average-down");
-      }
-    }
-  }
-}
-
-void validate_lifecycle_predicates(std::vector<ResolvedNode> const &nodes,
-                                   int max_level) {
-  std::vector<bool> ghosts_valid(static_cast<std::size_t>(max_level + 1),
-                                 false);
-  std::vector<bool> candidate_validated(static_cast<std::size_t>(max_level + 1),
-                                        false);
-  for (auto const &node : nodes) {
-    int const level = node.level.value_or(0);
-    auto const idx = static_cast<std::size_t>(level);
-    switch (node.op) {
-    case NodeOp::BeginCoarseStep:
-      std::fill(ghosts_valid.begin(), ghosts_valid.end(), false);
-      std::fill(candidate_validated.begin(), candidate_validated.end(), false);
-      break;
-    case NodeOp::MaybeRegrid:
-      for (std::size_t l = idx; l < ghosts_valid.size(); ++l) {
-        ghosts_valid[l] = false;
-      }
-      break;
-    case NodeOp::FillGhosts:
-      if (level != 0) {
-        throw GraphFailure("FillGhosts is only valid on coarse level 0");
-      }
-      ghosts_valid[0] = true;
-      break;
-    case NodeOp::FillPatch:
-      if (level <= 0) {
-        throw GraphFailure("FillPatch requires a fine level (> 0)");
-      }
-      if (!candidate_validated[idx - 1]) {
-        throw GraphFailure("FillPatch on level " + std::to_string(level) +
-                           " requires CandidateValidated on parent level " +
-                           std::to_string(level - 1));
-      }
-      ghosts_valid[idx] = true;
-      break;
-    case NodeOp::Advance:
-      if (node.stage_index == 0) {
-        if (!ghosts_valid[idx]) {
-          throw GraphFailure("Advance on level " + std::to_string(level) +
-                             " requires GhostsValid before stage 0");
-        }
-        ghosts_valid[idx] = false;
-      }
-      if (node.stage_index < 0 || node.stage_count <= 1 ||
-          node.stage_index + 1 >= node.stage_count) {
-        candidate_validated[idx] = true;
-      }
-      break;
-    case NodeOp::CommitFineSubstep:
-      if (level <= 0) {
-        throw GraphFailure("CommitFineSubstep requires a fine level (> 0)");
-      }
-      if (!candidate_validated[idx]) {
-        throw GraphFailure("CommitFineSubstep on level " +
-                           std::to_string(level) +
-                           " requires CandidateValidated");
-      }
-      candidate_validated[idx] = false;
-      ghosts_valid[idx] = false;
-      break;
-    case NodeOp::AverageDown:
-      ghosts_valid[idx] = false;
-      break;
-    case NodeOp::Diagnostics:
-    case NodeOp::OptionalCheckpoint:
-    case NodeOp::CommitCoarseStep:
-      if (!candidate_validated[0]) {
-        throw GraphFailure(std::string(node_op_name(node.op)) +
-                           " requires CandidateValidated on level 0");
-      }
-      for (std::size_t l = 1; l < candidate_validated.size(); ++l) {
-        if (candidate_validated[l]) {
-          throw GraphFailure(std::string(node_op_name(node.op)) +
-                             " precedes CommitFineSubstep on level " +
-                             std::to_string(l));
-        }
-      }
-      break;
-    case NodeOp::ZeroFluxRegister:
-    case NodeOp::Reflux:
-    case NodeOp::SteeringSafePoint:
-    case NodeOp::BeginSubcycle:
-    case NodeOp::EndSubcycle:
-      break;
-    }
   }
 }
 
@@ -381,9 +226,10 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
     }
   }
 
-  validate_synchronization_debt(nodes, max_level, has_fine_level,
-                                operator_contributes_flux);
-  validate_lifecycle_predicates(nodes, max_level);
+  // Ghost validity, candidate validation, flux debt and pending average-down
+  // are before-and-after facts; lifecycle_rules.cpp states them as a table.
+  apply_lifecycle_rules(lifecycle_rules(), nodes, max_level,
+                        operator_contributes_flux);
 
   if (has_fine_level) {
     auto const average_down_positions = positions(NodeOp::AverageDown);

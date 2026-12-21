@@ -172,6 +172,7 @@ foreach(dim IN LISTS PYQUOKKA_SPACEDIM)
     src/compiler/canonical.cpp
     src/compiler/contract_validation.cpp
     src/compiler/graph.cpp
+    src/compiler/lifecycle_rules.cpp
     src/compiler/lowering.cpp
     src/compiler/schedule_validation.cpp
     src/runtime/amr_execution.cpp

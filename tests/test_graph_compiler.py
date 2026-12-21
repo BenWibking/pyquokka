@@ -338,6 +338,27 @@ def test_deep_subcycles_have_linear_static_size(tmp_path, method, stages, depth)
     assert hashlib.sha256(canonical_plan_json(compiled).encode()).hexdigest() == compiled.plan_hash
 
 
+@pytest.mark.parametrize("method,stages", [("subcycled_forward_euler", 1), ("ssprk2", 2)])
+@pytest.mark.parametrize("max_level", range(21))
+def test_stock_integrators_compile_at_every_level(tmp_path, method, stages, max_level):
+    # max_level is bounded at 20, so compiling every level count establishes
+    # schedule validity for all of them; no level is covered by extrapolation.
+    compiled = make_simulation(
+        tmp_path, max_level=max_level, integrator=f"org.pyquokka.integrator:{method}"
+    ).compile()
+    bound = compiled.execution_plan.bound_nodes
+    assert len(bound) == 6 + stages + (8 + stages) * max_level
+    assert {n.level for n in bound if n.op == "Advance"} == set(range(max_level + 1))
+    for node in bound:
+        if node.op == "Advance" and node.stage_index == 0:
+            assert node.requires_predicates == (f"GhostsValid(level={node.level})",)
+        if node.op == "FillPatch":
+            assert node.requires_predicates == (
+                f"CandidateValidated(level={node.level - 1})",
+            )
+    assert hashlib.sha256(canonical_plan_json(compiled).encode()).hexdigest() == compiled.plan_hash
+
+
 def test_refined_index_overflow_rejected_before_mesh_allocation(tmp_path):
     with pytest.raises(ContractError, match="integer index range"):
         make_simulation(tmp_path, max_level=20, cells=2048).compile()

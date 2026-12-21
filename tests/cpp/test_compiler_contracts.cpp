@@ -4,6 +4,7 @@
 
 #include <cassert>
 #include <functional>
+#include <iostream>
 #include <string>
 
 namespace {
@@ -114,8 +115,11 @@ void expect_graph_failure(CompileInput input,
   try {
     static_cast<void>(compile(input));
   } catch (GraphFailure const &error) {
-    assert(std::string(error.what()).find(message_fragment) !=
-           std::string::npos);
+    if (std::string(error.what()).find(message_fragment) == std::string::npos) {
+      std::cerr << "expected \"" << message_fragment << "\", got \""
+                << error.what() << "\"\n";
+      assert(false && "unexpected graph failure message");
+    }
     return;
   }
   assert(false && "expected graph failure");
@@ -268,13 +272,13 @@ int main() {
   std::swap(late_coarse_average_down.integrator_nodes[14],
             late_coarse_average_down.integrator_nodes[15]);
   expect_graph_failure(std::move(late_coarse_average_down),
-                       "flux correction and average-down");
+                       "Diagnostics forbids AverageDownPending(level=0)");
 
   auto average_down_before_reflux = two_level_flux_input();
   std::swap(average_down_before_reflux.integrator_nodes[13],
             average_down_before_reflux.integrator_nodes[14]);
   expect_graph_failure(std::move(average_down_before_reflux),
-                       "flux correction and average-down");
+                       "AverageDown on level 0 forbids FluxDebtLive(level=0)");
 
   auto missing_level_in_schedule = local_source_input();
   missing_level_in_schedule.mesh.max_level = 2;
@@ -451,20 +455,20 @@ int main() {
   advance_without_ghosts.integrator_nodes.erase(
       advance_without_ghosts.integrator_nodes.begin() + 1);
   expect_graph_failure(std::move(advance_without_ghosts),
-                       "requires GhostsValid before stage 0");
+                       "Advance on level 0 requires GhostsValid(level=0)");
 
   auto regrid_invalidates_ghosts = local_source_input();
   regrid_invalidates_ghosts.integrator_nodes.insert(
       regrid_invalidates_ghosts.integrator_nodes.begin() + 2,
       node(2, NodeOp::MaybeRegrid, 0));
   expect_graph_failure(std::move(regrid_invalidates_ghosts),
-                       "requires GhostsValid before stage 0");
+                       "Advance on level 0 requires GhostsValid(level=0)");
 
   auto fill_patch_before_coarse_advance = local_source_input();
   std::swap(fill_patch_before_coarse_advance.integrator_nodes[2],
             fill_patch_before_coarse_advance.integrator_nodes[3]);
   expect_graph_failure(std::move(fill_patch_before_coarse_advance),
-                       "requires CandidateValidated on parent level 0");
+                       "FillPatch on level 1 requires CandidateValidated(level=0)");
 
   auto commit_without_advance = local_source_input();
   commit_without_advance.integrator_nodes.insert(
