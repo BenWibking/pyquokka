@@ -214,6 +214,27 @@ struct Stencil {
     return range.lower <= normal && normal < range.upper;
   }
 
+  // True when a kernel visiting any cell of the update box grown by `extent`
+  // may read the cell displaced by (di, dj, dk) from it. A grown box extends
+  // `extent.axis_ghost_width(axis)` cells on both sides of each axis, as
+  // runtime-bound read regions do, so both shifted ends must lie inside the
+  // declared range.
+  [[nodiscard]] constexpr bool
+  contains_grown_cell_offset(Stencil const &extent, int di, int dj,
+                             int dk) const noexcept {
+    std::array<int, 3> const offsets{di, dj, dk};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      // Widen before adding so the comparison cannot overflow.
+      long long const width = extent.axes[axis].ghost_width();
+      long long const offset = offsets[axis];
+      if (offset - width < axes[axis].lower ||
+          offset + width > axes[axis].upper) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   [[nodiscard]] constexpr bool is_zero(int dims = 3) const noexcept {
     for (int axis = 0; axis < dims && axis < 3; ++axis) {
       auto const &range = axes[static_cast<std::size_t>(axis)];

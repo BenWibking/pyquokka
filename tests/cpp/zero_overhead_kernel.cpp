@@ -103,6 +103,46 @@ AMREX_FORCE_INLINE void typed_flux_loop(UpwindState const &state,
 }
 } // namespace
 
+// Both scratch kernels allocate one value per cell of the update box grown by
+// one cell, fill it from the state, and hand the storage to an opaque
+// consumer, so the pair differs only in `derive_cells` and the typed views.
+// Reads of the scratch go through an ordinary CellReadView, which the
+// flux_view pair already covers.
+extern "C" void consume_scratch(amrex::Array4<amrex::Real const> const &scratch,
+                                amrex::Box const &box) noexcept;
+
+extern "C" void consume_scratch_view(
+    pyquokka::CellReadView<pyquokka::hydro::Density,
+                           pyquokka::Stencil::isotropic(1, AMREX_SPACEDIM)>
+        const &scratch) noexcept;
+
+extern "C" void raw_scratch_kernel(amrex::Box const &region,
+                                   amrex::Array4<amrex::Real const> state) noexcept {
+  if (!amrex::grow(region, -1).ok()) {
+    amrex::Abort("invalid scratch update box");
+  }
+  amrex::FArrayBox scratch(region, 1, amrex::The_Async_Arena());
+  auto const derived = scratch.array();
+  amrex::ParallelFor(region,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                       derived(i, j, k, 0) = 2.0 * state(i, j, k, 0);
+                     });
+  consume_scratch(scratch.const_array(), region);
+}
+
+extern "C" void typed_scratch_kernel(UpwindState state) noexcept {
+  constexpr pyquokka::Stencil extent =
+      pyquokka::Stencil::isotropic(1, AMREX_SPACEDIM);
+  auto const scratch =
+      pyquokka::derive_cells<extent, pyquokka::hydro::Density>(
+          state,
+          [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<extent> cell) noexcept {
+            return pyquokka::QuantityAccess::make<pyquokka::hydro::Density>(
+                2.0 * state.at(cell).raw());
+          });
+  consume_scratch_view(scratch.view<0>());
+}
+
 extern "C" void typed_flux_view_kernel(UpwindState state, XDensityFlux flux,
                                        amrex::Real speed) noexcept {
   if (speed >= 0.0) {

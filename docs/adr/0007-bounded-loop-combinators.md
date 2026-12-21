@@ -2,9 +2,7 @@
 
 ## Status
 
-Proposed for domain review. Decisions 1–3 are implemented for the stock
-operators. Decisions 4–6 (typed plugin-private scratch) are proposed and not
-yet implemented.
+Proposed for domain review (implemented for the stock operators).
 
 ## Context
 
@@ -62,18 +60,23 @@ produced by iterating over the valid domain.
    cell of the update box grown by `Stencil` `G`, and like `LoopCell` can be
    constructed only through `pyquokka::detail::LoopIndexAccess`.
    `CellReadView<Q, S>::at<di, dj, dk>(GrownCell<G>)` compiles only if `G`
-   shifted by `(di, dj, dk)` lies inside `S` on every axis. `LoopCell` is the
-   case `G = Stencil{}`.
+   shifted by `(di, dj, dk)` lies inside `S` on every axis
+   (`Stencil::contains_grown_cell_offset`). A grown box extends `G`'s ghost
+   width on both sides of each axis, as runtime-bound read regions do, so an
+   asymmetric `G` is checked as its symmetric hull. A `GrownCell` does not
+   convert to a `LoopCell` and cannot index a flux or rate view.
 5. **Add `derive_cells<G, Q...>(view, fn)` and `CellScratch<G, Q...>`.**
-   `derive_cells` allocates plugin-private storage on `view.valid_box()` grown
-   by `G`, visits each of its cells once, and stores the `std::tuple<Q...>`
-   that `fn(GrownCell<G>)` returns. The kernel returns values and never
-   indexes the storage, so no scratch cell is left unset. The returned
-   `CellScratch` owns the storage for the rest of the callback and hands out
-   one `CellReadView<Q, G>` per quantity, so later loops read the scratch
-   under the ADR 0005 checks, and a second `derive_cells` may read the first
-   under the rule in decision 4. Views cannot be taken from a temporary
-   `CellScratch`.
+   `derive_cells` allocates plugin-private storage on the update box grown by
+   `G`, visits each of its cells once, and stores what `fn(GrownCell<G>)`
+   returns: an `amrex::GpuTuple<Q...>`, or a bare `Q` when there is one
+   quantity. `view` is any typed read view bound to the callback and supplies
+   the update box. The kernel returns values and never indexes the storage,
+   so no scratch cell is left unset. The returned `CellScratch` owns the
+   storage and hands out one `CellReadView<Q, G>` per quantity through
+   `view<I>()`, so later loops read the scratch under the ADR 0005 checks, and
+   a second `derive_cells` may read the first under the rule in decision 4.
+   `CellScratch` is move-only, has no public constructor, and its `view<I>()`
+   is deleted on temporaries.
 
    ```cpp
    constexpr pyquokka::Stencil reconstruction =
@@ -84,27 +87,27 @@ produced by iterating over the valid domain.
            density, [=] AMREX_GPU_DEVICE(
                         pyquokka::GrownCell<reconstruction> cell) noexcept {
              return closure(density.at(cell), momentum.at(cell),
-                            total_energy.at(cell));
+                            total_energy.at(cell)); // GpuTuple<Pressure, SoundSpeed>
            });
    auto const pressure = primitives.view<0>();
    // pressure.neighbor<-2>(face) ... pressure.neighbor<1>(face) compile;
    // pressure.neighbor<2>(face) does not.
    ```
 
-6. **Restrict `CellReadView(RealCellReadView const &)`** to the typed-task
-   binder and `CellScratch`. While it is public, a plugin can wrap storage it
-   allocated itself in a typed view and bypass decisions 4 and 5.
+6. **Make `CellReadView(RealCellReadView const &)` private.** Only
+   `pyquokka::detail::ViewAccess` constructs a typed read view; the typed-task
+   binder and `CellScratch` go through it. A plugin can no longer wrap storage
+   it allocated itself in a typed view and bypass decisions 4 and 5.
+7. **Move the stock Euler operator's primitive conversion into one
+   `derive_cells` pass.** `hydro_euler` now converts each cell once per stage
+   and reads velocity, pressure and sound speed from scratch at the four cells
+   beside each face. This is the concrete consumer `AGENTS.md` requires. The
+   planned general-EOS material operator, whose mixed-cell closure is an
+   iterative solve, is the consumer that makes the single pass necessary.
 
-The combinators in decision 2 wrap `amrex::ParallelFor` / `amrex::ReduceOps`
-directly and inline away under `-O2` (verified by `zero-overhead-codegen`).
-`derive_cells` must meet the same test before decisions 4–6 are accepted.
-
-Per [`AGENTS.md`](../../AGENTS.md), decisions 4–6 land with a concrete
-consumer: the stock Euler operator's primitive conversion, moved into one
-`derive_cells` pass. That is a mechanical change and must reproduce the
-current results bit for bit. The planned general-EOS material operator, whose
-mixed-cell closure is an iterative solve, is the consumer that makes the
-single pass necessary.
+All combinators and `derive_cells` wrap `amrex::ParallelFor` /
+`amrex::ReduceOps` directly and inline away under `-O2` (verified by
+`zero-overhead-codegen`).
 
 ## Consequences
 
@@ -115,8 +118,8 @@ single pass necessary.
   update box / face box and every relative stencil read offset are now enforced
   at compile time, assuming all views passed to one callback share the same
   underlying update box (which `invoke_operator` guarantees).
-- Once decisions 4–6 are implemented, the same holds for a loop that fills
-  plugin-private scratch and for every later read of that scratch. An
+- The same holds for a loop that fills plugin-private scratch and for every
+  later read of that scratch. An
   interface-normal estimate that reads `at<1>` while filling scratch of
   extent 2 compiles only against an input declared with a 3-cell `Stencil`.
   Not covered: a kernel that captures a raw `amrex::Array4`; an offset chosen
@@ -124,13 +127,21 @@ single pass necessary.
   reads transverse to a face, since `neighbor` reaches along the face normal
   only and transverse reads belong in the cell-centered pass. Scratch is
   allocated once per box per invocation and is not shared with the Task's
-  `.timestep()` callback. No scratch Field or Resource is added, so the
-  canonical Execution Plan is unchanged.
+  `.timestep()` callback. No scratch Field or Resource is added.
+- Contract sentinel auditing does not poison scratch, which the runtime never
+  sees. `derive_cells` writes every scratch cell, and the values it stores are
+  checked for finiteness only where they reach a declared output.
+- Decision 7 does not change the Euler operator's arithmetic, only how often
+  the primitive conversion runs. Results were bit-for-bit identical to the
+  previous build on the tested configuration (Clang, arm64). A compiler that
+  contracts floating-point expressions across statements could fuse
+  operations differently now that the conversion and the reconstruction are
+  in separate loops.
 - Debug / opt-in contract sentinel auditing (`PYQUOKKA_AUDIT_CONTRACTS=1`)
   remains in place as independent defense in depth (for example, catching
   unwritten output cells or non-finite values).
 - The change touches `include/pyquokka/resolved_view.hpp` and both stock
   operator sources, so the build identity changes and existing checkpoints are
-  rejected. The canonical Execution Plan is unchanged, and numerical behavior
-  is unchanged. External plugins must migrate from `loop_cell` / `loop_face`
-  to `for_each_cell` / `for_each_face` / `reduce_cells`.
+  rejected. The canonical Execution Plan is unchanged. External plugins must
+  migrate from `loop_cell` / `loop_face` to `for_each_cell` / `for_each_face` /
+  `reduce_cells`, and can no longer construct a `CellReadView` directly.

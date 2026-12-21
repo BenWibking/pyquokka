@@ -1,11 +1,11 @@
-// ABOUTME: Compile-fail cases for static stencil offsets and bounded loops.
+// ABOUTME: Compile-fail cases for static stencil offsets, bounded loops, and scratch.
 // ABOUTME: tests/check_stencil_offsets.py compiles this once per CASE_* macro.
 //
 // With no CASE_* macro defined this file must compile: it is the positive
 // control, exercising every offset the declared stencils allow as well as the
-// bounded loop combinators. Each CASE_* block adds exactly one forbidden read,
-// store, or token construction and must be rejected with the diagnostic named
-// in check_stencil_offsets.py.
+// bounded loop combinators and `derive_cells`. Each CASE_* block adds exactly
+// one forbidden read, store, token or view construction and must be rejected
+// with the diagnostic named in check_stencil_offsets.py.
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/resolved_view.hpp>
 #if defined(CASE_BINDING_STENCIL_MISMATCH)
@@ -19,6 +19,7 @@ using pyquokka::CellRateView;
 using pyquokka::CellReadView;
 using pyquokka::FaceFluxView;
 using pyquokka::FluxOf;
+using pyquokka::GrownCell;
 using pyquokka::LoopCell;
 using pyquokka::LoopFace;
 using pyquokka::RateOf;
@@ -37,6 +38,16 @@ using WideView = CellReadView<Density, wide>;
 using PointView = CellReadView<Density>; // zero stencil
 using XFluxView = FaceFluxView<FluxOf<Density>, Axis::x>;
 using DensityRateView = CellRateView<RateOf<Density>>;
+
+// Scratch that reaches one cell either way in x and none in y.
+constexpr Stencil narrow = Stencil::cells({{-1, 1}});
+using NarrowCell = GrownCell<narrow>;
+using PointCell = GrownCell<Stencil{}>;
+
+[[nodiscard]] AMREX_GPU_HOST_DEVICE inline Density
+make_density(amrex::Real value) noexcept {
+  return pyquokka::QuantityAccess::make<Density>(value);
+}
 
 [[maybe_unused]] amrex::Real
 allowed(WideView const &view, PointView const &point, XFluxView const &xflux,
@@ -72,6 +83,43 @@ allowed(WideView const &view, PointView const &point, XFluxView const &xflux,
   return pyquokka::reduce_cells<amrex::ReduceOpMax>(
       view, [=] AMREX_GPU_DEVICE(LoopCell cell) noexcept -> amrex::Real {
         return view.at(cell).raw();
+      });
+}
+
+// Filling scratch of x extent 1 from a view of x extent 2 may read one more
+// cell either way; a second scratch may be derived from the first; and a face
+// may read the scratch as far as its extent allows.
+[[maybe_unused]] void allowed_scratch(WideView const &view,
+                                      XFluxView const &xflux,
+                                      DensityRateView const &rate) {
+  auto const scratch = pyquokka::derive_cells<narrow, Density>(
+      view, [=] AMREX_GPU_DEVICE(NarrowCell cell) noexcept {
+        amrex::Real sum = view.at<-1>(cell).raw() + view.at(cell).raw() +
+                          view.at<1>(cell).raw();
+#if AMREX_SPACEDIM >= 2
+        sum += view.at<1, -1>(cell).raw() + view.at<-1, 1>(cell).raw();
+#endif
+        return make_density(sum);
+      });
+  auto const derived = scratch.view<0>();
+  auto const second = pyquokka::derive_cells<Stencil{}, Density, Density>(
+      derived, [=] AMREX_GPU_DEVICE(PointCell cell) noexcept {
+        return amrex::makeTuple(derived.at<-1>(cell), derived.at<1>(cell));
+      });
+  auto const low = second.view<0>();
+  auto const high = second.view<1>();
+  pyquokka::for_each_cell(rate, [=] AMREX_GPU_DEVICE(LoopCell cell) noexcept {
+    rate.store(cell,
+               RateOf<Density>::from_raw(derived.at<-1>(cell).raw() +
+                                         derived.at<1>(cell).raw() +
+                                         low.at(cell).raw() +
+                                         high.at(cell).raw()));
+  });
+  pyquokka::for_each_face(
+      xflux, [=] AMREX_GPU_DEVICE(LoopFace<Axis::x> xface) noexcept {
+        xflux.store(xface,
+                    FluxOf<Density>::from_raw(derived.neighbor<-1>(xface).raw() +
+                                              derived.neighbor<0>(xface).raw()));
       });
 }
 
@@ -156,6 +204,66 @@ void rejected(XFluxView const &flux) {
 // Rate views reject raw integer indices; only a LoopCell is accepted.
 void rejected(DensityRateView const &rate) {
   rate.store(0, 0, 0, RateOf<Density>::from_raw(1.0));
+}
+#elif defined(CASE_GROWN_CELL_OVERREACH)
+// The scratch reaches one cell in x and the read two more: three in all,
+// outside the view's x range of [-2, 2].
+amrex::Real rejected(WideView const &view, NarrowCell cell) {
+  return view.at<2>(cell).raw();
+}
+#elif defined(CASE_GROWN_CELL_EXTENT)
+// A zero-stencil view has no ghost cells, so it cannot fill grown scratch
+// even at zero offset.
+amrex::Real rejected(PointView const &view, NarrowCell cell) {
+  return view.at(cell).raw();
+}
+#elif defined(CASE_GROWN_CELL_TRANSVERSE)
+// The scratch has no y extent, but two cells in y is outside the view's y
+// range in 2D, and there is no y axis in 1D.
+amrex::Real rejected(WideView const &view, NarrowCell cell) {
+  return view.at<0, 2>(cell).raw();
+}
+#elif defined(CASE_GROWN_CELL_STORE_RATE)
+// A cell of a grown box is not an update cell: it cannot index an output.
+void rejected(DensityRateView const &rate, NarrowCell cell) {
+  rate.store(cell, RateOf<Density>::from_raw(1.0));
+}
+#elif defined(CASE_CONSTRUCT_GROWN_CELL)
+// Kernels cannot forge a GrownCell<G> from raw integers.
+NarrowCell rejected() { return NarrowCell(0, 0, 0); }
+#elif defined(CASE_CONSTRUCT_CELL_READ_VIEW)
+// Kernels cannot wrap storage they allocated themselves in a typed view.
+WideView rejected(pyquokka::RealCellReadView const &raw) {
+  return WideView(raw);
+}
+#elif defined(CASE_CONSTRUCT_CELL_SCRATCH)
+// Scratch comes only from derive_cells, which fills every cell.
+pyquokka::CellScratch<narrow, Density> rejected(amrex::Box const &box) {
+  return pyquokka::CellScratch<narrow, Density>(box);
+}
+#elif defined(CASE_SCRATCH_VIEW_FROM_TEMPORARY)
+// A view borrowed from a temporary scratch would dangle.
+auto rejected(WideView const &view) {
+  return pyquokka::derive_cells<narrow, Density>(
+             view, [=] AMREX_GPU_DEVICE(NarrowCell cell) noexcept {
+               return view.at(cell);
+             })
+      .view<0>();
+}
+#elif defined(CASE_SCRATCH_FACE_ABOVE)
+// Scratch of x extent 1 lets a face read only its two adjacent cells.
+amrex::Real rejected(CellReadView<Density, narrow> const &derived,
+                     LoopFace<Axis::x> face) {
+  return derived.neighbor<1>(face).raw();
+}
+#elif defined(CASE_DERIVE_WRONG_RESULT)
+// The kernel must return exactly the scratch quantities, in order.
+void rejected(WideView const &view) {
+  auto const scratch = pyquokka::derive_cells<narrow, Density, Density>(
+      view, [=] AMREX_GPU_DEVICE(NarrowCell cell) noexcept {
+        return view.at(cell);
+      });
+  (void)scratch;
 }
 #endif
 

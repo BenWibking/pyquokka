@@ -38,12 +38,13 @@ Patterns in the current plugins that should not spread:
   ... #else {1.0, 0.0}` (which assumes 2D in the `#else` branch). Agents should
   keep kernels and defaults dimension-agnostic rather than introducing 1D/2D
   special cases.
-- **Redundant work in the inner loop.** The hydro face kernel converts four
-  conserved states to primitives for every face in every direction. That
-  means each cell is converted about 4 × `AMREX_SPACEDIM` times per stage.
-  Quokka instead computes primitives once in a separate pass. An agent copying
-  this structure into a more expensive EOS or a radiation closure will cost a
-  lot of performance.
+- **Redundant work in the inner loop.** The hydro face kernel used to convert
+  four conserved states to primitives for every face in every direction,
+  about 4 × `AMREX_SPACEDIM` conversions per cell per stage. It now converts
+  each cell once per stage in a `pyquokka::derive_cells` pass (ADR 0007), as
+  Quokka does. Its `.timestep()` callback still converts every cell again,
+  because scratch is not shared between callbacks. An operator with a more
+  expensive EOS or a radiation closure should use the same single pass.
 - **NaN as an error channel.** `hllc_flux` returns a NaN flux for an
   inadmissible state. Under debug/opt-in contract auditing
   (`PYQUOKKA_AUDIT_CONTRACTS=1`) the runtime aborts on non-finite flux output,
