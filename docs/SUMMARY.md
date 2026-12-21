@@ -27,6 +27,7 @@
   - [ADR 0004: The plan records the lifecycle facts that were enforced](adr/0004-plan-records-enforced-lifecycle-facts.md)
   - [ADR 0005: Static stencil offsets in typed read views](adr/0005-static-stencil-offsets.md)
   - [ADR 0006: Raise fatal runtime errors on single-rank Python runs](adr/0006-raise-fatal-errors-on-single-rank-runs.md)
+  - [ADR 0008: Topological incidence types for constrained-transport MHD](adr/0008-mhd-topological-incidence-types.md)
 
 # Design Proposals
 
