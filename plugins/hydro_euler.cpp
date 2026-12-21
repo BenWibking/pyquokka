@@ -91,28 +91,17 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
     amrex::Abort("invalid hydro state views");
   }
 
-  auto const valid = density_view.valid_box();
-  if (!valid.ok()) {
-    amrex::Abort("invalid hydro stencil region");
-  }
-
-  amrex::ReduceOps<amrex::ReduceOpMax> reduce_ops;
-  amrex::ReduceData<amrex::Real> reduce_data(reduce_ops);
-
-  reduce_ops.eval(valid, reduce_data,
-                  [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
-                      -> amrex::GpuTuple<amrex::Real> {
-                    auto const cell = pyquokka::loop_cell(i, j, k);
-                    auto const primitive =
-                        pyquokka::hydro::conserved_to_primitive(
-                            density_view.at(cell), momentum_view.at(cell),
-                            energy_view.at(cell), gamma);
-                    return {pyquokka::hydro::valid(primitive)
-                                ? pyquokka::hydro::signal_speed(primitive)
-                                : std::numeric_limits<amrex::Real>::infinity()};
-                  });
-
-  amrex::Real const maximum_signal = amrex::get<0>(reduce_data.value());
+  amrex::Real const maximum_signal =
+      pyquokka::reduce_cells<amrex::ReduceOpMax>(
+          density_view,
+          [=] AMREX_GPU_DEVICE(pyquokka::LoopCell cell) noexcept -> amrex::Real {
+            auto const primitive = pyquokka::hydro::conserved_to_primitive(
+                density_view.at(cell), momentum_view.at(cell),
+                energy_view.at(cell), gamma);
+            return pyquokka::hydro::valid(primitive)
+                       ? pyquokka::hydro::signal_speed(primitive)
+                       : std::numeric_limits<amrex::Real>::infinity();
+          });
   if (!(maximum_signal > 0.0) || !std::isfinite(maximum_signal)) {
     amrex::Abort("hydro state produced an invalid signal speed");
   }
@@ -154,10 +143,9 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
       amrex::Abort("invalid hydro face-flux views");
     }
 
-    auto const face_box = density_flux.region();
-    amrex::ParallelFor(
-        face_box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-          auto const face = pyquokka::loop_face<A>(i, j, k);
+    pyquokka::for_each_face(
+        density_flux,
+        [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
           auto const left_minus = primitive_beside<-2>(
               density_view, momentum_view, energy_view, face, gamma);
           auto const left_center = primitive_beside<-1>(

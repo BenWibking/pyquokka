@@ -3,7 +3,9 @@
 #include <AMReX.H>
 #include <AMReX_Array4.H>
 #include <AMReX_Box.H>
+#include <AMReX_GpuLaunch.H>
 #include <AMReX_REAL.H>
+#include <AMReX_Reduce.H>
 
 #include <pyquokka/contracts.hpp>
 #include <pyquokka/source/v1/quantity.hpp>
@@ -75,13 +77,15 @@ using RealCellWriteView =
 using RealFaceFluxView =
     ResolvedView<amrex::Real, Centering::face, AccessMode::contribute>;
 
-// The cell or face a kernel loop is currently visiting. These carry no
-// arithmetic: a kernel names the cells it reads by a compile-time offset from
-// the visited index, which is how read offsets are checked against the
-// declared Stencil. `loop_cell` and `loop_face` are the only way to make one,
-// and are meant to be called once, on the unmodified indices a loop over the
-// Task's update region (or its faces) supplies. Passing shifted indices to
-// them defeats the check.
+namespace detail {
+struct LoopIndexAccess;
+} // namespace detail
+
+// The cell or face a bounded loop combinator (`for_each_cell`,
+// `for_each_face`, `reduce_cells`) is currently visiting. These tokens carry
+// no public constructors and no arithmetic: kernels receive them only from a
+// bounded loop over a typed view's valid update box or face box and name every
+// read by a compile-time offset checked against the view's declared Stencil.
 class LoopCell {
 public:
   [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int i() const noexcept {
@@ -97,22 +101,11 @@ public:
 private:
   AMREX_GPU_HOST_DEVICE constexpr LoopCell(int i, int j, int k) noexcept
       : i_(i), j_(j), k_(k) {}
-  friend AMREX_GPU_HOST_DEVICE constexpr LoopCell loop_cell(int, int,
-                                                             int) noexcept;
+  friend struct detail::LoopIndexAccess;
   int i_;
   int j_;
   int k_;
 };
-
-[[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr LoopCell
-loop_cell(int i, int j, int k) noexcept {
-  return LoopCell(i, j, k);
-}
-
-template <Axis A> class LoopFace;
-template <Axis A>
-[[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr LoopFace<A>
-loop_face(int i, int j, int k) noexcept;
 
 template <Axis A> class LoopFace {
 public:
@@ -131,18 +124,28 @@ public:
 private:
   AMREX_GPU_HOST_DEVICE constexpr LoopFace(int i, int j, int k) noexcept
       : i_(i), j_(j), k_(k) {}
-  friend AMREX_GPU_HOST_DEVICE constexpr LoopFace
-  loop_face<A>(int, int, int) noexcept;
+  friend struct detail::LoopIndexAccess;
   int i_;
   int j_;
   int k_;
 };
 
-template <Axis A>
-[[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr LoopFace<A>
-loop_face(int i, int j, int k) noexcept {
-  return LoopFace<A>(i, j, k);
-}
+namespace detail {
+struct LoopIndexAccess {
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static constexpr
+      LoopCell
+      cell(int i, int j, int k) noexcept {
+    return LoopCell(i, j, k);
+  }
+
+  template <Axis A>
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static constexpr
+      LoopFace<A>
+      face(int i, int j, int k) noexcept {
+    return LoopFace<A>(i, j, k);
+  }
+};
+} // namespace detail
 
 // Concrete typed views over resolved AMReX arrays. Structural checks (view
 // validity, component count, axis) run once at view construction rather than
@@ -154,15 +157,17 @@ loop_face(int i, int j, int k) noexcept {
 // template argument, and an offset outside S is a compile error. `at` reads
 // relative to an update cell; `neighbor` reads relative to a face. The same S
 // is the stencil recorded in the Task contract, because `read_field<Q, S>`
-// supplies both.
+// supplies both. Because `LoopCell` and `LoopFace<A>` are constructed only by
+// the bounded loop combinators (`for_each_cell`, `for_each_face`,
+// `reduce_cells`), a kernel cannot forge shifted indices or iterate over an
+// oversized box.
 //
-// Limitations: the check covers the offset, not the visited index. It holds
-// only when `loop_cell` / `loop_face` receive the unmodified indices of a loop
-// over the Task's update region or its faces; a loop over a larger box is not
-// detected here. `neighbor` covers offsets along the face normal only. An
-// offset chosen at run time must be written as a selection between statically
-// checked reads. Run-time auditing of ghost reads (PYQUOKKA_AUDIT_CONTRACTS)
-// remains the check for those cases.
+// Limitations: the guarantee assumes all views passed to one callback share
+// the same underlying update box (enforced by `invoke_operator`). `neighbor`
+// covers offsets along the face normal only. An offset chosen at run time must
+// be written as a selection between statically checked reads. Run-time
+// auditing of ghost reads (PYQUOKKA_AUDIT_CONTRACTS) remains an independent
+// defense-in-depth check.
 template <typename QuantityT, Stencil S = Stencil{}> class CellReadView {
 public:
   static_assert(
@@ -258,17 +263,12 @@ public:
 
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
   store(LoopFace<A> face, FluxT const &flux) const noexcept {
-    store(face.i(), face.j(), face.k(), flux);
-  }
-
-  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-  store(int i, int j, int k, FluxT const &flux) const noexcept {
     if constexpr (FluxT::components == 1) {
-      array_(i, j, k, 0) = flux.raw();
+      array_(face.i(), face.j(), face.k(), 0) = flux.raw();
     } else {
       auto const &values = flux.raw();
       for (int c = 0; c < FluxT::components; ++c) {
-        array_(i, j, k, c) = values[c];
+        array_(face.i(), face.j(), face.k(), c) = values[c];
       }
     }
   }
@@ -339,17 +339,12 @@ public:
 
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
   store(LoopCell cell, RateT const &rate) const noexcept {
-    store(cell.i(), cell.j(), cell.k(), rate);
-  }
-
-  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
-  store(int i, int j, int k, RateT const &rate) const noexcept {
     if constexpr (RateT::components == 1) {
-      array_(i, j, k, 0) = rate.raw();
+      array_(cell.i(), cell.j(), cell.k(), 0) = rate.raw();
     } else {
       auto const &values = rate.raw();
       for (int c = 0; c < RateT::components; ++c) {
-        array_(i, j, k, c) = values[c];
+        array_(cell.i(), cell.j(), cell.k(), c) = values[c];
       }
     }
   }
@@ -358,5 +353,53 @@ private:
   amrex::Box region_;
   amrex::Array4<amrex::Real> array_;
 };
+
+// Bounded loop combinators: the sole constructors of LoopCell and LoopFace<A>.
+// Each combinator iterates strictly over the view's valid update box or face
+// box so kernels cannot forge shifted indices or read beyond declared stencils.
+template <typename QuantityT, Stencil S, typename Fn>
+void for_each_cell(CellReadView<QuantityT, S> const &view, Fn fn) {
+  auto const valid = view.valid_box();
+  if (!valid.ok()) {
+    amrex::Abort("invalid cell-loop valid box");
+  }
+  amrex::ParallelFor(valid,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                       fn(detail::LoopIndexAccess::cell(i, j, k));
+                     });
+}
+
+template <typename RateT, typename Fn>
+void for_each_cell(CellRateView<RateT> const &view, Fn fn) {
+  amrex::ParallelFor(view.region(),
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                       fn(detail::LoopIndexAccess::cell(i, j, k));
+                     });
+}
+
+template <typename FluxT, Axis A, typename Fn>
+void for_each_face(FaceFluxView<FluxT, A> const &view, Fn fn) {
+  amrex::ParallelFor(view.region(),
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                       fn(detail::LoopIndexAccess::face<A>(i, j, k));
+                     });
+}
+
+template <typename ReduceOp, typename QuantityT, Stencil S, typename Fn>
+[[nodiscard]] auto reduce_cells(CellReadView<QuantityT, S> const &view, Fn fn) {
+  using ResultT = std::invoke_result_t<Fn, LoopCell>;
+  auto const valid = view.valid_box();
+  if (!valid.ok()) {
+    amrex::Abort("invalid cell-reduction valid box");
+  }
+  amrex::ReduceOps<ReduceOp> reduce_ops;
+  amrex::ReduceData<ResultT> reduce_data(reduce_ops);
+  reduce_ops.eval(valid, reduce_data,
+                  [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
+                      -> amrex::GpuTuple<ResultT> {
+                    return {fn(detail::LoopIndexAccess::cell(i, j, k))};
+                  });
+  return amrex::get<0>(reduce_data.value());
+}
 
 } // namespace pyquokka

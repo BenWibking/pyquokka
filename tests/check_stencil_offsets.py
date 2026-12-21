@@ -29,6 +29,15 @@ CONVERSION_DIAGNOSTICS = (
     "cannot convert",
     "could not convert",
 )
+PRIVATE_CTOR_DIAGNOSTICS = (
+    "private constructor",
+    "is private",
+)
+NO_MATCHING_STORE_DIAGNOSTICS = (
+    "no matching member function",
+    "no matching function",
+    "too many arguments",
+)
 
 # case macro -> tuple of (all_required_substrings, any_of_substrings)
 # When any_of_substrings is empty, only all_required_substrings are checked.
@@ -47,6 +56,22 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "CASE_BINDING_STENCIL_MISMATCH": (
         ("CellReadView",),
         CONVERSION_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_LOOP_CELL": (
+        ("LoopCell",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_LOOP_FACE": (
+        ("LoopFace",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_RAW_INT_STORE_FLUX": (
+        ("store",),
+        NO_MATCHING_STORE_DIAGNOSTICS,
+    ),
+    "CASE_RAW_INT_STORE_RATE": (
+        ("store",),
+        NO_MATCHING_STORE_DIAGNOSTICS,
     ),
 }
 
