@@ -15,6 +15,7 @@
 
 - [Architecture](architecture.md)
 - [Domain vocabulary](developer/glossary.md)
+- [Dependent types and category theory in PyQuokka](developer/type-and-category-theory.md)
 - [Comparison with Quokka, Uintah, and Parthenon](architecture-comparison.md)
 - [Quokka historical bug classification](quokka-bug-classification.md)
 - [Building and testing](developer/building-and-testing.md)
