@@ -331,9 +331,15 @@ the Semantic Graph, Resolved Graph, Execution Plan, and `compiled.plan_hash`.
   compiles a simulation, queries a catalog, or verifies a checkpoint, that
   process is bound to one dimension (`1` or `2`). Start a new Python process to
   run a different dimension.
-- **Fatal runtime errors terminate the process:** Compile-time validation errors
-  and standalone `qk.verify_checkpoint(...)` mismatches raise normal Python
-  exceptions. Once native evolution starts inside `sim.run(...)`, fatal errors
-  (such as invalid physics states, bad steering writes, or callback exceptions)
-  trigger `amrex::Abort()` and immediately terminate the process and MPI job;
-  they cannot be caught with `try`/`except` in Python.
+- **Fatal runtime errors end the run:** Compile-time validation errors and
+  standalone `qk.verify_checkpoint(...)` mismatches raise their own exception
+  types. Once native evolution starts inside `sim.run(...)`, a fatal error
+  (such as an invalid physics state, a bad steering write, or a callback
+  exception) depends on the number of MPI ranks:
+  - **One rank:** `sim.run(...)` raises `pyquokka.errors.FatalRuntimeError`. If
+    one of your callbacks raised, its exception is the `__cause__`. The run is
+    torn down and cannot be resumed, but the process can start a new run or
+    restart from a checkpoint.
+  - **More than one rank:** the failing rank calls `amrex::Abort()`, which
+    terminates the process and the MPI job. This cannot be caught with
+    `try`/`except`.

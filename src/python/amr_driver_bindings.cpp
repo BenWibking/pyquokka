@@ -3,6 +3,7 @@
 #include "amr_driver_bindings.hpp"
 
 #include "amr_hierarchy.hpp"
+#include "fatal_error_bindings.hpp"
 #include "graph.hpp"
 #include "runtime_environment.hpp"
 
@@ -53,6 +54,24 @@ nb::object make_centers_array(int count, amrex::Real lower, int small_end,
   std::size_t const shape[1] = {static_cast<std::size_t>(count)};
   return nb::cast(nb::ndarray<nb::numpy, double>(values, 1, shape, owner));
 }
+
+// Expires a callback lease on every exit, including a raised fatal error.
+class LeaseScope {
+public:
+  explicit LeaseScope(nb::object context) : context_(std::move(context)) {}
+  LeaseScope(LeaseScope const &) = delete;
+  LeaseScope &operator=(LeaseScope const &) = delete;
+  ~LeaseScope() {
+    try {
+      context_.attr("invalidate")();
+    } catch (...) {
+      // A destructor must not throw; the lease check fails closed instead.
+    }
+  }
+
+private:
+  nb::object context_;
+};
 
 struct FieldCallbackBinding {
   int component_offset = 0;
@@ -269,14 +288,19 @@ private:
     nb::object context = driver_module_.attr("AMReXInitializationContext")(
         nb::arg("level") = level, nb::arg("time") = time,
         nb::arg("blocks") = blocks);
+    LeaseScope lease(context);
     try {
       initializer.callback(context);
+    } catch (nb::python_error &error) {
+      pyquokka::native::fail_from_python_callback(
+          error, "Python mesh callback failed: ");
+    } catch (pyquokka::runtime::FatalError const &) {
+      throw;
     } catch (std::exception const &error) {
       amrex::Abort(std::string("Python mesh callback failed: ") + error.what());
     } catch (...) {
       amrex::Abort("Python mesh callback failed with an unknown exception");
     }
-    context.attr("invalidate")();
   }
 
   nb::list build_tagging_blocks(amrex::Geometry const &geometry,
@@ -321,6 +345,7 @@ private:
         build_tagging_blocks(geometry, state, tags, binding, generation);
     nb::object context = driver_module_.attr("AMReXTaggingContext")(
         nb::arg("level") = level, nb::arg("blocks") = blocks);
+    LeaseScope lease(context);
     try {
       refinement_policy_(context);
       std::size_t block_index = 0;
@@ -345,12 +370,16 @@ private:
           }
         }
       }
+    } catch (nb::python_error &error) {
+      pyquokka::native::fail_from_python_callback(
+          error, "Python mesh callback failed: ");
+    } catch (pyquokka::runtime::FatalError const &) {
+      throw;
     } catch (std::exception const &error) {
       amrex::Abort(std::string("Python mesh callback failed: ") + error.what());
     } catch (...) {
       amrex::Abort("Python mesh callback failed with an unknown exception");
     }
-    context.attr("invalidate")();
   }
 
   pyquokka::runtime::AmrHierarchyConfig config_;
@@ -366,9 +395,22 @@ private:
 void bind_native_amr_driver(nb::module_ &module) {
   nb::class_<pyquokka::runtime::RuntimeEnvironment>(module,
                                                     "RuntimeEnvironment")
-      .def(nb::init<int, bool>(), nb::arg("max_grid_size"),
-           nb::arg("enable_profiler") = false)
+      .def(
+          "__init__",
+          [](pyquokka::runtime::RuntimeEnvironment *self, int max_grid_size,
+             bool enable_profiler, bool raise_fatal_errors) {
+            new (self) pyquokka::runtime::RuntimeEnvironment(
+                max_grid_size, enable_profiler,
+                raise_fatal_errors
+                    ? pyquokka::runtime::FatalErrorPolicy::RaiseWhenSerial
+                    : pyquokka::runtime::FatalErrorPolicy::Abort);
+          },
+          nb::arg("max_grid_size"), nb::arg("enable_profiler") = false,
+          nb::arg("raise_fatal_errors") = false)
       .def("close", &pyquokka::runtime::RuntimeEnvironment::close)
+      .def_prop_ro(
+          "raises_fatal_errors",
+          &pyquokka::runtime::RuntimeEnvironment::raises_fatal_errors)
       .def_prop_ro("owns_runtime",
                    &pyquokka::runtime::RuntimeEnvironment::owns_runtime);
   nb::class_<pyquokka::runtime::AmrHierarchy>(module, "_AmrHierarchy");

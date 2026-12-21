@@ -260,25 +260,41 @@ pending requests from any prior session use are cleared on restore.
 
 Native execution uses `amrex::Abort()` for fatal errors during initialization,
 physics callbacks, timestep selection, steering, diagnostics, and checkpoint or
-restart execution. The detecting rank aborts immediately without waiting for an
-error broadcast, reduction, or barrier. Successful operations still perform all
-MPI synchronization required for data motion and output.
+restart execution. What that call does is set by the `FatalErrorPolicy` of the
+active `RuntimeEnvironment`
+([ADR 0006](adr/0006-raise-fatal-errors-on-single-rank-runs.md)):
 
-`RuntimeEnvironment` disables AMReX exception mode and custom error handlers for
-its lifetime. When borrowing an already-initialized AMReX environment, it
-restores the previous settings on normal close; borrowed environments must
-outlive their PyQuokka runtime scopes, which close in reverse creation order.
-Native clients must establish `RuntimeEnvironment` before constructing a
-hierarchy or invoking runtime callbacks.
+- `Abort`, the default, terminates the process and the MPI job. The detecting
+  rank aborts immediately without waiting for an error broadcast, reduction, or
+  barrier. Successful operations still perform all MPI synchronization required
+  for data motion and output.
+- `RaiseWhenSerial` throws `pyquokka::runtime::FatalError` when the job has
+  exactly one rank, and behaves as `Abort` on any other job. The Python layer
+  requests this policy for every run.
+
+`RuntimeEnvironment` owns AMReX's exception mode and error handler for its
+lifetime: exception mode is off, and the handler is either null or the one that
+throws `FatalError`. When borrowing an already-initialized AMReX environment, it
+restores the previous settings on close; borrowed environments must outlive
+their PyQuokka runtime scopes, which close in reverse creation order. Native
+clients must establish `RuntimeEnvironment` before constructing a hierarchy or
+invoking runtime callbacks.
 
 External C++ and Python callback exceptions are caught at the execution seam and
-reported through `amrex::Abort()` with their diagnostic text. A fatal error
-terminates the process (including the embedding Python interpreter and MPI job)
-and cannot be caught as a Python exception or resumed. Failure tests therefore
-run in subprocesses with timeouts, including failures triggered on non-I/O
-ranks. Compile-only validation and standalone checkpoint inspection retain
-normal exception-based reporting because they do not execute distributed
-evolution.
+reported through `amrex::Abort()` with their diagnostic text. `FatalError`
+passes through those seams unchanged, so a native message is the same under
+either policy.
+
+On a single-rank Python run, `FatalError` reaches the caller as
+`pyquokka.errors.FatalRuntimeError`, with the exception of a failed Python
+callback as its `__cause__`. `Simulation.run` tears down the session, hierarchy,
+and environment before the exception leaves, so the run cannot be resumed; the
+process can start another. On more than one rank a fatal error terminates the
+embedding Python interpreter and the MPI job and cannot be caught. Failure tests
+for one rank run in-process; failure tests for more ranks, including failures
+triggered on non-I/O ranks, run in subprocesses with timeouts. Compile-only
+validation and standalone checkpoint inspection raise their own exception types
+because they do not execute distributed evolution.
 
 ## Build, backends, and provenance
 

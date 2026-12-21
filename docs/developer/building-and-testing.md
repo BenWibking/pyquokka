@@ -62,8 +62,8 @@ ctest --preset all-release
 ```
 
 This runs the native compiler-contract, plugin-authoring, execution-runtime,
-hydro, abort/MPI-abort, contract-audit, and `zero-overhead-codegen` checks for
-both 1D and 2D. (Native C++ tests compile with `-UNDEBUG`, so debug contract
+hydro, abort/MPI-abort, fatal-error raise-policy, contract-audit, and
+`zero-overhead-codegen` checks for both 1D and 2D. (Native C++ tests compile with `-UNDEBUG`, so debug contract
 sentinel auditing is enabled automatically.)
 
 For a single dimension (for example, 2D debug):

@@ -13,6 +13,7 @@
 #include "checkpoint_bindings.hpp"
 #include "component_catalog.hpp"
 #include "execution_bindings.hpp"
+#include "fatal_error_bindings.hpp"
 #include "graph.hpp"
 #include "value_conversion.hpp"
 
@@ -144,6 +145,7 @@ CompileInput compile_input_from_python(nb::dict raw) {
 NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
   module.doc() = "PyQuokka native graph compiler and AMR runtime";
   module.attr("spacedim") = PYQUOKKA_SPACEDIM;
+  pyquokka::native::bind_fatal_errors(module);
   bind_native_amr_driver(module);
   bind_native_checkpoint(module);
   pyquokka::native::bind_native_execution(module);
