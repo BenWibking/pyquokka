@@ -23,6 +23,7 @@
   - [ADR 0001: Separate Transport Fluxes and Local Sources](adr/0001-separate-transport-fluxes-and-local-sources.md)
   - [ADR 0002: Bounded AMR subcycles](adr/0002-bounded-amr-subcycles.md)
   - [ADR 0003: Hybrid Physics Contracts and Guarded Callback Seams](adr/0003-stronger-physics-contracts.md)
+  - [ADR 0004: The plan records the lifecycle facts that were enforced](adr/0004-plan-records-enforced-lifecycle-facts.md)
 
 # Design Proposals
 

@@ -1,7 +1,6 @@
 // ABOUTME: Implements canonical JSON serialization and SHA-256 plan hashing.
 // ABOUTME: Defines symbolic node names and canonical plan representations.
 #include "compiler_internal.hpp"
-#include "lifecycle_rules.hpp"
 
 #include <openssl/evp.h>
 
@@ -263,26 +262,19 @@ std::vector<std::string> ResolvedNode::logical_creates() const {
                         : "stage=" + std::to_string(stage_index + 1))};
 }
 
-std::vector<std::string> ResolvedNode::required_predicates() const {
-  return detail::recorded_requires(detail::lifecycle_rules(), *this);
-}
-
-std::vector<std::string> ResolvedNode::established_predicates() const {
-  return detail::recorded_establishes(detail::lifecycle_rules(), *this);
-}
-
 Value ResolvedNode::canonical() const {
   auto const creates = logical_creates();
-  Value::Object result{
-      {"contributes", Value::Array{}},
-      {"creates", detail::strings(creates)},
-      {"establishes", detail::strings(established_predicates())},
-      {"index", index},
-      {"kind", node_op_name(op)},
-      {"level", level ? Value(*level) : Value(nullptr)},
-      {"produces", detail::strings(creates)},
-      {"reads", detail::strings(logical_reads())},
-      {"requires", detail::strings(required_predicates())}};
+  Value::Object result{{"contributes", Value::Array{}},
+                       {"creates", detail::strings(creates)},
+                       {"establishes", detail::strings(establishes_predicates)},
+                       {"forbids", detail::strings(forbids_predicates)},
+                       {"index", index},
+                       {"invalidates", detail::strings(invalidates_predicates)},
+                       {"kind", node_op_name(op)},
+                       {"level", level ? Value(*level) : Value(nullptr)},
+                       {"produces", detail::strings(creates)},
+                       {"reads", detail::strings(logical_reads())},
+                       {"requires", detail::strings(requires_predicates)}};
   if (time) {
     result["time"] = time_point_name(*time);
   }
@@ -385,6 +377,8 @@ Value BoundNode::canonical() const {
   }
   Value::Object result{
       {"establishes_predicates", detail::strings(establishes_predicates)},
+      {"forbids_predicates", detail::strings(forbids_predicates)},
+      {"invalidates_predicates", detail::strings(invalidates_predicates)},
       {"invocations", std::move(invocation_values)},
       {"level", level},
       {"op", std::string(node_op_name(op))},

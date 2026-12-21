@@ -79,13 +79,15 @@ def test_compiler_derives_subcycled_graph_and_ghost_width(tmp_path) -> None:
         "contributes": [],
         "creates": [],
         "establishes": [],
+        "forbids": [],
         "index": 13,
+        "invalidates": [],
         "kind": "SteeringSafePoint",
         "level": None,
         "metadata": {"safe_point": "AFTER_COARSE_STEP"},
         "produces": [],
         "reads": [],
-        "requires": ["HierarchySynchronized"],
+        "requires": [],
     }
     storage = compiled.execution_plan.storage[0]
     assert storage.ghost_cells == 1
@@ -352,10 +354,20 @@ def test_stock_integrators_compile_at_every_level(tmp_path, method, stages, max_
     for node in bound:
         if node.op == "Advance" and node.stage_index == 0:
             assert node.requires_predicates == (f"GhostsValid(level={node.level})",)
+            assert node.invalidates_predicates == (f"GhostsValid(level={node.level})",)
         if node.op == "FillPatch":
             assert node.requires_predicates == (
                 f"CandidateValidated(level={node.level - 1})",
             )
+    diagnostics = next(node for node in bound if node.op == "Diagnostics")
+    assert diagnostics.requires_predicates == ("CandidateValidated(level=0)",)
+    span = "0" if max_level == 1 else f"0..{max_level - 1}"
+    fine = "1" if max_level == 1 else f"1..{max_level}"
+    assert diagnostics.forbids_predicates == (() if max_level == 0 else (
+        f"CandidateValidated(level={fine})",
+        f"FluxDebtLive(level={span})",
+        f"AverageDownPending(level={span})",
+    ))
     assert hashlib.sha256(canonical_plan_json(compiled).encode()).hexdigest() == compiled.plan_hash
 
 

@@ -446,9 +446,24 @@ int main() {
             std::vector<std::string>{"CandidateValidated(level=0)"}));
     assert((bound[3].establishes_predicates ==
             std::vector<std::string>{"GhostsValid(level=1)"}));
+    assert((bound[2].invalidates_predicates ==
+            std::vector<std::string>{"GhostsValid(level=0)"}));
     assert((bound[7].requires_predicates ==
-            std::vector<std::string>{"CandidateValidated(level=0)",
-                                     "HierarchySynchronized"}));
+            std::vector<std::string>{"CandidateValidated(level=0)"}));
+    assert((bound[7].forbids_predicates ==
+            std::vector<std::string>{"CandidateValidated(level=1)",
+                                     "FluxDebtLive(level=0)",
+                                     "AverageDownPending(level=0)"}));
+    // The resolved graph and the Execution Plan record the same facts.
+    auto const &resolved = compiled.resolved_plan.nodes;
+    for (std::size_t i = 0; i < bound.size(); ++i) {
+      assert(resolved[i].requires_predicates == bound[i].requires_predicates);
+      assert(resolved[i].forbids_predicates == bound[i].forbids_predicates);
+      assert(resolved[i].establishes_predicates ==
+             bound[i].establishes_predicates);
+      assert(resolved[i].invalidates_predicates ==
+             bound[i].invalidates_predicates);
+    }
   }
 
   auto advance_without_ghosts = local_source_input();

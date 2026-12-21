@@ -177,11 +177,15 @@ struct ResolvedNode {
   int repeat_count = 0;
   bool coarse_temporal_interpolation = false;
   std::optional<SafePoint> safe_point;
+  // Lifecycle facts the compiler enforced at this node. Filled by compile()
+  // from the lifecycle rule table; empty on integrator input.
+  std::vector<std::string> requires_predicates;
+  std::vector<std::string> forbids_predicates;
+  std::vector<std::string> establishes_predicates;
+  std::vector<std::string> invalidates_predicates;
 
   [[nodiscard]] std::vector<std::string> logical_reads() const;
   [[nodiscard]] std::vector<std::string> logical_creates() const;
-  [[nodiscard]] std::vector<std::string> required_predicates() const;
-  [[nodiscard]] std::vector<std::string> established_predicates() const;
   Value canonical() const;
 };
 
@@ -229,7 +233,9 @@ struct BoundNode {
   double flux_weight = 1.0;
   int repeat_count = 0;
   std::vector<std::string> requires_predicates;
+  std::vector<std::string> forbids_predicates;
   std::vector<std::string> establishes_predicates;
+  std::vector<std::string> invalidates_predicates;
 
   Value canonical() const;
 };
