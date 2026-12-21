@@ -66,8 +66,8 @@ which component of a Field a wall flips.
   zero-gradient ghosts (where consistent Riemann solvers already produce outward
   mass flux), but a non-TVD or diffusive operator that pushes a single material
   inward on an open face would need coupled flux handling.
-- `conserved_mass` counts gas that leaves the domain as drift. A ledger of
-  boundary fluxes is separate work.
+- What leaves the domain is recorded separately; see
+  [ADR 0013](0013-boundary-ledger.md).
 
 ## Difference from Quokka
 

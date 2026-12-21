@@ -122,7 +122,16 @@ domain_2d = qk.Domain(
     Field, so scalar advection cannot use it.
   - `REFLECTING` is a frictionless wall. No mass or energy crosses it, exactly.
 - A non-periodic axis needs at least as many cells as the operator's ghost width.
-- Mass that leaves through `OUTFLOW` shows up as drift in `conserved_mass`.
+- The run result records what left through each side, for every Field:
+
+  ```python
+  result = simulation.run(stop_time=1.0)
+  escaped = result.boundary_outflow[hydro.density]  # (component, axis, side)
+  escaped[0, 0, 1]  # mass that left through the upper x side
+  ```
+
+  Sides are (lower, upper), and amounts are outward positive. For normal
+  momentum, a wall records its impulse. In 2D, amounts are per unit depth.
 
 ### `qk.AMR`
 

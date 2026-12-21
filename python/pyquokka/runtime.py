@@ -2,15 +2,17 @@
 # ABOUTME: Python constructs user-facing result dataclasses but owns no runtime policy.
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import numpy as np
 
 from .checkpoint import checkpoint_identity
 
 if TYPE_CHECKING:
     from .graph.compiler import CompiledSimulation, ResolvedComponentInstance
-    from .simulation import Simulation
+    from .simulation import FieldRef, Simulation
 
 
 @dataclass
@@ -48,6 +50,10 @@ class RunResult:
     wall_time_seconds: float = 0.0
     cell_updates: int = 0
     stopped_by_steering: bool = False
+    # Amount of each Field that has left through each side since the start of the
+    # run, with shape (components, dimension, 2); the last axis is (lower, upper).
+    # Negative amounts have entered.
+    boundary_outflow: dict["FieldRef", np.ndarray] = field(default_factory=dict)
 
 
 class ExecutionRuntime:
@@ -148,7 +154,28 @@ class ExecutionRuntime:
             wall_time_seconds=float(outcome["wall_time_seconds"]),
             cell_updates=int(outcome["cell_updates"]),
             stopped_by_steering=bool(outcome["stopped_by_steering"]),
+            boundary_outflow=self._outflow_from_native(outcome["boundary_outflow"]),
         )
+
+    def _outflow_from_native(self, totals: list[float]) -> dict["FieldRef", np.ndarray]:
+        from .simulation import FieldRef
+
+        by_component = np.array(totals, dtype=np.float64).reshape(
+            -1, self.simulation.dimension, 2
+        )
+        by_type = {
+            item.semantic_type_id: by_component[
+                item.component_offset : item.component_offset + item.components
+            ]
+            for item in self.compiled.execution_plan.storage
+            if item.bundle == "cell_state"
+        }
+        return {
+            FieldRef(instance_id, name): by_type[semantic_type_id].copy()
+            for instance_id, instance in self.components.items()
+            for name, semantic_type_id in instance.contract.exposed_fields.items()
+            if semantic_type_id in by_type
+        }
 
     def _shutdown_amrex(self) -> None:
         self._session = None

@@ -320,8 +320,8 @@ Each **build identity** hashes:
 
 Checkpoints record the build identity, installed native-extension SHA-256,
 compiled component provenance, canonical Execution Plan, simulation script
-SHA-256, diagnostic history and state, steering history, hierarchy metadata, and
-native AMReX `VisMF` field data. Verification rejects any incompatible software
+SHA-256, diagnostic history and state, steering history, hierarchy metadata,
+the Boundary Ledger, and native AMReX `VisMF` field data. Verification rejects any incompatible software
 or plan before reading field data.
 
 ## Deliberate prototype limits
