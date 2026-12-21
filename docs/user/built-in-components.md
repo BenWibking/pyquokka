@@ -17,7 +17,7 @@ pyquokka components inspect org.pyquokka.hydro:euler_hllc --dimension 2
 First-order upwind scalar advection contributing a conservative face-centered
 Transport Flux.
 
-- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-1, 1]` (1 ghost cell).
 - **Exposed Fields:**
 
@@ -44,7 +44,7 @@ primitive-variable piecewise-linear (PLM) reconstruction with Quokka's default
 Sweby limiter and an HLLC Riemann solver. Contributes conservative face-centered
 Transport Fluxes for mass, momentum, and total energy.
 
-- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
 - **Exposed Fields:**
 
@@ -61,7 +61,7 @@ Transport Fluxes for mass, momentum, and total energy.
   | `gamma` | real | `5.0 / 3.0` | No | Adiabatic index (`gamma > 1`) |
   | `cfl` | real | `0.4` | Yes (`AFTER_COARSE_STEP`) | Must lie in `(0, 1]` |
 
-- **Current limitations:** Periodic boundaries only. Intentionally does not yet
+- **Current limitations:** Intentionally does not yet
   include Quokka's PPM reconstruction, dual-energy formalism, first-order flux
   correction (FOFC), timestep retry, passive scalars, physical boundary
   conditions, MHD, dust, or radiation coupling.
@@ -81,7 +81,7 @@ and specific energy with PLM (Sweby limiter), evaluates the equation of state at
 each face, and uses a local Lax-Friedrichs (LLF) flux. Ported from Quokka's
 material EOS path.
 
-- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
 - **Exposed Fields:** `.density`, `.momentum` and `.total_energy`, with the same
   Semantic Types as `euler_hllc`.
@@ -117,7 +117,7 @@ hydro = simulation.add(
 )
 ```
 
-- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
 - **Exposed Fields:** `.partial_densities` (one component per material, in list
   order: mass of that material per total cell volume), `.momentum` and

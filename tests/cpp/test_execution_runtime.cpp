@@ -14,6 +14,7 @@
 #include <AMReX_GpuLaunch.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_ParReduce.H>
+#include <AMReX_PhysBCFunct.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_Reduce.H>
 #include <AMReX_TagBox.H>
@@ -520,7 +521,7 @@ void test_fine_ghost_fill_is_properly_nested() {
             fine, 0.0, hierarchy.old_state(level - 1), 0.0,
             hierarchy.new_state(level - 1), 1.0, 0.0,
             hierarchy.geometry(level - 1), hierarchy.geometry(level), 2,
-            hierarchy.interpolater());
+            hierarchy.interpolater(), hierarchy.boundary_conditions());
         for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
           auto const values = fine.const_array(iterator);
           for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
@@ -622,6 +623,136 @@ bool regrids_keep_thermal_energy_bounded(bool use_reference) {
   }
   hierarchy.clear();
   return bounded;
+}
+
+// Every ghost cell of every level and box must match AMReX's own filler, for
+// each mix of periodic, outflow and wall axes, and none may stay unset.
+void test_physical_boundary_matches_amrex() {
+  namespace BCType = amrex::BCType;
+  int const kinds[][2] = {{BCType::int_dir, BCType::int_dir},
+                          {BCType::foextrap, BCType::reflect_even},
+                          {BCType::reflect_even, BCType::foextrap}};
+  constexpr int components = AMREX_SPACEDIM + 1;
+  constexpr int ghosts = 3;
+  int const cases = AMREX_D_TERM(3, *3, *3);
+  for (int code = 0; code < cases; ++code) {
+    amrex::Array<int, AMREX_SPACEDIM> periodic{};
+    amrex::Vector<amrex::BCRec> conditions(components);
+    int digits = code;
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      auto const &pair = kinds[digits % 3];
+      digits /= 3;
+      periodic[axis] = pair[0] == BCType::int_dir ? 1 : 0;
+      for (int n = 0; n < components; ++n) {
+        auto const rule = [&](int kind) {
+          return kind == BCType::reflect_even && n == axis ? BCType::reflect_odd
+                                                           : kind;
+        };
+        conditions[n].setLo(axis, rule(pair[0]));
+        conditions[n].setHi(axis, rule(pair[1]));
+      }
+    }
+    amrex::Box const domain(amrex::IntVect(0), amrex::IntVect(11));
+    amrex::Geometry const geometry(
+        domain, amrex::RealBox(AMREX_D_DECL(0.0, 0.0, 0.0),
+                               AMREX_D_DECL(1.0, 1.0, 1.0)),
+        0, periodic);
+    amrex::BoxArray boxes(domain);
+    boxes.maxSize(5);
+    amrex::MultiFab state(boxes, amrex::DistributionMapping(boxes), components,
+                          ghosts);
+    state.setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
+    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+      auto const values = state.array(iterator);
+      for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+        for (int n = 0; n < components; ++n) {
+          values(cell(), n) = 0.5 + scattered(cell(), n + 1);
+        }
+      }
+    }
+    state.FillBoundary(geometry.periodicity());
+    amrex::MultiFab reference(boxes, state.DistributionMap(), components,
+                              ghosts);
+    amrex::MultiFab::Copy(reference, state, 0, 0, components, ghosts);
+    amrex::PhysBCFunct<amrex::GpuBndryFuncFab<amrex::FabFillNoOp>> amrex_fill(
+        geometry, conditions,
+        amrex::GpuBndryFuncFab<amrex::FabFillNoOp>(amrex::FabFillNoOp{}));
+    amrex_fill(reference, 0, components, amrex::IntVect(ghosts), 0.0, 0);
+    // Two calls, so component and condition offsets are used.
+    pyquokka::runtime::PhysicalBoundary const boundary(geometry, conditions);
+    boundary(state, 0, 1, amrex::IntVect(ghosts), 0.0, 0);
+    boundary(state, 1, components - 1, amrex::IntVect(ghosts), 0.0, 1);
+    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+      auto const values = state.const_array(iterator);
+      auto const expected = reference.const_array(iterator);
+      for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+        for (int n = 0; n < components; ++n) {
+          assert(values(cell(), n) == expected(cell(), n));
+        }
+        // A direct check at the lower x boundary, without AMReX's filler.
+        int const outside = -1 - cell()[0];
+        if (outside >= 0 && periodic[0] == 0) {
+          bool const wall = conditions[1].lo(0) == BCType::reflect_even;
+          amrex::IntVect inside = cell();
+          inside[0] = wall ? outside : 0;
+          if (iterator.fabbox().contains(inside)) {
+            assert(values(cell(), 0) ==
+                   (wall ? -1.0 : 1.0) * values(inside, 0));
+            assert(values(cell(), 1) == values(inside, 1));
+          }
+        }
+      }
+    }
+  }
+}
+
+// New and moved fine levels beside walls and outflow boundaries: constant data
+// must survive every coarse-to-fine path, and no fine ghost cell may stay unset.
+void test_fine_levels_touch_physical_boundaries() {
+  int tagged_low = -1;
+  pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+  callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                            amrex::MultiFab &state) {
+    state.setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
+    state.setVal(2.0, 0, 1, 0);
+  };
+  callbacks.tag_cells = [&](int, amrex::Geometry const &,
+                            amrex::MultiFab const &, amrex::TagBoxArray &tags) {
+    if (tagged_low >= 0) {
+      tags.setVal(amrex::TagBox::SET,
+                  amrex::Box(amrex::IntVect(tagged_low),
+                             amrex::IntVect(tagged_low + 15)),
+                  0);
+    }
+  };
+  pyquokka::runtime::AmrHierarchyConfig config{
+      uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+      uniform_array<int>(32), 1, 2, 1, 2, uniform_array<int>(0)};
+  amrex::BCRec condition;
+  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+    condition.setLo(axis, amrex::BCType::reflect_even);
+    condition.setHi(axis, amrex::BCType::foextrap);
+  }
+  config.boundary_conditions = {condition};
+  pyquokka::runtime::AmrHierarchy hierarchy(config, callbacks);
+  hierarchy.initialize_from_scratch(0.0);
+  assert(hierarchy.level_count() == 1);
+  hierarchy.copy_old_to_new(0);
+  for (int const low : {0, 8, 16}) {
+    tagged_low = low;
+    hierarchy.regrid_level(0, 0.0);
+    assert(hierarchy.level_count() == 2);
+    auto &fine = hierarchy.old_state(1);
+    assert(!fine.contains_nan(0, 1, 0));
+    fine.setBndry(std::numeric_limits<amrex::Real>::quiet_NaN());
+    pyquokka::runtime::fill_patch_two_levels(
+        fine, 0.0, hierarchy.old_state(0), 0.0, hierarchy.new_state(0), 1.0,
+        0.0, hierarchy.geometry(0), hierarchy.geometry(1), 2,
+        hierarchy.interpolater(), hierarchy.boundary_conditions());
+    assert(!fine.contains_nan(0, 1, 2));
+    assert(fine.min(0, 2) == 2.0 && fine.max(0, 2) == 2.0);
+  }
+  hierarchy.clear();
 }
 
 void test_regrid_interpolates_relative_to_carriers() {
@@ -1210,6 +1341,8 @@ int main(int argc, char **argv) {
     test_ssprk2_stage_execution();
     test_fine_ghost_fill_is_properly_nested();
     test_regrid_interpolates_relative_to_carriers();
+    test_physical_boundary_matches_amrex();
+    test_fine_levels_touch_physical_boundaries();
     auto hierarchy = make_hierarchy();
     auto const epoch_initial = hierarchy.epoch();
     hierarchy.initialize_from_scratch(0.0);

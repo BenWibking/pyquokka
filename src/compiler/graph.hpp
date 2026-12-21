@@ -5,6 +5,7 @@
 
 #include "value.hpp"
 
+#include <array>
 #include <pyquokka/contracts.hpp>
 
 #include <cstdint>
@@ -103,6 +104,8 @@ struct FieldSchema {
   std::string interpolation_carrier;
   std::string interpolation_coefficient;
   std::vector<double> interpolation_coefficients;
+  // Components are the x, y and z parts of a vector; a wall flips the normal one.
+  bool spatial_vector = false;
 
   bool operator==(FieldSchema const &) const = default;
 };
@@ -276,9 +279,16 @@ struct StorageBinding {
   // Set when AMR interpolates this Field relative to a carrier Field.
   std::string interpolation_carrier;
   std::vector<double> interpolation_coefficients;
+  // Set when a reflecting wall flips this Field's normal component.
+  bool reflects_as_vector = false;
 
   Value canonical() const;
 };
+
+enum class BoundaryKind : std::uint8_t { periodic, outflow, reflecting };
+
+const char *boundary_kind_name(BoundaryKind value);
+BoundaryKind parse_boundary_kind(std::string_view name);
 
 struct MeshConfiguration {
   int dimension = 1;
@@ -291,7 +301,10 @@ struct MeshConfiguration {
   int regrid_interval = -1;
   bool subcycling = true;
   std::vector<int> periodic;
+  // Lower and upper kind per axis. Empty when every axis is periodic.
+  std::vector<std::array<BoundaryKind, 2>> boundaries;
 
+  [[nodiscard]] bool has_reflecting_wall() const;
   Value canonical() const;
 };
 

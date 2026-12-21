@@ -74,15 +74,6 @@ template <int normal, Axis A>
   return result;
 }
 
-bool periodic_domain(pyquokka::plugin::TaskContext const &context) {
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    if (context.periodic[direction] == 0) {
-      return false;
-    }
-  }
-  return true;
-}
-
 amrex::Real
 dt_constraint(pyquokka::plugin::TaskContext const &context,
               pyquokka::plugin::ParameterLookup const &parameters,
@@ -92,10 +83,8 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
   auto const gamma = parameters.get(gamma_parameter);
   auto const cfl = parameters.get(cfl_parameter);
 
-  if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0) ||
-      !periodic_domain(context)) {
-    amrex::Abort(
-        "hydro requires valid gamma, CFL in (0, 1], and periodic boundaries");
+  if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0)) {
+    amrex::Abort("hydro requires valid gamma and CFL in (0, 1]");
   }
 
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
@@ -140,8 +129,8 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
   auto const gamma = parameters.get(gamma_parameter);
   auto const cfl = parameters.get(cfl_parameter);
   if (!pyquokka::hydro::valid_gamma(gamma) || !(cfl > 0.0 && cfl <= 1.0) ||
-      context.dt < 0.0 || !periodic_domain(context)) {
-    amrex::Abort("invalid hydro parameters, timestep, or periodic boundaries");
+      context.dt < 0.0) {
+    amrex::Abort("invalid hydro parameters or timestep");
   }
 
   auto const density_view = views.density;
@@ -220,7 +209,7 @@ pyquokka::plugin::Plugin plugin_definition() {
       .evolution(Evolution::conserved);
 
   Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
-  momentum.shape({3})
+  momentum.spatial_vector()
       .dimensions(DimensionSpec::momentum_density())
       .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)

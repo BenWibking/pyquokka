@@ -517,6 +517,29 @@ int main() {
   expect_contract_failure(std::move(wrong_count),
                           "has 2 values for 1 carrier components");
 
+  // A wall needs to know which components are a vector.
+  auto undeclared_vector = local_source_input();
+  undeclared_vector.components[0].contract.fields[0].components = 3;
+  undeclared_vector.components[0].contract.semantic_types[0].shape = {3};
+  undeclared_vector.mesh.periodic[0] = 0;
+  undeclared_vector.mesh.boundaries.assign(
+      PYQUOKKA_SPACEDIM, {pyquokka::compiler::BoundaryKind::periodic,
+                          pyquokka::compiler::BoundaryKind::periodic});
+  undeclared_vector.mesh.boundaries[0] = {
+      pyquokka::compiler::BoundaryKind::outflow,
+      pyquokka::compiler::BoundaryKind::outflow};
+  static_cast<void>(compile(undeclared_vector));
+  undeclared_vector.mesh.boundaries[0][1] =
+      pyquokka::compiler::BoundaryKind::reflecting;
+  expect_contract_failure(undeclared_vector, "neither a spatial_vector nor");
+  auto declared_vector = undeclared_vector;
+  declared_vector.components[0].contract.fields[0].spatial_vector = true;
+  assert(compile(declared_vector).execution_plan.storage[0].reflects_as_vector);
+  auto missing_boundary = local_source_input();
+  missing_boundary.mesh.periodic[0] = 0;
+  expect_contract_failure(std::move(missing_boundary),
+                          "axis 0 is not periodic and needs");
+
   // Structured metadata negative contract tests:
   auto none_evolution = local_source_input();
   none_evolution.components[0].contract.semantic_types[0].evolution =

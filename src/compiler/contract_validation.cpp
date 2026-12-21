@@ -30,6 +30,27 @@ bool contains_resolved(ComponentInstance const &instance,
   });
 }
 
+void validate_boundaries(MeshConfiguration const &mesh) {
+  if (!mesh.boundaries.empty() &&
+      mesh.boundaries.size() != mesh.periodic.size()) {
+    throw ContractFailure("mesh needs a boundary pair for each axis");
+  }
+  for (std::size_t axis = 0; axis < mesh.periodic.size(); ++axis) {
+    auto const [lower, upper] =
+        mesh.boundaries.empty()
+            ? std::array{BoundaryKind::periodic, BoundaryKind::periodic}
+            : mesh.boundaries[axis];
+    bool const periodic = mesh.periodic[axis] != 0;
+    if ((lower == BoundaryKind::periodic) != periodic ||
+        (upper == BoundaryKind::periodic) != periodic) {
+      throw ContractFailure("axis " + std::to_string(axis) +
+                            (periodic ? " is periodic and cannot have"
+                                      : " is not periodic and needs") +
+                            " a physical boundary on each side");
+    }
+  }
+}
+
 void validate_mesh(CompileInput const &input) {
   if (input.dimension != PYQUOKKA_SPACEDIM ||
       input.mesh.dimension != input.dimension) {
@@ -62,6 +83,7 @@ void validate_mesh(CompileInput const &input) {
       cells *= input.mesh.refinement_ratio;
     }
   }
+  validate_boundaries(input.mesh);
 }
 
 void validate_component_task(ComponentInstance const &instance,
@@ -400,6 +422,37 @@ void resolve_interpolation(ComponentInstance &instance) {
       fail("parameter " + field.interpolation_coefficient + " has " +
            std::to_string(items.size()) + " values for " +
            std::to_string(carrier->components) + " carrier components");
+    }
+  }
+}
+
+void plan_reflections(std::vector<StorageBinding> &storage,
+                      std::map<std::string, FieldSchema> const &fields,
+                      MeshConfiguration const &mesh) {
+  if (!mesh.has_reflecting_wall()) {
+    return;
+  }
+  for (auto &item : storage) {
+    if (item.bundle != "cell_state") {
+      continue;
+    }
+    auto const &field = fields.at(item.semantic_type_id);
+    if (field.components > 1 && field.family.empty() && !field.spatial_vector) {
+      throw ContractFailure("field " + item.semantic_type_id +
+                            " has several components but is neither a "
+                            "spatial_vector nor a family, so a reflecting "
+                            "wall is undefined for it");
+    }
+    item.reflects_as_vector = field.spatial_vector;
+    for (std::size_t axis = 0; axis < mesh.boundaries.size(); ++axis) {
+      auto const &pair = mesh.boundaries[axis];
+      if ((pair[0] == BoundaryKind::reflecting ||
+           pair[1] == BoundaryKind::reflecting) &&
+          mesh.base_cells[axis] < item.ghost_cells) {
+        throw ContractFailure("axis " + std::to_string(axis) +
+                              " has a reflecting wall and needs at least " +
+                              std::to_string(item.ghost_cells) + " cells");
+      }
     }
   }
 }

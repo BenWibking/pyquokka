@@ -102,8 +102,25 @@ domain_2d = qk.Domain(
 
 - Every tuple (`cells`, `lower`, `upper`, `periodic`) must match `dimension`.
 - All cell counts must be positive and `upper[d] > lower[d]` on every axis.
-- **Current limit:** Only periodic domains (`periodic=(True, ...)` on all axes)
-  are supported in the prototype.
+- An axis that is not periodic needs a (lower, upper) pair in `boundaries`:
+
+  ```python
+  # A tube: a wall on the left, open on the right, periodic in y.
+  tube = qk.Domain(
+      cells=(256, 64),
+      lower=(0.0, 0.0),
+      upper=(4.0, 1.0),
+      periodic=(False, True),
+      boundaries=((qk.Boundary.REFLECTING, qk.Boundary.OUTFLOW), None),
+  )
+  ```
+
+  - `OUTFLOW` copies the nearest interior cell. Supersonic flow leaves cleanly.
+    Subsonic waves partly reflect, and gas can flow back in, so keep the boundary
+    away from the region of interest.
+  - `REFLECTING` is a frictionless wall. It conserves mass and energy, but not
+    momentum. The axis needs at least as many cells as the operator's ghost width.
+- Mass that leaves through `OUTFLOW` shows up as drift in `conserved_mass`.
 
 ### `qk.AMR`
 

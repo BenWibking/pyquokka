@@ -233,6 +233,9 @@ public:
   [[nodiscard]] std::string const &interpolation_coefficient() const noexcept {
     return interpolation_coefficient_;
   }
+  [[nodiscard]] bool is_spatial_vector() const noexcept {
+    return spatial_vector_;
+  }
   [[nodiscard]] Resource resource() const { return semantic_type_.resource(); }
   [[nodiscard]] Resource next() const { return semantic_type_.next(); }
   [[nodiscard]] Resource flux() const { return semantic_type_.flux(); }
@@ -256,6 +259,15 @@ public:
     }
     semantic_type_.shape(value);
     components_ = components;
+    spatial_vector_ = false;
+    return *this;
+  }
+  // Three components: the x, y and z parts of a vector, in every dimension. A
+  // reflecting wall flips the part normal to it. Fields with several components
+  // that are neither this nor a family cannot be used with reflecting walls.
+  Field &spatial_vector() {
+    shape({3});
+    spatial_vector_ = true;
     return *this;
   }
   // One scalar component per member of the family named by Tag. The compiler
@@ -318,6 +330,7 @@ private:
   std::string family_;
   std::string interpolation_carrier_;
   std::string interpolation_coefficient_;
+  bool spatial_vector_ = false;
 };
 
 inline Capability Capability::field(Field const &v) {

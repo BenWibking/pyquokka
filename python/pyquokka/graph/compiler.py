@@ -155,6 +155,7 @@ class GraphCompiler:
                 ),
                 "subcycling": simulation.amr.subcycling,
                 "periodic": [int(value) for value in simulation.domain.periodic],
+                "boundaries": simulation.domain.boundary_names(simulation.dimension),
             },
             "components": component_inputs,
             "initial_conditions": {

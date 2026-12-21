@@ -321,11 +321,46 @@ Value StorageBinding::canonical() const {
         {"carrier", interpolation_carrier},
         {"coefficients", detail::numbers(interpolation_coefficients)}};
   }
+  if (reflects_as_vector) {
+    result["reflects_as_vector"] = true;
+  }
   return result;
 }
 
+const char *boundary_kind_name(BoundaryKind value) {
+  switch (value) {
+  case BoundaryKind::periodic:
+    return "periodic";
+  case BoundaryKind::outflow:
+    return "outflow";
+  case BoundaryKind::reflecting:
+    return "reflecting";
+  }
+  throw ContractFailure("unknown boundary kind");
+}
+
+BoundaryKind parse_boundary_kind(std::string_view name) {
+  for (auto const kind : {BoundaryKind::periodic, BoundaryKind::outflow,
+                          BoundaryKind::reflecting}) {
+    if (name == boundary_kind_name(kind)) {
+      return kind;
+    }
+  }
+  throw ContractFailure("unknown boundary kind " + std::string(name));
+}
+
+bool MeshConfiguration::has_reflecting_wall() const {
+  for (auto const &[lower_kind, upper_kind] : boundaries) {
+    if (lower_kind == BoundaryKind::reflecting ||
+        upper_kind == BoundaryKind::reflecting) {
+      return true;
+    }
+  }
+  return false;
+}
+
 Value MeshConfiguration::canonical() const {
-  return Value::Object{{"base_cells", detail::numbers(base_cells)},
+  Value::Object result{{"base_cells", detail::numbers(base_cells)},
                        {"dimension", dimension},
                        {"lower", detail::numbers(lower)},
                        {"max_grid_size", max_grid_size},
@@ -335,6 +370,15 @@ Value MeshConfiguration::canonical() const {
                        {"regrid_interval", regrid_interval},
                        {"subcycling", subcycling},
                        {"upper", detail::numbers(upper)}};
+  if (!boundaries.empty()) {
+    Value::Array axes;
+    for (auto const &[lower_kind, upper_kind] : boundaries) {
+      axes.emplace_back(Value::Array{Value(boundary_kind_name(lower_kind)),
+                                     Value(boundary_kind_name(upper_kind))});
+    }
+    result["boundaries"] = std::move(axes);
+  }
+  return result;
 }
 
 Value RuntimeParameterBinding::canonical() const {

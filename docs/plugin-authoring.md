@@ -389,6 +389,19 @@ fill_family_flux(flux, face, [&](FamilyIndex<Materials> k) {
   no per-cell storage of length N, no family rate output yet, and members are
   scalars.
 
+### Vector Fields and walls
+
+The runtime fills ghost cells beyond the domain, so operators need no boundary
+code. A reflecting wall flips the normal component of vectors, so declare them:
+
+```cpp
+momentum.spatial_vector();  // three components: x, y and z in every dimension
+```
+
+With a wall, a Field that has several components and is neither a vector nor a
+family is a contract error
+([ADR 0010](adr/0010-physical-boundary-fills.md)).
+
 ### AMR interpolation of coupled Fields
 
 AMR limits each Field separately when it fills fine ghost cells or creates fine
