@@ -184,7 +184,7 @@ apptainer exec pyquokka_latest.sif pyquokka run examples/hydro_richtmeyer_meshko
 
 Implemented today:
 - 1D and 2D double-precision CPU builds with MPI-distributed AMReX state
-- Periodic domains and bounded ratio-2 AMR subcycles (`max_level` 0–20) with
+- Periodic, outflow and reflecting boundaries, and bounded ratio-2 AMR subcycles (`max_level` 0–20) with
   dynamic regridding. See [depth and resource limits](docs/architecture.md#amr-subcycles).
 - Built-in operators (`org.pyquokka.advection:upwind`,
   `org.pyquokka.hydro:euler_hllc` with PLM-HLLC), integrators

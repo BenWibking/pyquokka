@@ -157,9 +157,6 @@ amrex::Real dt_constraint(TaskContext const &context,
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
-    if (context.periodic.along<A>() == 0) {
-      amrex::Abort("material hydro requires periodic boundaries");
-    }
     minimum_spacing = amrex::min(minimum_spacing, context.dx.along<A>());
   });
   amrex::Real const maximum_signal =
@@ -385,7 +382,7 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
 //   near-vacuum can leave the EOS domain without first-order fallback, and
 //   grid-aligned shocks can grow carbuncles in 2D. LLF smears contacts,
 //   including stationary ones.
-// - Periodic 1D and 2D on CPU.
+// - 1D and 2D on CPU.
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -397,7 +394,7 @@ pyquokka::plugin::Plugin plugin_definition() {
       .evolution(Evolution::conserved);
 
   Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
-  momentum.shape({3})
+  momentum.spatial_vector()
       .dimensions(DimensionSpec::momentum_density())
       .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)

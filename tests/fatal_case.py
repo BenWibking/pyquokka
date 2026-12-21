@@ -7,7 +7,6 @@ from pathlib import Path
 
 from mpi4py import MPI
 import pyquokka as qk
-from pyquokka.components import build_identity
 
 try:
     from .helpers import make_simulation
@@ -15,56 +14,8 @@ except ImportError:  # run as a script
     from helpers import make_simulation
 
 
-def nonperiodic(tmp_path: Path, dimension: int):
-    simulation = qk.Simulation(
-        dimension=dimension,
-        domain=qk.Domain(
-            cells=(16,) * dimension,
-            lower=(0.0,) * dimension,
-            upper=(1.0,) * dimension,
-            periodic=(False,) + (True,) * (dimension - 1),
-        ),
-        amr=qk.AMR(
-            max_level=0,
-            refinement_ratio=2,
-            subcycling=True,
-            max_grid_size=16,
-        ),
-        output_directory=tmp_path,
-    )
-    hydro = simulation.add("org.pyquokka.hydro:euler_hllc")
-    simulation.set_integrator(
-        "org.pyquokka.integrator:ssprk2"
-    )
-
-    @simulation.initial_condition(hydro.density)
-    def initialize_density(ctx):
-        for block in ctx.blocks():
-            block.array[...] = 1.0
-
-    @simulation.initial_condition(hydro.momentum)
-    def initialize_momentum(ctx):
-        for block in ctx.blocks():
-            block.array[...] = 0.0
-
-    @simulation.initial_condition(hydro.total_energy)
-    def initialize_energy(ctx):
-        for block in ctx.blocks():
-            block.array[...] = 1.5
-
-    simulation.run(stop_time=0.01)
-
-
 def main():
     case = sys.argv[1]
-    if case == "nonperiodic":
-        dimension = (
-            int(sys.argv[2])
-            if len(sys.argv) > 2
-            else int(build_identity()["dimension"])
-        )
-        nonperiodic(Path.cwd(), dimension)
-        return
     run_case(case, Path.cwd())
 
 

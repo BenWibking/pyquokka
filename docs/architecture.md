@@ -329,11 +329,11 @@ or plan before reading field data.
 The current prototype intentionally scopes itself to:
 
 - 1D and 2D CPU double-precision builds;
-- periodic domains, up to 20 fine levels, ratio-2 subcycling, and dynamic
+- periodic, outflow and reflecting boundaries, up to 20 fine levels, ratio-2 subcycling, and dynamic
   regridding;
 - one packed, checkpointed, cell-centered state bundle with old/new slots and
   conservative cell-average transfer.
 
-3D builds, non-periodic physical boundaries, non-subcycled AMR schedules,
+3D builds, user-defined boundary conditions, non-subcycled AMR schedules,
 production GPU execution, implicit solves, and checkpoint migration remain
 deferred.
