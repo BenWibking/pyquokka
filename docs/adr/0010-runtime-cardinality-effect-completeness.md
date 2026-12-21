@@ -2,11 +2,11 @@
 
 ## Status
 
-Draft for review. No code yet: per
-[ADR 0003](0003-stronger-physics-contracts.md) and `AGENTS.md`, the
-implementation lands with its first physics consumer. That consumer is now the
-multi-material hydro operator, where the case file chooses the number of
-materials `N`. Passive scalars and multi-group radiation come later.
+Draft for review. Per [ADR 0003](0003-stronger-physics-contracts.md) and
+`AGENTS.md`, the implementation lands with its first physics consumer: the
+multi-material hydro operator on branch `feat/material-families`, where the case
+file chooses the number of materials `N`. The names below are the ones it uses.
+Passive scalars and multi-group radiation come later.
 
 ## Context
 
@@ -51,12 +51,11 @@ resource binding already carry a Field's component count as a run-time integer.
    The component declares the family and its per-member parameters:
 
    ```cpp
-   // Conceptual API; names may change in review.
-   Family materials("materials");
-   auto gamma = materials.real_parameter("gamma");
-   auto cv = materials.real_parameter("specific_heat");
+   struct Materials { static constexpr char const *name = "materials"; };
+   FamilyRealParameter<Materials> gamma{"gamma", 5.0 / 3.0};
+   FamilyRealParameter<Materials> cv{"specific_heat", 1.0};
    Field partial_density("org.pyquokka.hydro.partial_density.cell_average@1");
-   partial_density.members(materials);
+   partial_density.members<Materials>();
    ```
 
    - The case file supplies each per-member parameter as a list. The common
@@ -64,55 +63,55 @@ resource binding already carry a Field's component count as a run-time integer.
      could disagree with them.
    - Lists of different lengths, or empty lists, are a contract error raised
      before the run starts.
+   - Per-member parameters cannot be steered, because that could change the
+     count.
    - The resolved extent is recorded in the canonical Execution Plan.
 2. **Opaque member tokens.** `FamilyIndex<Tag>` has no public constructor and no
    integer arithmetic, like `LoopCell` and `LoopFace<A>` in
    [ADR 0007](0007-bounded-loop-combinators.md). Family views and per-member
    parameters accept only a `FamilyIndex` with their own tag, never an `int`.
 3. **Total fill for outputs.** Family flux and rate views have no public
-   `store`. `fill_family_flux(view, face, fn)` and `fill_family_rate(view, cell,
-   fn)` own the loop over members, and `fn` must return `FluxOf<Q>` or
-   `RateOf<Q>` for each one.
-4. **Total sum for coupled reads.** `sum_family<T>(family, fn)` starts from
+   `store`. `fill_family_flux(view, face, fn)` owns the loop over members, and
+   `fn` must return `FluxOf<Q>` for each one. A matching `fill_family_rate` for
+   `RateOf<Q>` lands with the first family source; hydro needs only fluxes.
+4. **Total fold for coupled reads.** `fold_family<T>(family, fn)` starts from
    `T{}`, calls `fn(FamilyIndex<Tag>)` once for every member in ascending order,
-   and adds the results with `+=`. `T` may be a struct, so one pass can gather
-   all the sums a Newton step needs.
-   - This is the only way to combine members inside a kernel. A kernel that
-     needs a different reduction (a maximum, say) adds a named combinator with
-     its consumer.
+   and combines the results with `T`'s `+=`. `T` may be a struct, so one pass can
+   gather all the sums a Newton step needs.
+   - This is the only way to combine members inside a kernel. `+=` need not be
+     addition: the mixture solve also takes the smallest stiffening pressure and
+     the largest gamma among the materials present, in the same pass as its
+     sums. That is why this is a fold and not a sum.
    - Because the order is fixed, results do not depend on box layout or rank
      count. Reordering members in the case file changes sums at roundoff.
 5. **No per-cell array of length `N`.** The library offers neither
    `N`-sized local storage nor `N`-sized scratch, so there is no compiled-in
    maximum. The mixture solve does not need one: its unknowns are `P` and `T`,
-   and the material terms are recomputed inside `sum_family`.
+   and the material terms are recomputed inside `fold_family`.
 6. **One binding per Task.** `typed_task(...)` binds read views, output views and
    per-member parameters with the same tag to the same resolved extent. Plan
    validation rejects a Task that would bind one tag to two extents.
 7. **Auditing covers every member.** `PYQUOKKA_AUDIT_CONTRACTS=1` poisons each
    member's output slot and checks that it is finite afterwards.
 
-A face kernel for the first consumer then reads:
+A face kernel for the first consumer then reads, in outline:
 
 ```cpp
-auto const mixture = solve_pressure_temperature(
-    specific_energy, [=](auto const &terms_at) {
-      return pyquokka::sum_family<ClosureSums>(
-          materials, [=](pyquokka::FamilyIndex<Materials> k) {
-            return terms_at(partial_at_face(k), gamma[k], cv[k]);
-          });
+auto const eos = mixture.from_thermal_energy(partial_at_face, thermal);
+auto const density = pyquokka::fold_family<Sum>(
+    materials, [&](pyquokka::FamilyIndex<Materials> k) {
+      return Sum{partial_at_face(k)};
     });
 // ...
 pyquokka::fill_family_flux(
-    partial_flux, face,
-    [=](pyquokka::FamilyIndex<Materials> k) -> pyquokka::FluxOf<PartialDensity> {
-      return llf_mass_flux(k, left, right, speed);
+    partial_flux, face, [&](pyquokka::FamilyIndex<Materials> k) {
+      return pyquokka::FluxOf<PartialDensity>::from_raw(mass_flux(k));
     });
 ```
 
 ## Consequences
 
-- Within a fill or a sum, a kernel cannot skip a member, run past the end, or
+- Within a fill or a fold, a kernel cannot skip a member, run past the end, or
   use a raw integer or another family's index.
 - **Not covered at compile time:** a kernel that never calls the fill at all
   still compiles, and leaves zero flux. The contract audit catches that. A
@@ -133,8 +132,12 @@ pyquokka::fill_family_flux(
 
 - **Consumer:** multi-material hydro in 1D and 2D with `N = 1, 2, 3, 5`, from one
   compiled build, with AMR subcycling and reflux, on one and two MPI ranks.
-- **Reduction to one material:** `N = 1` reproduces the single-material
-  stiffened-gas operator to roundoff.
+- **Reduction to one material:** the `N = 1` equation of state matches the
+  single-material stiffened gas to roundoff, and `N = 1` runs converge at second
+  order to the same kind of exact solution. The two operators do not agree to
+  roundoff. The single-material one limits energy per mass; the mixture limits
+  thermal energy per volume, like the partial densities, because that keeps a
+  two-material contact uniform to roundoff.
 - **Property tests:** each material's mass is conserved across AMR interfaces;
   partial densities stay non-negative at reconstructed faces; splitting a
   material into identical parts, and reordering materials, leave the flow
@@ -147,7 +150,7 @@ pyquokka::fill_family_flux(
   restart with a different `N`.
 - **Audit test:** a Task that never fills its family flux aborts under auditing.
 - **Overhead:** extend `tests/cpp/zero_overhead_kernel.cpp` to compare
-  `fill_family_flux` and `sum_family` with hand-written loops, per innermost
+  `fill_family_flux` and `fold_family` with hand-written loops, per innermost
   loop.
 
 ## Open questions for review
