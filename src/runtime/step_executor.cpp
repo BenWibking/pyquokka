@@ -181,6 +181,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
   std::vector<bool> ghosts_valid(level_time.size(), false);
 
   auto synchronized_view = [&]() {
+    hierarchy.boundary_ledger().commit();
     if (pending_dt[0] <= 0.0) {
       amrex::Abort("hierarchy read precedes completed coarse advance");
     }
@@ -370,6 +371,17 @@ std::uint64_t StepExecutor::execute_coarse_step(
                          node.rhs_weight);
       ghosts_valid[level_index] = false;
       if (final_stage) {
+        amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> level_flux{};
+        for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+          level_flux[direction] = &hierarchy.face_flux(node.level, direction);
+        }
+        // The finer level's boxes cannot change before it catches up.
+        hierarchy.boundary_ledger().accumulate(
+            level_flux, step_start, hierarchy.geometry(node.level),
+            node.level + 1 < hierarchy.level_count()
+                ? &hierarchy.box_array(node.level + 1)
+                : nullptr,
+            hierarchy.refinement_ratio(), level_dt);
         pending_dt.at(level_index) = level_dt;
         cell_updates +=
             static_cast<std::uint64_t>(hierarchy.box_array(node.level).numPts());
@@ -482,6 +494,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
         break;
       }
       ScopedPhaseTimer const timer(profile, &RunProfile::commit);
+      hierarchy.boundary_ledger().commit();
       hierarchy.swap_time_slots(node.level);
       ghosts_valid[static_cast<std::size_t>(node.level)] = false;
       ++level_steps.at(static_cast<std::size_t>(node.level));

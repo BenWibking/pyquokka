@@ -29,7 +29,7 @@ struct PYQUOKKA_CHECKPOINT_EXPORT CheckpointMismatch : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-inline constexpr int checkpoint_schema_version = 5;
+inline constexpr int checkpoint_schema_version = 6;
 inline constexpr int maximum_checkpoint_finest_level = compiler::maximum_amr_level;
 
 struct CheckpointHeader {
@@ -68,6 +68,8 @@ struct RestartRecord {
   compiler::Value::Object simulation_plan;
   compiler::Value::Array diagnostics;
   DiagnosticState diagnostic_state;
+  // BoundaryLedger::totals().
+  std::vector<amrex::Real> boundary_outflow;
   compiler::Value::Array steering_log;
   std::vector<CheckpointLevel> levels;
 };
