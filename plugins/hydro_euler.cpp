@@ -91,7 +91,7 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
     amrex::Abort("invalid hydro state views");
   }
 
-  auto const valid = density_view.valid_box(reconstruction_ghost_cells);
+  auto const valid = density_view.valid_box();
   if (!valid.ok()) {
     amrex::Abort("invalid hydro stencil region");
   }

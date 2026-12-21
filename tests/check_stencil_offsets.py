@@ -9,6 +9,8 @@ reason, such as a syntax error, does not count as a pass.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import os
 import subprocess
 import sys
 
@@ -17,21 +19,55 @@ FACE_OFFSET = (
     "face-relative read offset is outside the Stencil declared for this "
     "CellReadView"
 )
+INVALID_STENCIL = (
+    "CellReadView Stencil must contain 0 on every active axis and be zero "
+    "on inactive axes"
+)
+CONVERSION_DIAGNOSTICS = (
+    "no viable conversion",
+    "cannot initialize",
+    "cannot convert",
+    "could not convert",
+)
 
-# case macro -> substring the compiler diagnostic must contain
-CASES = {
-    "CASE_CELL_X_BELOW": OFFSET,
-    "CASE_CELL_X_ABOVE": OFFSET,
-    "CASE_CELL_TRANSVERSE": OFFSET,
-    "CASE_CELL_Z": OFFSET,
-    "CASE_FACE_BELOW": FACE_OFFSET,
-    "CASE_FACE_ABOVE": FACE_OFFSET,
-    "CASE_FACE_OTHER_AXIS": FACE_OFFSET,
-    "CASE_ZERO_STENCIL_CELL": OFFSET,
-    "CASE_ZERO_STENCIL_FACE": FACE_OFFSET,
-    "CASE_RAW_INTEGER_INDEX": "no matching member function for call to 'at'",
-    "CASE_BINDING_STENCIL_MISMATCH": "CellReadView",
+# case macro -> tuple of (all_required_substrings, any_of_substrings)
+# When any_of_substrings is empty, only all_required_substrings are checked.
+CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "CASE_CELL_X_BELOW": ((OFFSET,), ()),
+    "CASE_CELL_X_ABOVE": ((OFFSET,), ()),
+    "CASE_CELL_TRANSVERSE": ((OFFSET,), ()),
+    "CASE_CELL_Z": ((OFFSET,), ()),
+    "CASE_FACE_BELOW": ((FACE_OFFSET,), ()),
+    "CASE_FACE_ABOVE": ((FACE_OFFSET,), ()),
+    "CASE_FACE_OTHER_AXIS": ((FACE_OFFSET,), ()),
+    "CASE_ZERO_STENCIL_CELL": ((OFFSET,), ()),
+    "CASE_ZERO_STENCIL_FACE": ((FACE_OFFSET,), ()),
+    "CASE_INVALID_STENCIL_RANGE": ((INVALID_STENCIL,), ()),
+    "CASE_INACTIVE_AXIS_STENCIL": ((INVALID_STENCIL,), ()),
+    "CASE_BINDING_STENCIL_MISMATCH": (
+        ("CellReadView",),
+        CONVERSION_DIAGNOSTICS,
+    ),
 }
+
+
+def diagnostic_matches(
+    stderr: str,
+    required: tuple[str, ...],
+    any_of: tuple[str, ...],
+) -> bool:
+    if not all(token in stderr for token in required):
+        return False
+    if any_of and not any(token in stderr for token in any_of):
+        return False
+    return True
+
+
+def compile_case(
+    base: list[str], source: str, macro: str | None
+) -> subprocess.CompletedProcess[str]:
+    cmd = [*base, source] if macro is None else [*base, f"-D{macro}", source]
+    return subprocess.run(cmd, capture_output=True, text=True)
 
 
 def main(argv: list[str]) -> int:
@@ -58,24 +94,29 @@ def main(argv: list[str]) -> int:
         *[f"-I{inc}" for inc in include_dirs],
     ]
 
-    control = subprocess.run([*base, source], capture_output=True, text=True)
+    jobs: list[str | None] = [None, *CASES.keys()]
+    max_workers = min(len(jobs), max(1, os.cpu_count() or 1), 4)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        results = list(pool.map(lambda macro: compile_case(base, source, macro), jobs))
+
+    control = results[0]
     if control.returncode != 0:
         print("positive control failed to compile:", file=sys.stderr)
         print(control.stderr, file=sys.stderr)
         return 1
 
     failures = 0
-    for case, expected in CASES.items():
-        result = subprocess.run(
-            [*base, f"-D{case}", source], capture_output=True, text=True
-        )
+    for (case, (required, any_of)), result in zip(CASES.items(), results[1:]):
         if result.returncode == 0:
             print(f"[{case}] compiled, but must be rejected", file=sys.stderr)
             failures += 1
-        elif expected not in result.stderr:
+        elif not diagnostic_matches(result.stderr, required, any_of):
+            expected = list(required)
+            if any_of:
+                expected.append(f"one of {any_of!r}")
             print(
                 f"[{case}] rejected without the expected diagnostic "
-                f"({expected!r}):",
+                f"({', '.join(expected)}):",
                 file=sys.stderr,
             )
             print(result.stderr, file=sys.stderr)

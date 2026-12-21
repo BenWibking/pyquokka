@@ -165,6 +165,11 @@ loop_face(int i, int j, int k) noexcept {
 // remains the check for those cases.
 template <typename QuantityT, Stencil S = Stencil{}> class CellReadView {
 public:
+  static_assert(
+      S.valid_for_dimension(AMREX_SPACEDIM),
+      "CellReadView Stencil must contain 0 on every active axis and be zero "
+      "on inactive axes");
+
   using quantity_type = QuantityT;
   static constexpr Stencil stencil = S;
 
@@ -176,6 +181,8 @@ public:
   }
 
   [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
+
+  [[nodiscard]] amrex::Box valid_box() const noexcept { return valid_box(S); }
 
   [[nodiscard]] amrex::Box valid_box(int ghost_cells) const noexcept {
     return amrex::grow(region_, -ghost_cells);
@@ -329,6 +336,11 @@ public:
   }
 
   [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
+  store(LoopCell cell, RateT const &rate) const noexcept {
+    store(cell.i(), cell.j(), cell.k(), rate);
+  }
 
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void
   store(int i, int j, int k, RateT const &rate) const noexcept {
