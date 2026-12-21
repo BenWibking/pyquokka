@@ -5,14 +5,19 @@ Compiles tests/cpp/stencil_offset_cases.cpp once with no case selected (the
 positive control, which must compile) and once per case, each of which must be
 rejected with the expected diagnostic. A case that fails for an unrelated
 reason, such as a syntax error, does not count as a pass.
+
+Nearly all of the time goes into parsing the AMReX headers, so they are
+precompiled once and shared by every case.
 """
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 OFFSET = "read offset is outside the Stencil declared for this CellReadView"
 FACE_OFFSET = (
@@ -126,10 +131,35 @@ def diagnostic_matches(
     return True
 
 
+def precompile_headers(
+    base: list[str], source: str, directory: Path
+) -> tuple[list[str], str]:
+    """Precompile the headers ``source`` includes; return flags that use them.
+
+    Both GCC and Clang replace ``-include prefix.hpp`` by ``prefix.hpp.gch``
+    when it exists beside the header and matches the command line.
+    """
+    includes = [
+        line
+        for line in Path(source).read_text().splitlines()
+        if line.startswith("#include")
+    ]
+    prefix = directory / "prefix.hpp"
+    prefix.write_text("#pragma once\n" + "\n".join(includes) + "\n")
+    compiler, *flags = base
+    result = subprocess.run(
+        [compiler, *flags, "-x", "c++-header", str(prefix), "-o", f"{prefix}.gch"],
+        capture_output=True,
+        text=True,
+    )
+    return ["-include", str(prefix)] if result.returncode == 0 else [], result.stderr
+
+
 def compile_case(
     base: list[str], source: str, macro: str | None
 ) -> subprocess.CompletedProcess[str]:
-    cmd = [*base, source] if macro is None else [*base, f"-D{macro}", source]
+    define = [] if macro is None else [f"-D{macro}"]
+    cmd = [*base, "-fsyntax-only", *define, source]
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
@@ -152,15 +182,25 @@ def main(argv: list[str]) -> int:
     base = [
         cxx,
         "-std=c++20",
-        "-fsyntax-only",
         f"-DAMREX_SPACEDIM={spacedim}",
         *[f"-I{inc}" for inc in include_dirs],
     ]
 
     jobs: list[str | None] = [None, *CASES.keys()]
     max_workers = min(len(jobs), max(1, os.cpu_count() or 1), 4)
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        results = list(pool.map(lambda macro: compile_case(base, source, macro), jobs))
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        ThreadPoolExecutor(max_workers=max_workers) as pool,
+    ):
+        use_headers, errors = precompile_headers(base, source, Path(directory))
+        if not use_headers:
+            print("headers failed to precompile:", file=sys.stderr)
+            print(errors, file=sys.stderr)
+            return 1
+        cases = [*base, *use_headers]
+        results = list(
+            pool.map(lambda macro: compile_case(cases, source, macro), jobs)
+        )
 
     control = results[0]
     if control.returncode != 0:
