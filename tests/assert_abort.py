@@ -16,8 +16,23 @@ def mpi_launcher(ranks: int) -> list[str]:
     return [str(sibling) if sibling.exists() else "mpiexec", "-n", str(ranks)]
 
 
+ABORT_MARKER = "amrex::Abort"
+RAISE_MARKER = "pyquokka.errors.FatalRuntimeError"
+
+
 def assert_aborts(command: list[str], expected: str, *, cwd: Path,
                   launcher: list[str] | None = None) -> None:
+    """The case must end in amrex::Abort, as native and multi-rank runs do."""
+    _assert_fatal(command, expected, ABORT_MARKER, RAISE_MARKER, cwd, launcher)
+
+
+def assert_raises_fatal(command: list[str], expected: str, *, cwd: Path) -> None:
+    """A single-rank Python case must die of an uncaught FatalRuntimeError."""
+    _assert_fatal(command, expected, RAISE_MARKER, ABORT_MARKER, cwd, None)
+
+
+def _assert_fatal(command: list[str], expected: str, marker: str, forbidden: str,
+                  cwd: Path, launcher: list[str] | None) -> None:
     with tempfile.TemporaryDirectory(dir=cwd.resolve()) as logs:
         if launcher:
             # MPI_Abort can stop mpiexec before it forwards a rank's last writes.
@@ -42,7 +57,8 @@ def assert_aborts(command: list[str], expected: str, *, cwd: Path,
     if timed_out:
         raise AssertionError(f"fatal-error case hung:\n{output}")
     assert process.returncode != 0, output
-    assert "amrex::Abort" in output, output
+    assert marker in output, output
+    assert forbidden not in output, output
     assert expected in output, output
     assert "FATAL_CASE_RETURNED" not in output, output
 

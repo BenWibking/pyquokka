@@ -1,6 +1,7 @@
 // ABOUTME: Implements the native RunSession coordinator over modular runtime subsystems.
 // ABOUTME: Owns plan validation, restart orchestration, plotfiles, and run outcomes.
 #include "execution_runtime.hpp"
+#include "runtime_environment.hpp"
 
 #include "amr_execution.hpp"
 #include "mpi_codec.hpp"
@@ -75,6 +76,8 @@ void RunSession::initialize() try {
     write_plotfile(view);
     pending_initial_plotfile_log_ = true;
   }
+} catch (FatalError const &) {
+  throw;
 } catch (std::exception const &error) {
   amrex::Abort(std::string("PyQuokka initialization failed: ") + error.what());
 } catch (...) {
@@ -93,6 +96,8 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
     for (auto const &event : record.steering_log) {
       steering.push_back(decode_steering_event(event));
     }
+  } catch (FatalError const &) {
+    throw;
   } catch (std::exception const &error) {
     amrex::Abort(std::string(error.what()) + "; field data were not read");
   }
@@ -120,6 +125,8 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
   logger_.log_restore(checkpoint, record.header.coarse_step, record.header.time,
                       mesh_epoch_, hierarchy_);
   return {record.header.coarse_step, record.header.time};
+} catch (FatalError const &) {
+  throw;
 } catch (std::exception const &error) {
   amrex::Abort(std::string("PyQuokka restart failed: ") + error.what());
   return {};
@@ -192,6 +199,8 @@ void RunSession::handle_safe_point(int step, double time,
   if (amrex::ParallelDescriptor::IOProcessor()) {
     try {
       commands = callbacks_.steering_commands(step, time, safe_point);
+    } catch (FatalError const &) {
+      throw;
     } catch (std::exception const &error) {
       amrex::Abort(std::string("steering callback failed: ") + error.what());
     } catch (...) {
@@ -407,6 +416,8 @@ RunOutcome RunSession::run(double stop_time, int start_step,
       total_cell_updates,
       stopped_by_steering,
   };
+} catch (FatalError const &) {
+  throw;
 } catch (std::exception const &error) {
   amrex::Abort(std::string("PyQuokka execution failed: ") + error.what());
   return {};

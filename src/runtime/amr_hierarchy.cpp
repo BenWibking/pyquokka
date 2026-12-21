@@ -1,6 +1,7 @@
 // ABOUTME: Implements native AMR hierarchy allocation and state ownership.
 // ABOUTME: This module contains no Python objects or binding-layer knowledge.
 #include "amr_hierarchy.hpp"
+#include "runtime_environment.hpp"
 
 #include <AMReX.H>
 
@@ -127,6 +128,8 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
 void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
   InitFromScratch(time);
   ++epoch_.value;
+} catch (FatalError const &) {
+  throw;
 } catch (std::exception const &error) {
   amrex::Abort(std::string("hierarchy initialization failed: ") + error.what());
 } catch (...) {
@@ -338,6 +341,8 @@ void AmrHierarchy::ErrorEst(int level, amrex::TagBoxArray &tags, amrex::Real,
   if (callbacks_.tag_cells) {
     try {
       callbacks_.tag_cells(level, Geom(level), old_state(level), tags);
+    } catch (FatalError const &) {
+      throw;
     } catch (std::exception const &error) {
       amrex::Abort("PyQuokka tagging callback failed on level " +
                    std::to_string(level) + ": " + error.what());
@@ -379,6 +384,8 @@ void AmrHierarchy::allocate_level(int level, amrex::Real time,
   state->setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
   try {
     callbacks_.initialize(level, time, Geom(level), *state);
+  } catch (FatalError const &) {
+    throw;
   } catch (std::exception const &error) {
     amrex::Abort("PyQuokka initialization callback failed on level " +
                  std::to_string(level) + ": " + error.what());

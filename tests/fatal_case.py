@@ -9,7 +9,10 @@ from mpi4py import MPI
 import pyquokka as qk
 from pyquokka.components import build_identity
 
-from helpers import make_simulation
+try:
+    from .helpers import make_simulation
+except ImportError:  # run as a script
+    from helpers import make_simulation
 
 
 def nonperiodic(tmp_path: Path, dimension: int):
@@ -54,17 +57,20 @@ def nonperiodic(tmp_path: Path, dimension: int):
 
 def main():
     case = sys.argv[1]
-    root = Path.cwd()
-    comm = MPI.COMM_WORLD
-    failing_rank = 1 if comm.size > 1 else 0
     if case == "nonperiodic":
         dimension = (
             int(sys.argv[2])
             if len(sys.argv) > 2
             else int(build_identity()["dimension"])
         )
-        nonperiodic(root, dimension)
+        nonperiodic(Path.cwd(), dimension)
         return
+    run_case(case, Path.cwd())
+
+
+def run_case(case: str, root: Path):
+    comm = MPI.COMM_WORLD
+    failing_rank = 1 if comm.size > 1 else 0
     if case == "borrowed":
         from pyquokka import _testing_1d
 

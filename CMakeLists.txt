@@ -43,6 +43,7 @@ foreach(dim IN LISTS PYQUOKKA_SPACEDIM)
     src/python/amr_driver_bindings.cpp
     src/python/checkpoint_bindings.cpp
     src/python/execution_bindings.cpp
+    src/python/fatal_error_bindings.cpp
     src/python/pyquokka_module.cpp)
 endforeach()
 

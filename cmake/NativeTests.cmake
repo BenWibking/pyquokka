@@ -58,12 +58,18 @@ function(pyquokka_add_native_tests suffix core amrex_target)
   endforeach()
   add_test(NAME borrowed-environment-restoration-${suffix}
     COMMAND ${runtime} borrowed_restore)
+  # One rank: the opt-in policy throws FatalError and the test exits cleanly.
+  add_test(NAME raise-policy-serial-${suffix}
+    COMMAND ${runtime} raise_policy)
 
   set(_expected_operator_status "rank 1, status 17")
   set(_expected_operator_exception "injected native operator exception")
   set(_expected_timestep_nan "invalid timestep")
   set(_expected_borrowed_abort "injected borrowed-environment abort")
-  foreach(_scenario operator_status operator_exception timestep_nan borrowed_abort)
+  # Two ranks: the same opt-in policy must still abort the job.
+  set(_expected_raise_policy "injected raise-policy failure")
+  foreach(_scenario operator_status operator_exception timestep_nan borrowed_abort
+      raise_policy)
     add_test(NAME abort-mpi-${_scenario}-${suffix}
       COMMAND ${Python_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert_abort.py"
         "${_expected_${_scenario}}" ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --

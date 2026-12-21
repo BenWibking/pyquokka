@@ -5,6 +5,7 @@
 
 #include "amr_hierarchy.hpp"
 #include "execution_runtime.hpp"
+#include "fatal_error_bindings.hpp"
 #include "value_conversion.hpp"
 
 #include <nanobind/stl/string.h>
@@ -97,6 +98,16 @@ public:
 private:
   std::vector<runtime::SteeringCommand>
   steering_commands(int step, double time, std::string_view safe_point_name) {
+    try {
+      return collect_steering_commands(step, time, safe_point_name);
+    } catch (nb::python_error &error) {
+      fail_from_python_callback(error, "steering callback failed: ");
+    }
+  }
+
+  std::vector<runtime::SteeringCommand>
+  collect_steering_commands(int step, double time,
+                            std::string_view safe_point_name) {
     nb::object safe_point = safe_point_type_(std::string(safe_point_name));
     nb::object status = status_type_(step, time, safe_point);
     std::vector<runtime::SteeringCommand> result;

@@ -1006,6 +1006,46 @@ int main(int argc, char **argv) {
     amrex::Finalize();
     return 0;
   }
+  if (failure_case == "raise_policy") {
+    using pyquokka::runtime::FatalError;
+    using pyquokka::runtime::FatalErrorPolicy;
+    bool const serial = amrex::ParallelDescriptor::NProcs() == 1;
+    {
+      pyquokka::runtime::RuntimeEnvironment raising(
+          32, false, FatalErrorPolicy::RaiseWhenSerial);
+      assert(raising.raises_fatal_errors() == serial);
+      assert(!environment.raises_fatal_errors());
+      assert(!amrex::system::throw_exception);
+      if (failing_rank()) {
+        // One rank: FatalError carries the message. More: the job aborts here.
+        bool caught = false;
+        try {
+          amrex::Abort("injected raise-policy failure");
+        } catch (FatalError const &error) {
+          caught = std::string(error.what()) == "injected raise-policy failure";
+        }
+        assert(caught);
+      }
+    }
+    // The nested scope restored the enclosing abort policy.
+    assert(amrex::system::error_handler == nullptr);
+    if (serial) {
+      bool rejected = false;
+      try {
+        pyquokka::runtime::RuntimeEnvironment invalid(
+            0, false, FatalErrorPolicy::RaiseWhenSerial);
+      } catch (FatalError const &) {
+        rejected = true;
+      }
+      assert(rejected);
+      assert(amrex::system::error_handler == nullptr);
+    }
+    environment.close();
+    assert(amrex::system::error_handler == throwing_error_handler);
+    amrex::SetErrorHandler(nullptr);
+    amrex::Finalize();
+    return 0;
+  }
   {
     test_contract_sentinel_auditing();
     test_local_source_stage_update();

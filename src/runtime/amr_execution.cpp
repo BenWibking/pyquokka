@@ -1,6 +1,7 @@
 // ABOUTME: Implements Python-agnostic AMReX data motion and direct C++ component dispatch.
 // ABOUTME: Hoists binding checks and view vectors outside MFIter loops.
 #include "amr_execution.hpp"
+#include "runtime_environment.hpp"
 #include "synchronized_hierarchy.hpp"
 
 #include <AMReX.H>
@@ -246,6 +247,8 @@ void initialize_diagnostic_state(plugin::Component const *component,
   validate_diagnostic_component(component);
   try {
     component->initialize_diagnostic_state(parameters, state);
+  } catch (FatalError const &) {
+    throw;
   } catch (std::exception const &error) {
     amrex::Abort(std::string("diagnostic state initialization failed: ") +
                  error.what());
@@ -292,6 +295,8 @@ amrex::Real operator_timestep(compiler::InvocationBinding const &invocation,
     amrex::Real candidate;
     try {
       candidate = component.invoke_timestep(reads, context, parameters);
+    } catch (FatalError const &) {
+      throw;
     } catch (std::exception const &error) {
       amrex::Abort("timestep callback " + invocation.task_id +
                    " failed: " + error.what());
@@ -427,6 +432,8 @@ void invoke_operator(compiler::InvocationBinding const &invocation,
     try {
       status = component.invoke_rhs(reads, flux_contributions,
                                     source_contributions, context, parameters);
+    } catch (FatalError const &) {
+      throw;
     } catch (std::exception const &error) {
       amrex::Abort("right-hand-side callback " + invocation.task_id +
                    " failed: " + error.what());
@@ -655,6 +662,8 @@ evaluate_diagnostic(compiler::InvocationBinding const &invocation,
   try {
     named = invocation.component->invoke_diagnostic(hierarchy, parameters,
                                                     diagnostic_state);
+  } catch (FatalError const &) {
+    throw;
   } catch (std::exception const &error) {
     amrex::Abort("diagnostic callback " + invocation.task_id +
                  " failed: " + error.what());

@@ -63,6 +63,8 @@ class ExecutionRuntime:
         self._environment = self.compiled.backend.RuntimeEnvironment(
             self.compiled.execution_plan.mesh.max_grid_size,
             enable_profiler=enable_profiler,
+            # Single-rank runs raise FatalRuntimeError; larger jobs abort.
+            raise_fatal_errors=True,
         )
 
     def _create_amrex_hierarchy(self, *, initialize: bool) -> None:
