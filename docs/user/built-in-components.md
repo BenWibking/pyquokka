@@ -71,6 +71,37 @@ Transport Fluxes for mass, momentum, and total energy.
   [`examples/hydro_richtmeyer_meshkov.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/hydro_richtmeyer_meshkov.py)
   (2D). Recommended with `org.pyquokka.integrator:ssprk2`.
 
+---
+
+### `org.pyquokka.hydro.material:stiffened_gas_llf`
+
+Energy-based Euler hydrodynamics for one stiffened gas,
+`P = (gamma - 1) rho (e - q) - gamma P_inf`. It reconstructs density, velocity
+and specific energy with PLM (Sweby limiter), evaluates the equation of state at
+each face, and uses a local Lax-Friedrichs (LLF) flux. Ported from Quokka's
+material EOS path.
+
+- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Stencil footprint:** `[-2, 2]` (2 ghost cells).
+- **Exposed Fields:** `.density`, `.momentum` and `.total_energy`, with the same
+  Semantic Types as `euler_hllc`.
+- **Parameters:**
+
+  | Parameter | Type | Default | Steerable? | Notes |
+  | --- | --- | --- | --- | --- |
+  | `gamma` | real | `5.0 / 3.0` | No | `gamma > 1` |
+  | `stiffening_pressure` | real | `0.0` | No | `P_inf >= 0`; `0` is an ideal gas |
+  | `energy_offset` | real | `0.0` | No | Energy zero `q`; may be negative |
+  | `cfl` | real | `0.4` | Yes (`AFTER_COARSE_STEP`) | Must lie in `(0, 1 / dimension]` |
+
+- **Valid states:** `rho > 0` and `rho (e - q) > P_inf`. Pressure and energy may
+  be negative. A cell or reconstructed face outside this domain stops the run;
+  nothing is floored.
+- **Current limitations:** One material. Strong shocks and rarefactions into
+  near-vacuum can stop the run, because limiting density and energy separately
+  can leave the valid domain and there is no first-order fallback. LLF smears
+  contacts more than HLLC.
+
 ## Time integrators
 
 Both stock integrators advance any compatible set of Method-of-Lines physics
