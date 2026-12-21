@@ -27,7 +27,6 @@ def build(
     max_level: int = 0,
     cfl: float = 0.4,
     transverse_cells: int = 8,
-    periodic: bool = True,
     plot_interval: int | None = None,
 ):
     """A run whose state varies along x only.
@@ -42,7 +41,7 @@ def build(
             lower=(0.0,) * DIMENSION,
             # Square cells, so the timestep is the same in 1D and 2D.
             upper=(1.0,) + (transverse_cells / cells,) * (DIMENSION - 1),
-            periodic=(periodic,) + (True,) * (DIMENSION - 1),
+            periodic=(True,) * DIMENSION,
         ),
         amr=qk.AMR(
             max_level=max_level,
@@ -309,7 +308,6 @@ def limiter_overshoot(lower, upper):
         ((1.0, 0.0, 0.0), uniform(1.0, 1.0), {}, "requires finite gamma > 1"),
         ((1.4, -1.0, 0.0), uniform(1.0, 1.0), {}, "stiffening_pressure >= 0"),
         ((1.4, 0.0, 0.0), uniform(1.0, 1.0), {"cfl": 1.01 / DIMENSION}, "0 < cfl"),
-        ((1.4, 0.0, 0.0), uniform(1.0, 1.0), {"periodic": False}, "periodic boundaries"),
     ],
 )
 def test_invalid_input_stops_the_run(

@@ -48,6 +48,12 @@ void resolve_families(ComponentInstance &instance);
 // coefficients from the instance's parameters. Call after resolve_families.
 void resolve_interpolation(ComponentInstance &instance);
 
+// Marks the Fields whose normal component a reflecting wall flips, and rejects
+// Fields and meshes for which a wall is undefined.
+void plan_reflections(std::vector<StorageBinding> &storage,
+                      std::map<std::string, FieldSchema> const &fields,
+                      MeshConfiguration const &mesh);
+
 ValidatedContracts validate_contracts(CompileInput const &input);
 
 void validate_schedule(std::vector<ResolvedNode> const &nodes,

@@ -122,7 +122,8 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
                              {},
                              field.interpolation_carrier(),
                              field.interpolation_coefficient(),
-                             {}});
+                             {},
+                             field.is_spatial_vector()});
   }
   result.owns = component.owns();
   result.provides = component.provides_list();

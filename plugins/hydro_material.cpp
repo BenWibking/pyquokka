@@ -99,9 +99,6 @@ amrex::Real dt_constraint(TaskContext const &context,
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
-    if (context.periodic.along<A>() == 0) {
-      amrex::Abort("material hydro requires periodic boundaries");
-    }
     minimum_spacing = amrex::min(minimum_spacing, context.dx.along<A>());
   });
 
@@ -216,7 +213,7 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
 // Limitations
 // - Second order for smooth flow. With PLM the domain is not guaranteed, so
 //   strong shocks and rarefactions into near-vacuum can stop the run.
-// - LLF is diffusive at contacts. One material; periodic 1D and 2D on CPU.
+// - LLF is diffusive at contacts. One material; 1D and 2D on CPU.
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -228,7 +225,7 @@ pyquokka::plugin::Plugin plugin_definition() {
       .evolution(Evolution::conserved);
 
   Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
-  momentum.shape({3})
+  momentum.spatial_vector()
       .dimensions(DimensionSpec::momentum_density())
       .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)
