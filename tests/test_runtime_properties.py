@@ -34,6 +34,7 @@ from hypothesis import strategies as st
 
 import pyquokka as qk
 from pyquokka._backend import native_backend
+from pyquokka.errors import FatalRuntimeError
 
 testing = pytest.importorskip(f"pyquokka._testing_{native_backend().spacedim}d")
 
@@ -49,6 +50,7 @@ CELLS = 16
 GAMMA = 1.4
 CFL = 0.4
 EPS = np.finfo(np.float64).eps
+MATERIAL = "org.pyquokka.hydro.material:stiffened_gas_llf"
 
 # Each example runs two full simulations, so keep the count modest.
 runtime_settings = settings(max_examples=25)
@@ -145,13 +147,19 @@ def euler_stop_time(state) -> float:
     return 0.5 * CFL * (1.0 / CELLS) / signal.max()
 
 
-def euler_case(state):
+def euler_case(state, component="org.pyquokka.hydro:euler_hllc", stiffening=0.0,
+               offset=0.0):
+    """Configure a hydro operator; a stiffened gas has ``pressure = P + P_inf``."""
     density, velocity, pressure = state
     momentum = density[..., None] * velocity
     energy = pressure / (GAMMA - 1.0) + 0.5 * density * np.sum(velocity**2, axis=-1)
+    energy = energy + stiffening + density * offset
+    parameters = {"gamma": GAMMA, "cfl": CFL}
+    if component == MATERIAL:
+        parameters |= {"stiffening_pressure": stiffening, "energy_offset": offset}
 
     def configure(simulation):
-        hydro = simulation.add("org.pyquokka.hydro:euler_hllc", gamma=GAMMA, cfl=CFL)
+        hydro = simulation.add(component, **parameters)
         simulation.set_integrator("org.pyquokka.integrator:ssprk2")
 
         @simulation.initial_condition(hydro.density)
@@ -170,6 +178,49 @@ def euler_case(state):
                 block.array[...] = coarse_lookup(energy, block)
 
     return configure
+
+
+@st.composite
+def material_cases(draw):
+    """A stiffened gas whose first reconstructed faces must be in its domain.
+
+    PLM bounds each face density and specific energy by the adjacent cells, so
+    rho (e - q) > P_inf at every face if P_inf (C - 1) < min(thermal), where C
+    is the largest density contrast. ``stiffening`` stays below that bound.
+    """
+    rng = np.random.default_rng(draw(seeds))
+    decades = draw(st.floats(0.0, 0.5))
+    mach = 10.0 ** draw(st.floats(-3.0, 1.0))
+    shape = (CELLS, CELLS)
+    density = 10.0 ** (decades * rng.uniform(-1.0, 1.0, shape))
+    pressure = 10.0 ** (decades * rng.uniform(-1.0, 1.0, shape))
+    sound_speed = np.sqrt(GAMMA * pressure / density)
+    velocity = mach * sound_speed[..., None] * rng.uniform(-1.0, 1.0, (*shape, 3))
+    contrast = density.max() / density.min()
+    bound = pressure.min() / (GAMMA - 1.0) / max(contrast - 1.0, 0.1)
+    return dict(
+        state=(density, velocity, pressure),
+        mach=mach,
+        stiffening=draw(st.floats(0.0, 0.5)) * bound,
+        offset=draw(st.floats(-10.0, 10.0)),
+    )
+
+
+def run_material(case, *, transpose=False, **options):
+    """Final variables, or None if the operator stopped at the EOS domain.
+
+    Random velocities above about Mach 1 open near-vacuum cells, where the
+    operator is documented to stop. Paired runs must then both stop.
+    """
+    state = transpose_euler(case["state"]) if transpose else case["state"]
+    configure = euler_case(state, MATERIAL, case["stiffening"], case["offset"])
+    options["stop_time"] = euler_stop_time(case["state"])
+    try:
+        return euler_variables(run_once(configure, **options))
+    except FatalRuntimeError as error:
+        assert "outside the EOS domain" in str(error)
+        assert case["mach"] > 0.3, "a gentle flow must not leave the EOS domain"
+        return None
 
 
 def euler_variables(data):
@@ -298,6 +349,71 @@ def test_euler_is_independent_of_box_decomposition(state, sizes, max_level) -> N
             assert mismatch.size == 0, (
                 f"variable {index} on level {level} depends on the box decomposition "
                 f"at {len(mismatch)} cells, first at {tuple(mismatch[0])}"
+            )
+
+
+@runtime_settings
+@given(case=material_cases(), max_grid_size=grid_sizes, max_level=levels)
+def test_material_is_transpose_equivariant(case, max_grid_size, max_level) -> None:
+    options = dict(max_level=max_level, max_grid_size=max_grid_size)
+    original = run_material(case, **options)
+    transposed = run_material(case, transpose=True, **options)
+    assert (original is None) == (transposed is None)
+    if original is None:
+        return
+    # As for Euler, plus the terms that cancel in the internal energy.
+    density = case["state"][0]
+    cancelling = float(density.max()) * abs(case["offset"]) + case["stiffening"]
+    scales = euler_scales(original)
+    scales[1:4] = [[s + cancelling for s in level] for level in scales[1:4]]
+    scales[4] = [s + cancelling for s in scales[4]]
+    rtol = 0.0 if max_level == 0 else 64.0 * EPS
+    assert_transposed(original, transposed, swap=(1, 2), rtol=rtol, scales=scales)
+
+
+@runtime_settings
+@given(case=material_cases(), sizes=st.permutations([4, 8, 16]), max_level=levels)
+def test_material_is_independent_of_box_decomposition(case, sizes, max_level) -> None:
+    first, second = (
+        run_material(case, max_level=max_level, max_grid_size=size)
+        for size in sizes[:2]
+    )
+    assert (first is None) == (second is None)
+    if first is None:
+        return
+    for left_levels, right_levels in zip(first, second):
+        for left, right in zip(left_levels, right_levels):
+            np.testing.assert_array_equal(left, right)
+
+
+@pytest.mark.parametrize("offset", [-5.0, 5.0, -100.0])
+@pytest.mark.parametrize("seed", range(8))
+def test_energy_offset_does_not_change_an_amr_run(seed, offset) -> None:
+    """With AMR too, moving the energy zero only adds rho q to the energy.
+
+    Interpolating density and total energy with separate limiters breaks this:
+    E - rho q is then unbounded in fine ghost cells, and flows as gentle as
+    these left the EOS domain (28 of 60 at q = -5).
+    """
+    rng = np.random.default_rng(seed)
+    shape = (CELLS, CELLS)
+    density = 10.0 ** (0.5 * rng.uniform(-1.0, 1.0, shape))
+    pressure = 10.0 ** (0.5 * rng.uniform(-1.0, 1.0, shape))
+    sound = np.sqrt(GAMMA * pressure / density)
+    velocity = 0.1 * sound[..., None] * rng.uniform(-1.0, 1.0, (*shape, 3))
+    case = dict(state=(density, velocity, pressure), mach=0.1, stiffening=0.0)
+    options = dict(max_grid_size=8, max_level=1)
+    base = run_material(case | {"offset": 0.0}, **options)
+    moved = run_material(case | {"offset": offset}, **options)
+    for level in range(2):
+        shifted = base[4][level] + offset * base[0][level]
+        scale = np.nanmax(np.abs(base[4][level])) + abs(offset) * density.max()
+        np.testing.assert_allclose(
+            moved[4][level], shifted, rtol=0.0, atol=1.0e-12 * scale
+        )
+        for index in range(4):
+            np.testing.assert_allclose(
+                moved[index][level], base[index][level], rtol=0.0, atol=1.0e-12 * scale
             )
 
 

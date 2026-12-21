@@ -324,7 +324,8 @@
                   python tests/mpi_cli_smoke.py
                 '' else ''
                   python -m pytest -q --dimension 2 tests/test_components.py
-                  python -m pytest -q --dimension 2 tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py
+                  python -m pytest -q --dimension 2 tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py \
+                    tests/test_material_hydro.py tests/test_material_properties.py
                 ''}
                 runHook postCheck
               '';

@@ -2,8 +2,8 @@
 
 ## Status
 
-Proposed for maintainer review. The runtime support is implemented. Its first
-consumer, the stiffened-gas hydro operator, follows in the next change.
+Proposed for maintainer review. Implemented with its first consumer, the
+stiffened-gas hydro operator.
 
 ## Context
 
@@ -64,6 +64,8 @@ Restriction and refluxing are linear in the state, so they need no change.
 
 ## Verification
 
+- `test_energy_offset_does_not_change_an_amr_run` compares whole two-level runs at
+  different offsets. It fails without the declaration.
 - `test_regrid_interpolates_relative_to_carriers` covers new and moved levels,
   bounds and conservation, and checks that the stock interpolater fails on the
   same data.

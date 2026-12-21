@@ -7,11 +7,14 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
 #include <nanobind/stl/string.h>
 
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
+#include <pyquokka/hydro/material_llf.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -213,6 +216,112 @@ OutputRealArray physical_flux(InputRealArray const &primitive,
   return result;
 }
 
+// Material rows are (density, velocity_x, velocity_y, velocity_z,
+// specific_energy). An EOS is (gamma, stiffening_pressure, energy_offset).
+using pyquokka::hydro::MaterialPrimitive;
+using pyquokka::hydro::StiffenedGas;
+
+StiffenedGas stiffened_gas(std::array<amrex::Real, 3> const &parameters) {
+  StiffenedGas const eos{parameters[0], parameters[1], parameters[2]};
+  if (!eos.valid_parameters()) {
+    throw std::invalid_argument("invalid stiffened-gas parameters");
+  }
+  return eos;
+}
+
+MaterialPrimitive material_from_row(amrex::Real const *row) {
+  return {row[0], {row[1], row[2], row[3]}, row[4]};
+}
+
+void write_material(MaterialPrimitive const &state, amrex::Real *row) {
+  row[0] = state.density;
+  for (int component = 0; component < 3; ++component) {
+    row[1 + component] = state.velocity[component];
+  }
+  row[4] = state.specific_energy;
+}
+
+// Columns 0-2 are pressure, sound speed and validity (1 or 0); the rest are 0.
+OutputRealArray stiffened_gas_state(InputRealArray const &states,
+                                    std::array<amrex::Real, 3> parameters) {
+  require_rows(states, "states");
+  auto const eos = stiffened_gas(parameters);
+  auto const count = states.shape(0);
+  auto result = new_rows(count);
+  for (std::size_t n = 0; n < count; ++n) {
+    auto const *row = states.data() + n * state_width;
+    auto *out = result.data() + n * state_width;
+    auto const state = eos.from_density_energy(row[0], row[4]);
+    out[0] = state.pressure;
+    out[1] = state.sound_speed;
+    out[2] = state.valid ? 1.0 : 0.0;
+    out[3] = out[4] = 0.0;
+  }
+  return result;
+}
+
+OutputRealArray material_primitive(InputRealArray const &conserved) {
+  require_rows(conserved, "conserved");
+  auto const count = conserved.shape(0);
+  auto result = new_rows(count);
+  for (std::size_t n = 0; n < count; ++n) {
+    auto const *row = conserved.data() + n * state_width;
+    write_material(pyquokka::hydro::material_primitive(
+                       {row[0], {row[1], row[2], row[3]}, row[4]}),
+                   result.data() + n * state_width);
+  }
+  return result;
+}
+
+OutputRealArray reconstruct_material_plm(InputRealArray const &stencils,
+                                         int side) {
+  if (stencils.ndim() != 3 || stencils.shape(1) != 3 ||
+      stencils.shape(2) != state_width) {
+    throw std::invalid_argument("stencils must have shape (N, 3, 5)");
+  }
+  if (side != -1 && side != 1) {
+    throw std::invalid_argument("side must be -1 or +1");
+  }
+  auto const count = stencils.shape(0);
+  auto result = new_rows(count);
+  for (std::size_t n = 0; n < count; ++n) {
+    auto const *row = stencils.data() + n * 3 * state_width;
+    write_material(pyquokka::hydro::reconstruct_material_plm(
+                       material_from_row(row),
+                       material_from_row(row + state_width),
+                       material_from_row(row + 2 * state_width), side),
+                   result.data() + n * state_width);
+  }
+  return result;
+}
+
+OutputRealArray material_llf_flux(InputRealArray const &left,
+                                  InputRealArray const &right,
+                                  std::array<amrex::Real, 3> parameters,
+                                  int normal) {
+  require_rows(left, "left");
+  require_rows(right, "right");
+  if (left.shape(0) != right.shape(0)) {
+    throw std::invalid_argument("left and right batches differ in length");
+  }
+  if (normal < 0 || normal >= 3) {
+    throw std::invalid_argument("normal must be 0, 1, or 2");
+  }
+  auto const eos = stiffened_gas(parameters);
+  auto const count = left.shape(0);
+  auto result = new_rows(count);
+  for (std::size_t n = 0; n < count; ++n) {
+    auto const l = material_from_row(left.data() + n * state_width);
+    auto const r = material_from_row(right.data() + n * state_width);
+    write_flux(pyquokka::hydro::material_llf_flux(
+                   l, eos.from_density_energy(l.density, l.specific_energy), r,
+                   eos.from_density_energy(r.density, r.specific_energy),
+                   normal),
+               result.data() + n * state_width);
+  }
+  return result;
+}
+
 void initialize_amrex_with_args(std::vector<std::string> arguments) {
   std::vector<char *> pointers;
   pointers.reserve(arguments.size() + 1);
@@ -332,6 +441,13 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
              nb::arg("gamma"), nb::arg("normal"));
   module.def("physical_flux", &physical_flux, nb::arg("primitive"),
              nb::arg("gamma"), nb::arg("normal"));
+  module.def("stiffened_gas_state", &stiffened_gas_state, nb::arg("states"),
+             nb::arg("eos"));
+  module.def("material_primitive", &material_primitive, nb::arg("conserved"));
+  module.def("reconstruct_material_plm", &reconstruct_material_plm,
+             nb::arg("stencils"), nb::arg("side"));
+  module.def("material_llf_flux", &material_llf_flux, nb::arg("left"),
+             nb::arg("right"), nb::arg("eos"), nb::arg("normal"));
   module.def("initialize_amrex_with_exceptions",
              &initialize_amrex_with_exceptions);
   module.def("read_plotfile", &read_plotfile, nb::arg("path"));
