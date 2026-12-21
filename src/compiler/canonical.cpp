@@ -1,6 +1,7 @@
 // ABOUTME: Implements canonical JSON serialization and SHA-256 plan hashing.
 // ABOUTME: Defines symbolic node names and canonical plan representations.
 #include "compiler_internal.hpp"
+#include "lifecycle_rules.hpp"
 
 #include <openssl/evp.h>
 
@@ -263,71 +264,11 @@ std::vector<std::string> ResolvedNode::logical_creates() const {
 }
 
 std::vector<std::string> ResolvedNode::required_predicates() const {
-  int const lvl = level.value_or(0);
-  switch (op) {
-  case NodeOp::FillPatch:
-    return {"CandidateValidated(level=" + std::to_string(lvl - 1) + ")"};
-  case NodeOp::Advance:
-    if (stage_index <= 0) {
-      return {"GhostsValid(level=" + std::to_string(lvl) + ")"};
-    }
-    return {"StageReady(level=" + std::to_string(lvl) +
-            ",stage=" + std::to_string(stage_index) + ")"};
-  case NodeOp::CommitFineSubstep:
-    return {"CandidateValidated(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Reflux:
-    return {"FluxDebtLive(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Diagnostics:
-  case NodeOp::OptionalCheckpoint:
-  case NodeOp::CommitCoarseStep:
-    return {"CandidateValidated(level=0)", "HierarchySynchronized"};
-  case NodeOp::SteeringSafePoint:
-    return {"HierarchySynchronized"};
-  case NodeOp::BeginCoarseStep:
-  case NodeOp::MaybeRegrid:
-  case NodeOp::ZeroFluxRegister:
-  case NodeOp::FillGhosts:
-  case NodeOp::AverageDown:
-  case NodeOp::BeginSubcycle:
-  case NodeOp::EndSubcycle:
-    return {};
-  }
-  return {};
+  return detail::recorded_requires(detail::lifecycle_rules(), *this);
 }
 
 std::vector<std::string> ResolvedNode::established_predicates() const {
-  int const lvl = level.value_or(0);
-  switch (op) {
-  case NodeOp::BeginCoarseStep:
-  case NodeOp::CommitCoarseStep:
-    return {"CommittedStepStart(level=0)"};
-  case NodeOp::MaybeRegrid:
-    return {"HierarchyEpochCurrent(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::ZeroFluxRegister:
-    return {"FluxRegisterZeroed(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::FillGhosts:
-  case NodeOp::FillPatch:
-    return {"GhostsValid(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Advance:
-    if (stage_index < 0 || stage_count <= 1 || stage_index + 1 >= stage_count) {
-      return {"CandidateValidated(level=" + std::to_string(lvl) + ")"};
-    }
-    return {"StageReady(level=" + std::to_string(lvl) +
-            ",stage=" + std::to_string(stage_index + 1) + ")"};
-  case NodeOp::CommitFineSubstep:
-    return {"CommittedSubstep(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Reflux:
-    return {"FluxCorrected(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::AverageDown:
-    return {"InterfaceSynchronized(level=" + std::to_string(lvl) + ")"};
-  case NodeOp::Diagnostics:
-  case NodeOp::SteeringSafePoint:
-  case NodeOp::OptionalCheckpoint:
-  case NodeOp::BeginSubcycle:
-  case NodeOp::EndSubcycle:
-    return {};
-  }
-  return {};
+  return detail::recorded_establishes(detail::lifecycle_rules(), *this);
 }
 
 Value ResolvedNode::canonical() const {

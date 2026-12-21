@@ -8,7 +8,8 @@ function(pyquokka_abort_test name target scenario expected)
 endfunction()
 
 function(pyquokka_add_native_tests suffix core amrex_target)
-  foreach(test execution_runtime plugin_authoring hydro compiler_contracts)
+  foreach(test execution_runtime plugin_authoring hydro compiler_contracts
+      lifecycle_rules)
     set(target pyquokka_${test}_test_${suffix})
     add_executable(${target} EXCLUDE_FROM_ALL tests/cpp/test_${test}.cpp)
     target_include_directories(${target} PRIVATE src/common src/compiler src/runtime)
@@ -24,6 +25,7 @@ function(pyquokka_add_native_tests suffix core amrex_target)
   add_test(NAME source-plugin-authoring-native-${suffix} COMMAND ${authoring})
   add_test(NAME hydro-native-${suffix} COMMAND pyquokka_hydro_test_${suffix})
   add_test(NAME compiler-contracts-native-${suffix} COMMAND pyquokka_compiler_contracts_test_${suffix})
+  add_test(NAME lifecycle-rules-native-${suffix} COMMAND pyquokka_lifecycle_rules_test_${suffix})
 
   pyquokka_abort_test(abort-operator-status ${runtime}
     operator_status "status 17")

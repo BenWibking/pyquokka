@@ -102,6 +102,20 @@ The compiler also validates structured field metadata, per-resource per-axis
 Predicates** (`GhostsValid`, `CandidateValidated`, `HierarchySynchronized`,
 `CommittedStepStart`) across every node in the schedule.
 
+Lifecycle rules live in one table, `src/compiler/lifecycle_rules.cpp`. Each row
+names an operation and stage position and lists the facts it needs, forbids,
+sets and clears. A generic loop enforces the rows, builds each failure message
+from the row, and generates the node's `requires_predicates` /
+`establishes_predicates` from the same rows. A new lifecycle rule is a new row.
+Four facts are tracked per level or per coarse-fine interface (`GhostsValid`,
+`CandidateValidated`, `FluxDebtLive`, `AverageDownPending`). The other recorded
+names, including `HierarchySynchronized` and `CommittedStepStart`, are labels:
+the plan records them but no state backs them. Some enforced terms, and all
+forbids and clears, are not recorded in the plan. Changing which terms are
+recorded changes the canonical Execution Plan and restart identity. Subcycle
+nesting, stage coefficients, required nodes and control-node ordering are
+structural checks and remain code in `src/compiler/schedule_validation.cpp`.
+
 The v1 interface does not yet schedule transient preparation Fields, so nonlocal
 source preparation is outside the Local Source callback. The compiler also
 rejects any operator Task that attempts to create next state.
