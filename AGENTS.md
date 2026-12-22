@@ -55,6 +55,10 @@ named alternative exists.
 - Use the terms in `CONTEXT.md`. Design proposals are not specifications.
   Flag conflicts between code, architecture, and accepted ADRs rather than
   silently resolving them. Record consequential decisions in ADRs.
+- Number ADRs in the order they merge onto `main`. In a stack, an ADR lower in
+  the stack gets the lower number. If the merge order changes, renumber the
+  unmerged ADRs and every reference to them before merging. Never renumber an
+  ADR that is already on `main`.
 - Require a concrete physics consumer for each new framework abstraction.
   Explain why the current interface is insufficient and land the consumer
   and its tests with the feature, unless a maintainer approves a staged plan.
