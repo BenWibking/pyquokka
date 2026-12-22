@@ -98,10 +98,28 @@ def test_uniform_gas_falls_freely(
     assert np.abs(end - exact).max() < 1.0e-13 * np.abs(exact).max()
 
 
+def moving_tag(simulation, start: float, speed: float):
+    """Refine 0.3 of the domain in x, moving with the number of coarse steps."""
+    region = [start]
+
+    @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def move(status):
+        region[0] = start + speed * status.coarse_step
+        return [qk.RequestCheckpoint()] if status.coarse_step == 3 else []
+
+    return region
+
+
+def refined_cells(plotfile) -> np.ndarray:
+    return np.isfinite(stack_components(testing.read_plotfile(str(plotfile)))[1][0])
+
+
+# Cells per coarse step; the hydro CFL number makes 0.4 the speed of sound.
+@pytest.mark.parametrize("speed", [0.0, 0.1, 0.4], ids=["fixed", "slow", "sonic"])
 @pytest.mark.parametrize("max_level", [1, 2])
 @FLUX
 def test_uniform_gas_falls_through_refinement_edges(
-    tmp_path: Path, suffix: str, max_level: int
+    tmp_path: Path, suffix: str, max_level: int, speed: float
 ) -> None:
     """The largest error of any cell is second order.
 
@@ -109,6 +127,9 @@ def test_uniform_gas_falls_through_refinement_edges(
     fine cells beside them, which are between two half kicks. If they do not,
     this error is first order, while an average over the domain hides it. What
     remains is the energy, which is quadratic in time but interpolated linearly.
+    The same holds when the refined region moves. The exception is a region that
+    moves at the speed of sound: the sound wave made by that energy error keeps
+    pace with the edge and grows every step, which costs one order.
     """
     operator = replace(MATERIAL, component=MATERIAL.component + suffix)
     g, stop_time, errors = 2.0, 0.2, []
@@ -119,18 +140,25 @@ def test_uniform_gas_falls_through_refinement_edges(
             size = tuple(n * 2**level for n in shape)
             return Flow(np.ones(size), np.zeros((3,) + size), np.ones(size))
 
-        result = build(
+        region = [0.3]
+        simulation = build(
             tmp_path / str(cells),
             operator,
             gas,
             cells=shape,
             boundaries=[None] * DIMENSION,
             spacing=1.0 / cells,
-            tag=lambda x, *_: (x > 0.3) & (x < 0.6),
+            tag=lambda x, *_: (x > region[0]) & (x < region[0] + 0.3),
             max_level=max_level,
+            regrid_interval=2 if speed else None,
             acceleration=[g] + [0.0] * (DIMENSION - 1),
             plot_interval=1,
-        ).run(stop_time=stop_time)
+        )
+        if speed:
+            region = moving_tag(simulation, 0.3, speed / cells)
+        result = simulation.run(stop_time=stop_time)
+        first, last = (refined_cells(result.plotfiles[k]) for k in (0, -1))
+        assert np.array_equal(first, last) == (speed == 0.0)
         state = stack_components(testing.read_plotfile(str(result.plotfiles[-1])))[0]
         kinetic = 0.5 * (state[1:4] ** 2).sum(0) / state[0]
         errors.append(
@@ -142,7 +170,7 @@ def test_uniform_gas_falls_through_refinement_edges(
         )
     errors = np.array(errors)
     orders = np.log2(errors[:-1] / errors[1:])
-    assert np.all(orders[-1] > 1.7), (orders, errors)
+    assert np.all(orders[-1] > (0.95 if speed == 0.4 else 1.7)), (orders, errors)
 
 
 @pytest.mark.parametrize("max_level", [0, 1])
@@ -454,3 +482,34 @@ def test_gravity_must_match_the_hydro_fields(
     simulation.add(f"org.pyquokka.gravity:{gravity}", acceleration=[-1.0] * DIMENSION)
     with pytest.raises(ContractError, match="requires field:"):
         simulation.compile()
+
+
+@ALL
+def test_a_restarted_run_is_identical(tmp_path: Path, operator: Operator) -> None:
+    """Restarting between regrids changes no bit; no half kick is lost or repeated."""
+    cells = (32,) * DIMENSION
+
+    def case(name: str):
+        region = [0.1]
+        simulation = build(
+            tmp_path / name,
+            operator,
+            random_flow(6, cells),
+            cells=cells,
+            boundaries=[(WALL, WALL)] * DIMENSION,
+            spacing=1.0 / 32,
+            tag=lambda x, *_: (x > region[0]) & (x < region[0] + 0.3),
+            regrid_interval=2,
+            acceleration=[-1.0, 0.7][:DIMENSION],
+            plot_interval=1,
+        )
+        region = moving_tag(simulation, 0.1, 0.05)
+        return simulation
+
+    whole = case("whole").run(stop_time=0.1)
+    assert whole.coarse_steps > 6
+    saved, last = (refined_cells(whole.plotfiles[k]) for k in (3, -1))
+    assert not np.array_equal(saved, last)
+    resumed = case("resumed").run(stop_time=0.1, restart=whole.checkpoints[0])
+    assert resumed.coarse_steps == whole.coarse_steps
+    assert resumed.state == whole.state

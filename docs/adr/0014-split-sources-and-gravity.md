@@ -61,6 +61,9 @@ source on each level's own step. The Poisson solve is not ported.
 - Gravity cannot heat, cool or take gas out of the EOS domain, whatever `g dt` is.
 - Without item 4's correction of the ghosts, the largest error of a falling uniform gas
   is first order at refinement edges. With it the error is second order.
+- What remains comes from interpolating energy linearly in time. If a refined region
+  moves at the speed of sound, the sound wave this makes keeps pace with its edge and
+  grows, and the largest error falls to about first order.
 - A split source must be meaningful for a negative `dt`. Gravity is exactly reversible.
   A stiff or irreversible source is not, and would need another treatment at refinement
   edges.
@@ -93,8 +96,8 @@ source on each level's own step. The Poisson solve is not ported.
 ## Verification
 
 `tests/test_gravity.py`: exact free fall with both integrators; second-order largest
-error of a falling gas with two and three levels; second-order convergence of a
+error of a falling gas with two and three levels, fixed and moving; second-order convergence of a
 nonlinear wave in a falling frame, with and without AMR; isothermal columns of one gas
-and of two materials for all three fluxes; cold gas in strong gravity; the timestep
-limit; and the order of nodes in the plan. Native tests cover each schedule the compiler
+and of two materials for all three fluxes; cold gas in strong gravity; bit-identical
+restart between regrids; the timestep limit; and the order of nodes in the plan. Native tests cover each schedule the compiler
 must reject, the lifecycle rule, and the order of two sources that do not commute.
