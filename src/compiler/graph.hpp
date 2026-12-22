@@ -45,6 +45,14 @@ struct ReadStencilContract {
   bool operator==(ReadStencilContract const &) const = default;
 };
 
+// A Field that a Task binds as a family, and the family's name.
+struct FamilyUseContract {
+  std::string field;
+  std::string family;
+
+  bool operator==(FamilyUseContract const &) const = default;
+};
+
 struct TaskContract {
   std::string id;
   std::vector<std::string> reads;
@@ -57,6 +65,7 @@ struct TaskContract {
   std::string scope;
   std::string integration_form;
   bool requires_synchronized_hierarchy = false;
+  std::vector<FamilyUseContract> family_uses;
 };
 
 struct SemanticType {
