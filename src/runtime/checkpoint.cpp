@@ -21,6 +21,22 @@ namespace {
 using Path = std::filesystem::path;
 using compiler::Value;
 
+// AMReX's default header also lists the extrema of every box as text. libc++
+// cannot read a subnormal back from text, so one such value made a checkpoint
+// unreadable. PyQuokka never uses the extrema; leave them out.
+class HeaderWithoutExtrema {
+public:
+  HeaderWithoutExtrema() : previous_(amrex::VisMF::GetHeaderVersion()) {
+    amrex::VisMF::SetHeaderVersion(amrex::VisMF::Header::NoFabHeader_v1);
+  }
+  ~HeaderWithoutExtrema() { amrex::VisMF::SetHeaderVersion(previous_); }
+  HeaderWithoutExtrema(HeaderWithoutExtrema const &) = delete;
+  HeaderWithoutExtrema &operator=(HeaderWithoutExtrema const &) = delete;
+
+private:
+  amrex::VisMF::Header::Version previous_;
+};
+
 [[noreturn]] void mismatch(std::string message) {
   throw CheckpointMismatch(std::move(message) + "; field data were not read");
 }
@@ -402,6 +418,7 @@ CheckpointManager::write(SynchronizedHierarchyView const &view,
   // Success synchronization: field writers need the directories created above.
   amrex::ParallelDescriptor::Barrier();
 
+  HeaderWithoutExtrema const header_without_extrema;
   for (int level = 0; level < view.level_count(); ++level) {
     amrex::VisMF::Write(
         view.state(level),
