@@ -64,10 +64,14 @@ struct TaskContract {
   int footprint_lower = 0;
   int footprint_upper = 0;
   std::string scope;
-  std::string integration_form;
+  std::string integration_form; // "method_of_lines" or "split_source"
   bool requires_synchronized_hierarchy = false;
   std::vector<FamilyUseContract> family_uses;
 };
+
+[[nodiscard]] inline bool is_split_source(TaskContract const &task) {
+  return task.integration_form == "split_source";
+}
 
 struct SemanticType {
   std::string id;
@@ -154,6 +158,10 @@ struct ComponentInstance {
   plugin::Component const *component = nullptr;
 };
 
+// Whether any operator Task acts outside the Runge-Kutta stages.
+[[nodiscard]] PYQUOKKA_COMPILER_EXPORT bool
+has_split_sources(std::vector<ComponentInstance> const &instances);
+
 inline constexpr int maximum_amr_level = 20;
 
 enum class NodeOp {
@@ -172,6 +180,7 @@ enum class NodeOp {
   CommitCoarseStep,
   BeginSubcycle,
   EndSubcycle,
+  ApplySplitSources,
 };
 
 enum class TimePoint { Start, Midpoint, End };

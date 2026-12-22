@@ -136,6 +136,14 @@ public:
     integration_form_ = "method_of_lines";
     return *this;
   }
+  // Applied outside the stages: for half a step before them and half after.
+  // Contributes Local Sources only. The callback returns a rate, and
+  // context.dt is how long that rate acts. It is negative when the runtime
+  // undoes part of a step to match ghost cells to the cells beside them.
+  Task &split_source() {
+    integration_form_ = "split_source";
+    return *this;
+  }
   Task &requires_synchronized_hierarchy(bool v = true) {
     requires_synchronized_hierarchy_ = v;
     return *this;
@@ -390,6 +398,11 @@ public:
 
   TypedTaskBuilder &&method_of_lines() && {
     task_.method_of_lines();
+    return std::move(*this);
+  }
+
+  TypedTaskBuilder &&split_source() && {
+    task_.split_source();
     return std::move(*this);
   }
 
@@ -800,12 +813,14 @@ public:
 
   [[nodiscard]] std::vector<ScheduleNode>
   expand_integrator(int max_level, int refinement_ratio,
-                    bool subcycling) const {
+                    bool subcycling,
+                    bool split_sources = false) const {
     if (!integrator_expansion_) {
       throw std::invalid_argument("missing integrator expansion");
     }
     std::vector<ScheduleNode> nodes;
-    IntegratorContext const context(max_level, refinement_ratio, subcycling);
+    IntegratorContext const context(max_level, refinement_ratio, subcycling,
+                                    split_sources);
     ScheduleBuilder schedule(nodes, context);
     integrator_expansion_(context, schedule);
     return nodes;

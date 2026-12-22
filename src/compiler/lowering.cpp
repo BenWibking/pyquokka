@@ -110,7 +110,7 @@ ResourceBinding bind_resource(ComponentInstance const &instance,
 }
 
 std::vector<InvocationBinding>
-bind_invocations(std::string_view kind,
+bind_invocations(std::string_view kind, bool split_sources,
                  std::vector<ComponentInstance> const &instances,
                  std::vector<StorageBinding> const &storage, int dimension) {
   std::vector<InvocationBinding> result;
@@ -119,6 +119,9 @@ bind_invocations(std::string_view kind,
       continue;
     }
     for (auto const &task : instance.contract.tasks) {
+      if (is_split_source(task) != split_sources) {
+        continue;
+      }
       InvocationBinding invocation;
       invocation.instance_id = instance.instance_id;
       invocation.task_id = task.id;
@@ -222,7 +225,7 @@ bind_nodes(std::vector<ResolvedNode> const &nodes,
     bound.invalidates_predicates = node.invalidates_predicates;
     if (node.op == NodeOp::Advance) {
       bound.invocations =
-          bind_invocations("operator", instances, storage, dimension);
+          bind_invocations("operator", false, instances, storage, dimension);
       bound.stage_index = node.stage_index;
       bound.stage_count = node.stage_count;
       bound.start_weight = node.start_weight;
@@ -232,9 +235,12 @@ bind_nodes(std::vector<ResolvedNode> const &nodes,
       if (node.stage_index >= 0) {
         bound.time_offset = node.stage_time;
       }
+    } else if (node.op == NodeOp::ApplySplitSources) {
+      bound.invocations =
+          bind_invocations("operator", true, instances, storage, dimension);
     } else if (node.op == NodeOp::Diagnostics) {
       bound.invocations =
-          bind_invocations("diagnostic", instances, storage, dimension);
+          bind_invocations("diagnostic", false, instances, storage, dimension);
     }
     bound.level = node.level.value_or(0);
     if (node.time && node.stage_index < 0) {

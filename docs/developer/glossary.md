@@ -29,11 +29,15 @@ coarse-fine interfaces.
 **Local Source**
 : A cell-centered creation, destruction, or exchange rate that does not
 represent transport between control volumes. A Local Source is applied by the
-stage update and never enters a flux register.
+stage update, or by a **Split Source** step, and never enters a flux register.
 
 **Task**
 : A declared operation with explicit resource reads, creations, contributions,
 and spatial footprint.
+
+**Split Source**
+: A Task whose Local Sources act for half a step before the Runge-Kutta Stages and
+half a step after them, instead of inside them.
 
 **Method-of-Lines Operator**
 : A spatial discretization Task that evaluates an explicit right-hand side from
@@ -71,7 +75,7 @@ requirements, invocations, Lifecycle Predicates, and AMR lifecycle operations.
 - A **Field** supplies current, next, **Transport Flux**, and **Local Source**
   Resources.
 - A **Task** reads, creates, or contributes **Resources**.
-- Every operator **Task** is a **Method-of-Lines Operator**.
+- Every operator **Task** is a **Method-of-Lines Operator** or a **Split Source**.
 - An integrator creates **Runge-Kutta Stages** without naming physics Fields or
   Tasks.
 - A transport **Task** contributes a **Transport Flux**; a source **Task**
@@ -82,7 +86,8 @@ requirements, invocations, Lifecycle Predicates, and AMR lifecycle operations.
   through a single typed registration builder rather than untyped view lookups.
 - The compiler validates **Lifecycle Predicates** and per-resource, per-axis
   stencils when lowering **Tasks** into one **Execution Plan**.
-- The stage update is the sole creator of a Field's next **Resource**.
+- Only the runtime creates a Field's next **Resource**: the stage update, and the
+  steps that apply **Split Sources** around it.
 - Regridding advances the **Hierarchy Epoch**, invalidating stale synchronized
   hierarchy views.
 

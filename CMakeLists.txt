@@ -82,6 +82,7 @@ endfunction()
 
 pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/advection_upwind.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/plugins/gravity_constant.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/hydro_euler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/hydro_material.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/hydro_material_mixture.cpp"
