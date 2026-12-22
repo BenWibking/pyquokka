@@ -103,11 +103,18 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
     }
     return nodes[pos++];
   };
+  // validate_split_sources has checked which of these must be present.
+  auto split_sources = [&](int level) {
+    if (pos < nodes.size() && nodes[pos].op == NodeOp::ApplySplitSources) {
+      expect(NodeOp::ApplySplitSources, level);
+    }
+  };
   auto step = [&](auto const &self, int level, int divisor) -> void {
     if (level < mesh.max_level) {
       expect(NodeOp::MaybeRegrid, level);
       expect(NodeOp::ZeroFluxRegister, level);
     }
+    split_sources(level);
     expect(level == 0 ? NodeOp::FillGhosts : NodeOp::FillPatch, level);
     // Stage contiguity and count have already been validated.
     auto const &first = expect(NodeOp::Advance, level);
@@ -115,6 +122,7 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
       throw GraphFailure("advance timestep does not match subcycle depth");
     }
     pos += static_cast<std::size_t>(first.stage_count - 1);
+    split_sources(level);
     if (level < mesh.max_level) {
       auto const &loop = expect(NodeOp::BeginSubcycle, level + 1);
       if (loop.repeat_count != mesh.refinement_ratio) {
@@ -137,6 +145,43 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
   expect(NodeOp::CommitCoarseStep, 0);
   if (pos != nodes.size()) {
     throw GraphFailure("unexpected operation after structured coarse step");
+  }
+}
+
+// With a split source, every stage sequence has one half step before it and one
+// directly after it, on its level and with half its timestep. Without one, the
+// schedule may not carry these nodes.
+void validate_split_sources(std::vector<ResolvedNode> const &nodes,
+                            bool present, int max_level) {
+  std::vector<int> started(static_cast<std::size_t>(max_level + 1), 0);
+  for (std::size_t index = 0; index < nodes.size(); ++index) {
+    auto const &node = nodes[index];
+    if (node.op == NodeOp::ApplySplitSources) {
+      if (!present || !node.level || !node.dt_divisor ||
+          node.time != TimePoint::Start ||
+          started[static_cast<std::size_t>(*node.level)] != 0) {
+        throw GraphFailure("split sources are applied outside a level's step");
+      }
+      started[static_cast<std::size_t>(*node.level)] = *node.dt_divisor;
+    } else if (present && node.op == NodeOp::Advance) {
+      // Stage sequences have already been validated.
+      int const half = 2 * *node.dt_divisor;
+      auto &start = started[static_cast<std::size_t>(*node.level)];
+      index += static_cast<std::size_t>(node.stage_count);
+      if (start != half || index >= nodes.size() ||
+          nodes[index].op != NodeOp::ApplySplitSources ||
+          nodes[index].level != node.level ||
+          nodes[index].time != TimePoint::End ||
+          nodes[index].dt_divisor != half) {
+        throw GraphFailure("the integrator must apply split sources for half a "
+                           "step before and after its stages");
+      }
+      start = 0;
+    }
+  }
+  if (std::any_of(started.begin(), started.end(),
+                  [](int divisor) { return divisor != 0; })) {
+    throw GraphFailure("split sources are applied without a following advance");
   }
 }
 
@@ -192,6 +237,7 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
       detail::operator_contributes_flux(instances);
 
   validate_stage_sequences(nodes);
+  validate_split_sources(nodes, has_split_sources(instances), max_level);
   validate_subcycles(nodes, mesh);
 
   std::vector<NodeOp> required{NodeOp::Advance, NodeOp::Diagnostics,
@@ -265,3 +311,12 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
 }
 
 } // namespace pyquokka::compiler::detail
+
+bool pyquokka::compiler::has_split_sources(
+    std::vector<ComponentInstance> const &instances) {
+  return std::any_of(
+      instances.begin(), instances.end(), [](auto const &instance) {
+        return std::any_of(instance.contract.tasks.begin(),
+                           instance.contract.tasks.end(), is_split_source);
+      });
+}

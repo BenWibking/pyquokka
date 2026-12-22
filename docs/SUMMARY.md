@@ -35,6 +35,7 @@
   - [ADR 0011: Use general-EOS HLLC as the default flux for material hydro](adr/0011-general-eos-hllc.md)
   - [ADR 0012: Fill physical boundaries by kind, with one tagged loop per phase](adr/0012-physical-boundary-fills.md)
   - [ADR 0013: Record what leaves through each side of the domain](adr/0013-boundary-ledger.md)
+  - [ADR 0014: Apply gravity as a split source](adr/0014-split-sources-and-gravity.md)
 
 # Design Proposals
 

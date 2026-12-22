@@ -93,9 +93,17 @@ void validate_component_task(ComponentInstance const &instance,
                           " must have level scope");
   }
   if (instance.contract.kind == "operator" &&
-      task.integration_form != "method_of_lines") {
+      task.integration_form != "method_of_lines" && !is_split_source(task)) {
     throw ContractFailure("operator task " + task.id +
-                          " must declare method-of-lines integration");
+                          " must declare method-of-lines integration or a "
+                          "split source");
+  }
+  if (is_split_source(task) &&
+      (instance.contract.kind != "operator" ||
+       !task.flux_contributions.empty() || task.source_contributions.empty())) {
+    throw ContractFailure("split-source task " + task.id +
+                          " must be an operator task that contributes local "
+                          "sources and no transport flux");
   }
   if (instance.contract.kind == "diagnostic" && task.scope != "hierarchy") {
     throw ContractFailure("diagnostic task " + task.id +

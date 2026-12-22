@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 
 namespace pyquokka::runtime {
 namespace {
@@ -67,25 +68,49 @@ amrex::Real face_area(amrex::Geometry const &geometry, int direction) {
   return result;
 }
 
-void fill_fine_state(amrex::MultiFab &fine_state, int fine_level,
-                     double fill_time, AmrHierarchy &hierarchy,
-                     std::vector<double> const &level_time,
-                     std::vector<double> const &pending_dt) {
-  int const coarse_level = fine_level - 1;
-  double const coarse_dt =
-      pending_dt.at(static_cast<std::size_t>(coarse_level));
-  if (!(coarse_dt > 0.0)) {
-    amrex::Abort("fine fill patch precedes completed coarse advance");
+using Invocations = std::vector<compiler::InvocationBinding>;
+
+// Adds dt * rate to `state` for each split source, one after another so that
+// each acts on the state it changes.
+struct SplitSourceStep {
+  int level;
+  amrex::Real time;
+  amrex::Real dt; // negative to undo a step
+  bool reversed;
+};
+
+void apply_split_sources(
+    Invocations const &invocations, SplitSourceStep const &step,
+    amrex::MultiFab &state, amrex::MultiFab &rate,
+    amrex::Array<std::unique_ptr<amrex::MultiFab>, AMREX_SPACEDIM> const
+        &unused_flux,
+    AmrHierarchy const &hierarchy, std::int64_t level_step,
+    ParameterStore const &parameters) {
+  amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> no_flux{};
+  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
+    no_flux[direction] = unused_flux[direction].get();
   }
-  double const coarse_time =
-      level_time.at(static_cast<std::size_t>(coarse_level));
-  fill_patch_two_levels(
-      fine_state, fill_time, hierarchy.old_state(coarse_level), coarse_time,
-      hierarchy.new_state(coarse_level), coarse_time + coarse_dt, fill_time,
-      hierarchy.geometry(coarse_level), hierarchy.geometry(fine_level),
-      hierarchy.refinement_ratio(), hierarchy.interpolater(),
-      hierarchy.boundary_rules());
+  auto const count = invocations.size();
+  for (std::size_t index = 0; index < count; ++index) {
+    auto const &invocation =
+        invocations[step.reversed ? count - 1 - index : index];
+    rate.setVal(0.0);
+    auto const context = task_context(
+        invocation.task_id, step.level, step.time, step.dt,
+        hierarchy.geometry(step.level), hierarchy.epoch(),
+        pyquokka::StageTimeId{step.level, level_step, 0});
+    invoke_operator(invocation, state, no_flux, rate, context,
+                    parameters.view(invocation.instance_id));
+    amrex::MultiFab::Saxpy(state, step.dt, rate, 0, 0, state.nComp(), 0);
+  }
 }
+
+// Between the two halves of its split sources a level is not at a physical
+// state: at fraction c of a step dt it is (1/2 - c) dt of source ahead of one.
+struct SplitProgress {
+  Invocations const *invocations = nullptr; // null outside a level's step
+  double half_dt = 0.0;
+};
 
 } // namespace
 
@@ -115,6 +140,7 @@ StepExecutor::scratch_for_level(int level, AmrHierarchy const &hierarchy) {
     entry.flux_scratch[direction] =
         std::make_unique<amrex::MultiFab>(face_boxes, entry.dmap, components, 0);
   }
+  entry.unsplit_start.reset();
   entry.source =
       std::make_unique<amrex::MultiFab>(entry.boxes, entry.dmap, components, 0);
   entry.source_scratch =
@@ -134,10 +160,16 @@ TimestepSelection StepExecutor::select_timestep(
   // Selection samples synchronized input once per static level step. Repeating
   // a loop here would only reevaluate identical constraints before evolution.
   for (auto const &node : plan.bound_nodes) {
-    if (node.op != compiler::NodeOp::Advance || node.stage_index != 0 ||
-        !node.dt_scale) {
+    bool const split = node.op == compiler::NodeOp::ApplySplitSources;
+    if (split ? node.time_offset != 0.0
+              : node.op != compiler::NodeOp::Advance || node.stage_index != 0) {
       continue;
     }
+    if (!node.dt_scale) {
+      continue;
+    }
+    // Constraints apply to the whole level step; a split node acts for half.
+    double const step_scale = *node.dt_scale * (split ? 2.0 : 1.0);
     if (node.level < 0 || node.level >= hierarchy.level_count()) {
       continue;
     }
@@ -149,7 +181,7 @@ TimestepSelection StepExecutor::select_timestep(
       double const level_constraint =
           operator_timestep(invocation, hierarchy.old_state(node.level),
                             context, parameters.view(invocation.instance_id));
-      double const candidate = level_constraint / *node.dt_scale;
+      double const candidate = level_constraint / step_scale;
       if (candidate < dt) {
         dt = candidate;
         limiting_instance = invocation.instance_id;
@@ -179,6 +211,55 @@ std::uint64_t StepExecutor::execute_coarse_step(
   std::vector<double> pending_dt(level_time.size(), 0.0);
   std::vector<bool> needs_average_down(level_time.size(), false);
   std::vector<bool> ghosts_valid(level_time.size(), false);
+  std::vector<SplitProgress> split_progress(level_time.size());
+
+  // Fills a fine level's ghosts, interpolating the coarse level in time.
+  auto fill_fine_state = [&](amrex::MultiFab &fine_state, int fine_level,
+                             double fill_time) {
+    int const coarse_level = fine_level - 1;
+    auto const coarse_index = static_cast<std::size_t>(coarse_level);
+    double const coarse_dt = pending_dt.at(coarse_index);
+    if (!(coarse_dt > 0.0)) {
+      amrex::Abort("fine fill patch precedes completed coarse advance");
+    }
+    double const coarse_time = level_time.at(coarse_index);
+    auto fill = [&](amrex::MultiFab &old_state, double old_time,
+                    amrex::MultiFab &new_state) {
+      fill_patch_two_levels(
+          fine_state, fill_time, old_state, old_time, new_state,
+          old_time + coarse_dt, fill_time, hierarchy.geometry(coarse_level),
+          hierarchy.geometry(fine_level), hierarchy.refinement_ratio(),
+          hierarchy.interpolater(), hierarchy.boundary_rules());
+    };
+    auto const fine_index = static_cast<std::size_t>(fine_level);
+    auto const &split = split_progress.at(fine_index);
+    double const ahead =
+        split.half_dt - (fill_time - level_time.at(fine_index));
+    if (split.invocations == nullptr || ahead == 0.0) {
+      fill(hierarchy.old_state(coarse_level), coarse_time,
+           hierarchy.new_state(coarse_level));
+      return;
+    }
+    // The coarse level is at physical states, but the fine one is `ahead` of
+    // them. Bring the coarse data there first; otherwise ghosts differ from the
+    // cells beside them by that much source, an error of first order.
+    auto &scratch = scratch_for_level(coarse_level, hierarchy);
+    amrex::MultiFab coarse(scratch.boxes, scratch.dmap, scratch.components, 0);
+    // Written as AMReX's own interpolation is, so that a source of zero leaves
+    // every bit of the result alone.
+    double const coarse_end = coarse_time + coarse_dt;
+    double const interval = coarse_end - coarse_time;
+    amrex::MultiFab::LinComb(coarse, (coarse_end - fill_time) / interval,
+                             hierarchy.old_state(coarse_level), 0,
+                             (fill_time - coarse_time) / interval,
+                             hierarchy.new_state(coarse_level), 0, 0,
+                             scratch.components, 0);
+    apply_split_sources(*split.invocations,
+                        {coarse_level, fill_time, ahead, ahead < 0.0}, coarse,
+                        *scratch.source_scratch, scratch.flux_scratch, hierarchy,
+                        level_steps.at(coarse_index), parameters);
+    fill(coarse, fill_time, coarse);
+  };
 
   auto synchronized_view = [&]() {
     hierarchy.boundary_ledger().commit();
@@ -313,8 +394,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
         if (node.level == 0) {
           hierarchy.fill_same_level(stage_input, node.level, stage_time);
         } else {
-          fill_fine_state(stage_input, node.level, stage_time, hierarchy,
-                          level_time, pending_dt);
+          fill_fine_state(stage_input, node.level, stage_time);
         }
       }
       auto &scratch = scratch_for_level(node.level, hierarchy);
@@ -408,6 +488,52 @@ std::uint64_t StepExecutor::execute_coarse_step(
       }
       break;
     }
+    case NodeOp::ApplySplitSources: {
+      if (node.level < 0 || node.level >= hierarchy.level_count()) {
+        break;
+      }
+      ScopedPhaseTimer const timer(profile, &RunProfile::advance);
+      if (!node.dt_scale || !node.time_offset) {
+        amrex::Abort("split-source node has no bound time or timestep");
+      }
+      auto const level_index = static_cast<std::size_t>(node.level);
+      bool const at_end = *node.time_offset == 1.0;
+      if (at_end && pending_dt[level_index] <= 0.0) {
+        amrex::Abort("final split sources precede completed advance");
+      }
+      double const half_dt = dt * *node.dt_scale;
+      auto &scratch = scratch_for_level(node.level, hierarchy);
+      auto &start = hierarchy.old_state(node.level);
+      auto &state = at_end ? hierarchy.new_state(node.level) : start;
+      // A finer level interpolates its ghosts between this level's states at
+      // the start and end of the step. Both must be physical: before the first
+      // half step and after the second.
+      bool const interpolated = node.level + 1 < hierarchy.level_count();
+      if (interpolated && !at_end) {
+        if (scratch.unsplit_start == nullptr) {
+          scratch.unsplit_start = std::make_unique<amrex::MultiFab>(
+              scratch.boxes, scratch.dmap, scratch.components, 0);
+        }
+        amrex::MultiFab::Copy(*scratch.unsplit_start, start, 0, 0,
+                              scratch.components, 0);
+      }
+      // In reverse at the end, so that the whole step is symmetric in time.
+      apply_split_sources(
+          node.invocations,
+          {node.level,
+           level_time.at(level_index) + (at_end ? 2.0 * half_dt : 0.0), half_dt,
+           at_end},
+          state, *scratch.source_scratch, scratch.flux_scratch, hierarchy,
+          level_steps.at(level_index), parameters);
+      split_progress[level_index] =
+          at_end ? SplitProgress{} : SplitProgress{&node.invocations, half_dt};
+      if (interpolated && at_end) {
+        amrex::MultiFab::Copy(start, *scratch.unsplit_start, 0, 0,
+                              scratch.components, 0);
+      }
+      ghosts_valid[level_index] = false;
+      break;
+    }
     case NodeOp::FillPatch: {
       if (node.level <= 0 || node.level >= hierarchy.level_count()) {
         break;
@@ -415,8 +541,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
       ScopedPhaseTimer const timer(profile, &RunProfile::fill_ghosts);
       auto const level_index = static_cast<std::size_t>(node.level);
       double const fill_time = level_time.at(level_index);
-      fill_fine_state(hierarchy.old_state(node.level), node.level, fill_time,
-                      hierarchy, level_time, pending_dt);
+      fill_fine_state(hierarchy.old_state(node.level), node.level, fill_time);
       ghosts_valid[level_index] = true;
       break;
     }

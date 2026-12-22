@@ -28,6 +28,7 @@ enum class ScheduleNodeKind : std::uint8_t {
   commit_coarse_step,
   begin_subcycle,
   end_subcycle,
+  apply_split_sources,
 };
 
 enum class TimePoint : std::uint8_t { none, start, midpoint, end };
@@ -67,20 +68,24 @@ private:
 
 class IntegratorContext {
 public:
-  IntegratorContext(int max_level, int refinement_ratio, bool subcycling)
+  IntegratorContext(int max_level, int refinement_ratio, bool subcycling,
+                    bool split_sources = false)
       : max_level_(max_level), refinement_ratio_(refinement_ratio),
-        subcycling_(subcycling) {}
+        subcycling_(subcycling), split_sources_(split_sources) {}
 
   [[nodiscard]] int max_level() const noexcept { return max_level_; }
   [[nodiscard]] int refinement_ratio() const noexcept {
     return refinement_ratio_;
   }
   [[nodiscard]] bool subcycling() const noexcept { return subcycling_; }
+  // Some operator Task is a split source, so the schedule must apply them.
+  [[nodiscard]] bool split_sources() const noexcept { return split_sources_; }
 
 private:
   int max_level_;
   int refinement_ratio_;
   bool subcycling_;
+  bool split_sources_;
 };
 
 struct ExplicitStage {
@@ -130,12 +135,18 @@ public:
       if (level < context_.max_level()) {
         maybe_regrid(level).zero_flux_register(level);
       }
+      if (context_.split_sources()) {
+        apply_split_sources(level, timestep, TimePoint::start);
+      }
       if (level == 0) {
         fill_ghosts(level);
       } else {
         fill_patch(level);
       }
       integrate(level, timestep, method);
+      if (context_.split_sources()) {
+        apply_split_sources(level, timestep, TimePoint::end);
+      }
       if (level < context_.max_level()) {
         // Store one child step, not one copy per dynamic invocation.
         append(ScheduleNodeKind::begin_subcycle, level + 1);
@@ -219,6 +230,17 @@ public:
                                     flux_weights[index]});
     }
     return *this;
+  }
+  // Applies every split source for half of `timestep`: at the start, to the
+  // state the first stage reads; at the end, to the last stage's result.
+  ScheduleBuilder &apply_split_sources(int level, Timestep timestep,
+                                       TimePoint time) {
+    if (time != TimePoint::start && time != TimePoint::end) {
+      throw std::invalid_argument(
+          "split sources act at the start or end of a step");
+    }
+    return append_level(ScheduleNodeKind::apply_split_sources, level, time,
+                        timestep.refined_by(2).divisor_);
   }
   ScheduleBuilder &commit_fine_substep(int level) {
     require_fine_level(level);
