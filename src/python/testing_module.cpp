@@ -9,15 +9,18 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
 #include <pyquokka/hydro/material_llf.hpp>
+#include <pyquokka/hydro/material_mixture.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -322,6 +325,45 @@ OutputRealArray material_llf_flux(InputRealArray const &left,
   return result;
 }
 
+// Row n of `partial_densities` holds one value per material. `eos` is
+// (gamma, stiffening_pressure, specific_heat), one value per material each.
+// Columns of the result are pressure, temperature, sound speed, validity and 0.
+OutputRealArray mixture_state(InputRealArray const &partial_densities,
+                              InputRealArray const &thermal_energy,
+                              std::array<std::vector<amrex::Real>, 3> eos) {
+  using pyquokka::hydro::MaterialIndex;
+  using pyquokka::hydro::Materials;
+  using Access = pyquokka::detail::FamilyAccess;
+  using Values = pyquokka::FamilyValues<Materials>;
+  auto const materials = eos[0].size();
+  if (materials == 0 || eos[1].size() != materials ||
+      eos[2].size() != materials || partial_densities.ndim() != 2 ||
+      partial_densities.shape(1) != materials || thermal_energy.ndim() != 1 ||
+      thermal_energy.shape(0) != partial_densities.shape(0)) {
+    throw std::invalid_argument("mixture arrays have inconsistent shapes");
+  }
+  auto const bind = [](std::vector<amrex::Real> const &values) {
+    return Access::make<Values>(std::span<amrex::Real const>(values));
+  };
+  pyquokka::hydro::StiffenedGasMixture const mixture(bind(eos[0]), bind(eos[1]),
+                                                     bind(eos[2]));
+  auto const count = partial_densities.shape(0);
+  auto result = new_rows(count);
+  for (std::size_t n = 0; n < count; ++n) {
+    auto const *row = partial_densities.data() + n * materials;
+    auto const state = mixture.from_thermal_energy(
+        [row](MaterialIndex k) { return row[Access::value(k)]; },
+        thermal_energy.data()[n]);
+    auto *out = result.data() + n * state_width;
+    out[0] = state.pressure;
+    out[1] = state.temperature;
+    out[2] = state.sound_speed;
+    out[3] = state.valid ? 1.0 : 0.0;
+    out[4] = 0.0;
+  }
+  return result;
+}
+
 void initialize_amrex_with_args(std::vector<std::string> arguments) {
   std::vector<char *> pointers;
   pointers.reserve(arguments.size() + 1);
@@ -443,6 +485,8 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
              nb::arg("gamma"), nb::arg("normal"));
   module.def("stiffened_gas_state", &stiffened_gas_state, nb::arg("states"),
              nb::arg("eos"));
+  module.def("mixture_state", &mixture_state, nb::arg("partial_densities"),
+             nb::arg("thermal_energy"), nb::arg("eos"));
   module.def("material_primitive", &material_primitive, nb::arg("conserved"));
   module.def("reconstruct_material_plm", &reconstruct_material_plm,
              nb::arg("stencils"), nb::arg("side"));

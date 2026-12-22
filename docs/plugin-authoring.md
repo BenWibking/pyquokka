@@ -337,6 +337,58 @@ scratch quantity the kernel may return it directly.
   allocated on every call and is not shared with the Task's `.timestep()`
   callback.
 
+### Field families sized by the case file
+
+Use a Field family when the case file chooses how many like members there are,
+such as materials. The design is
+[ADR 0008](https://github.com/BenWibking/pyquokka/pull/45). Name the family with
+a tag, declare one Field for all members, and declare at least one parameter
+with a value per member:
+
+```cpp
+struct Materials { static constexpr char const *name = "materials"; };
+
+Field partial_density("org.example.partial_density.cell_average@1");
+partial_density.members<Materials>().dimensions(DimensionSpec::mass_density());
+FamilyRealParameter<Materials> heat{"specific_heat", 1.0};
+
+// In the typed task:
+.reads<Views>(read_family<PartialDensity, Materials, stencil>(partial_density))
+.contributes_flux<Fluxes>(flux_family<PartialDensity, Materials>(partial_density))
+```
+
+Inside a kernel, the only ways to reach a member are:
+
+```cpp
+auto const total = fold_family<Sum>(density.members(), [&](FamilyIndex<Materials> k) {
+  return Sum{density.neighbor<-1>(face, k).raw() * heat[k]};
+});
+fill_family_flux(flux, face, [&](FamilyIndex<Materials> k) {
+  return FluxOf<PartialDensity>::from_raw(speed * density.neighbor<-1>(face, k).raw());
+});
+```
+
+- **The count is the common length of the parameter lists.** Empty lists or
+  lists of different lengths are contract errors before the run starts. The
+  count is part of the Execution Plan, so a checkpoint cannot be restarted with
+  another one.
+- **Everything a Task uses of one family must have the same count.** A component
+  may read a family Field that another component owns. If it also has per-member
+  lists, their length must match that Field, and two family Fields it reads must
+  match each other. A mismatch is a contract error before the run starts,
+  because a member taken from one view or list indexes the others without a
+  bounds check. A component without lists takes the count from the Field. The
+  check covers `read_family` and `flux_family`, not views from an untyped Task.
+- **No member can be skipped or selected by integer.** `fold_family` starts from
+  `T{}` and applies `+=` once per member in order; `T` may be a struct that
+  gathers several sums, or takes a minimum. `fill_family_flux` stores a
+  `FluxOf<Q>` for every member.
+- **Stencil checks apply as for `CellReadView`.**
+- **Not covered:** a kernel that never calls `fill_family_flux` compiles and
+  leaves zero flux; run with `PYQUOKKA_AUDIT_CONTRACTS=1` to catch it. There is
+  no per-cell storage of length N, no family rate output yet, and members are
+  scalars.
+
 ### AMR interpolation of coupled Fields
 
 AMR limits each Field separately when it fills fine ghost cells or creates fine

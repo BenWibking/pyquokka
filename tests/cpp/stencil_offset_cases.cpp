@@ -6,6 +6,7 @@
 // bounded loop combinators and `derive_cells`. Each CASE_* block adds exactly
 // one forbidden read, store, token or view construction and must be rejected
 // with the diagnostic named in check_stencil_offsets.py.
+#include <pyquokka/family.hpp>
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/resolved_view.hpp>
 #if defined(CASE_BINDING_STENCIL_MISMATCH)
@@ -47,6 +48,45 @@ using PointCell = GrownCell<Stencil{}>;
 [[nodiscard]] AMREX_GPU_HOST_DEVICE inline Density
 make_density(amrex::Real value) noexcept {
   return pyquokka::QuantityAccess::make<Density>(value);
+}
+
+// Families of members counted by the case file.
+struct Species {
+  static constexpr char const *name = "species";
+};
+struct Groups {
+  static constexpr char const *name = "groups";
+};
+using SpeciesIndex = pyquokka::FamilyIndex<Species>;
+using WideFamily = pyquokka::FamilyReadView<Density, Species, wide>;
+using XFamilyFlux = pyquokka::FamilyFaceFluxView<Density, Species, Axis::x>;
+
+struct FamilyTotal {
+  amrex::Real value = 0.0;
+  AMREX_GPU_HOST_DEVICE FamilyTotal &
+  operator+=(FamilyTotal const &other) noexcept {
+    value += other.value;
+    return *this;
+  }
+};
+
+[[maybe_unused]] void
+allowed_family(WideFamily const &view, XFamilyFlux const &flux,
+               pyquokka::FamilyValues<Species> const &weight) {
+  pyquokka::for_each_face(
+      flux, [=] AMREX_GPU_DEVICE(LoopFace<Axis::x> face) noexcept {
+        auto const total = pyquokka::fold_family<FamilyTotal>(
+            view.members(), [&](SpeciesIndex member) noexcept {
+              return FamilyTotal{weight[member] *
+                                 (view.neighbor<-2>(face, member).raw() +
+                                  view.neighbor<1>(face, member).raw())};
+            });
+        pyquokka::fill_family_flux(
+            flux, face, [&](SpeciesIndex member) noexcept {
+              return FluxOf<Density>::from_raw(
+                  total.value * view.neighbor<-1>(face, member).raw());
+            });
+      });
 }
 
 [[maybe_unused]] amrex::Real
@@ -255,6 +295,42 @@ auto rejected(WideView const &view) {
 amrex::Real rejected(CellReadView<Density, narrow> const &derived,
                      LoopFace<Axis::x> face) {
   return derived.neighbor<1>(face).raw();
+}
+#elif defined(CASE_FAMILY_OFFSET)
+Density rejected(WideFamily const &view, LoopCell cell, SpeciesIndex member) {
+  return view.at<3>(cell, member);
+}
+#elif defined(CASE_FAMILY_FACE_OFFSET)
+Density rejected(WideFamily const &view, LoopFace<Axis::x> face,
+                 SpeciesIndex member) {
+  return view.neighbor<2>(face, member);
+}
+#elif defined(CASE_FAMILY_RAW_INDEX)
+// Members cannot be selected by integer.
+Density rejected(WideFamily const &view, LoopCell cell) {
+  return view.at(cell, 0);
+}
+#elif defined(CASE_FAMILY_OTHER_INDEX)
+// An index of one family does not select a member of another.
+Density rejected(WideFamily const &view, LoopCell cell,
+                 pyquokka::FamilyIndex<Groups> member) {
+  return view.at(cell, member);
+}
+#elif defined(CASE_FAMILY_PARAMETER_RAW_INDEX)
+amrex::Real rejected(pyquokka::FamilyValues<Species> const &values) {
+  return values[0];
+}
+#elif defined(CASE_CONSTRUCT_FAMILY_INDEX)
+SpeciesIndex rejected() { return SpeciesIndex(0); }
+#elif defined(CASE_FAMILY_STORE)
+// Only fill_family_flux writes a family flux, so no member can be skipped.
+void rejected(XFamilyFlux const &flux, LoopFace<Axis::x> face) {
+  flux.store(face, FluxOf<Density>::from_raw(1.0));
+}
+#elif defined(CASE_FILL_WRONG_RESULT)
+void rejected(XFamilyFlux const &flux, LoopFace<Axis::x> face) {
+  pyquokka::fill_family_flux(flux, face,
+                             [](SpeciesIndex) noexcept { return 1.0; });
 }
 #elif defined(CASE_DERIVE_WRONG_RESULT)
 // The kernel must return exactly the scratch quantities, in order.

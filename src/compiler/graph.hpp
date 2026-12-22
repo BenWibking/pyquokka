@@ -45,6 +45,14 @@ struct ReadStencilContract {
   bool operator==(ReadStencilContract const &) const = default;
 };
 
+// A Field that a Task binds as a family, and the family's name.
+struct FamilyUseContract {
+  std::string field;
+  std::string family;
+
+  bool operator==(FamilyUseContract const &) const = default;
+};
+
 struct TaskContract {
   std::string id;
   std::vector<std::string> reads;
@@ -57,6 +65,7 @@ struct TaskContract {
   std::string scope;
   std::string integration_form;
   bool requires_synchronized_hierarchy = false;
+  std::vector<FamilyUseContract> family_uses;
 };
 
 struct SemanticType {
@@ -85,6 +94,9 @@ struct FieldSchema {
       pyquokka::CheckpointPolicy::always;
   pyquokka::AmrPolicy amr_policy =
       pyquokka::AmrPolicy::conservative_cell_average;
+  // Name of the family whose member count sets `components`; empty when the
+  // count is fixed by the plugin.
+  std::string family;
   // AMR interpolation limits this Field minus coefficient * carrier. The names
   // are empty when the Field is interpolated as it is; compile() resolves the
   // parameter into one coefficient per carrier component.
@@ -111,6 +123,8 @@ struct ParameterPolicy {
   std::string kind;
   Value default_value;
   std::optional<std::string> mutable_at;
+  // Family with one value per member in this real_vector; empty otherwise.
+  std::string family;
 };
 
 struct ComponentContract {

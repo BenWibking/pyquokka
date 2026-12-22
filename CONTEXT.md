@@ -28,6 +28,13 @@ stage update and never enters a flux register.
 **Task**:
 A declared operation with explicit resource reads, creations, contributions, and spatial footprint.
 
+**Field Family**:
+A Field with one scalar component per member of a named set, such as materials,
+whose member count is set in the case file. The compiler takes the count from
+the family's per-member parameter lists. Kernels visit every member through
+`fold_family` and `fill_family_flux`; they cannot select one by integer.
+_Avoid_: species array, component vector
+
 **Carrier Field**:
 The Field relative to which AMR interpolates another, declared with
 `interpolate_relative_to`. The part of the other Field that is a constant times

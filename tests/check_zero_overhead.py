@@ -188,7 +188,11 @@ def main(argv: list[str]) -> int:
             f"zero-overhead check [{label}] passed ({spacedim}D): "
             f"raw={len(raw_insns)} insns, typed={len(typed_insns)} insns, 0 wrapper calls"
         )
-    return 0 if check_per_cell_overhead(asm_text, "scratch", spacedim) else 1
+    passed = [
+        check_per_cell_overhead(asm_text, label, spacedim)
+        for label in ("scratch", "family")
+    ]
+    return 0 if all(passed) else 1
 
 
 if __name__ == "__main__":

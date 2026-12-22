@@ -32,6 +32,20 @@ DERIVE_RESULT = (
     "derive_cells kernel must return amrex::GpuTuple of the scratch "
     "quantities, in order"
 )
+FAMILY_OFFSET = (
+    "read offset is outside the Stencil declared for this FamilyReadView"
+)
+FAMILY_FACE_OFFSET = (
+    "face-relative read offset is outside the Stencil declared for this "
+    "FamilyReadView"
+)
+FILL_RESULT = "fill_family_flux kernel must return FluxOf the member quantity"
+NO_MATCHING_INDEX = (
+    "no viable overloaded operator[]",
+    "no viable conversion",
+    "no match for",
+    "could not convert",
+)
 DELETED_DIAGNOSTICS = (
     "deleted function",
     "explicitly deleted",
@@ -116,6 +130,14 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "CASE_SCRATCH_FACE_ABOVE": ((FACE_OFFSET,), ()),
     "CASE_DERIVE_WRONG_RESULT": ((DERIVE_RESULT,), ()),
+    "CASE_FAMILY_OFFSET": ((FAMILY_OFFSET,), ()),
+    "CASE_FAMILY_FACE_OFFSET": ((FAMILY_FACE_OFFSET,), ()),
+    "CASE_FAMILY_RAW_INDEX": (("at",), NO_MATCHING_STORE_DIAGNOSTICS),
+    "CASE_FAMILY_OTHER_INDEX": (("at",), NO_MATCHING_STORE_DIAGNOSTICS),
+    "CASE_FAMILY_PARAMETER_RAW_INDEX": (("FamilyIndex",), NO_MATCHING_INDEX),
+    "CASE_CONSTRUCT_FAMILY_INDEX": (("FamilyIndex",), PRIVATE_CTOR_DIAGNOSTICS),
+    "CASE_FAMILY_STORE": (("store",), ("no member named", "has no member")),
+    "CASE_FILL_WRONG_RESULT": ((FILL_RESULT,), ()),
 }
 
 

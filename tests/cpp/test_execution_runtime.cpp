@@ -855,6 +855,18 @@ amrex::Real run_periodic_sine(std::filesystem::path const &output_directory,
 
 } // namespace
 
+struct AuditFamily {
+  static constexpr char const *name = "audited";
+};
+struct AuditMemberTag {};
+using AuditMember = pyquokka::Quantity<AuditMemberTag>;
+struct AuditFamilyReads {
+  pyquokka::FamilyReadView<AuditMember, AuditFamily> members;
+};
+struct AuditFamilyFluxes {
+  pyquokka::FamilyDirectionalFluxView<AuditMember, AuditFamily> members;
+};
+
 void test_contract_sentinel_auditing() {
   using namespace pyquokka::plugin;
   using pyquokka::compiler::InvocationBinding;
@@ -1017,6 +1029,52 @@ void test_contract_sentinel_auditing() {
                                    pyquokka::StageTimeId{0, 0, 0}};
   RuntimeParameterSpan const empty_params{};
 
+  // A family Field of two members whose Task fills both, or never calls
+  // fill_family_flux at all, which compiles and only auditing can catch.
+  static Component const family_component = [] {
+    Field members("test.field0@1");
+    members.members<AuditFamily>();
+    Component c = Component::operator_component("test:family");
+    c.task(typed_task("audit_flux")
+               .method_of_lines()
+               .scope(Scope::level)
+               .reads<AuditFamilyReads>(
+                   read_family<AuditMember, AuditFamily>(members))
+               .contributes_flux<AuditFamilyFluxes>(
+                   flux_family<AuditMember, AuditFamily>(members))
+               .timestep([](TaskContext const &, ParameterLookup const &,
+                            AuditFamilyReads const &) { return 0.1; })
+               .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
+                                AuditFamilyReads const &,
+                                AuditFamilyFluxes const &fluxes) {
+                 if (failure_case == "audit_unfilled_family") {
+                   return 0;
+                 }
+                 pyquokka::for_each_axis([&](auto axis_tag) {
+                   constexpr pyquokka::Axis A = axis_tag.value;
+                   auto const flux = fluxes.members.template axis<A>();
+                   pyquokka::for_each_face(
+                       flux, [=](pyquokka::LoopFace<A> face) noexcept {
+                         pyquokka::fill_family_flux(
+                             flux, face,
+                             [](pyquokka::FamilyIndex<AuditFamily>) {
+                               return pyquokka::FluxOf<AuditMember>::from_raw(
+                                   7.0);
+                             });
+                       });
+                 });
+                 return 0;
+               })
+               .build());
+    return c;
+  }();
+  InvocationBinding family_binding = flux_binding;
+  family_binding.component = &family_component;
+  family_binding.reads = {
+      ResourceBinding{"test.field0@1", "cell_state", 0, 2, 0}};
+  family_binding.flux_contributions = {
+      ResourceBinding{"test.field0@1", "face_flux", 0, 2, 0}};
+
   if (failure_case == "audit_stage_time_mismatch") {
     TaskContext bad_context = context;
     bad_context.stage_time = pyquokka::StageTimeId{1, 0, 0};
@@ -1039,6 +1097,13 @@ void test_contract_sentinel_auditing() {
       failure_case == "audit_undeclared_source_write") {
     pyquokka::runtime::invoke_operator(source_binding, state, flux_ptrs, source,
                                        source_context, empty_params);
+  }
+
+  pyquokka::runtime::invoke_operator(family_binding, state, flux_ptrs, source,
+                                     context, empty_params);
+  for (int member = 0; member < 2; ++member) {
+    assert(flux_storage[0]->min(member) == 7.0);
+    assert(flux_storage[0]->max(member) == 7.0);
   }
 
   // Positive path: valid flux and source invocations pass auditing and leave

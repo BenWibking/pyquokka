@@ -5,6 +5,7 @@
 #include <AMReX.H>
 #include <AMReX_REAL.H>
 
+#include <pyquokka/family.hpp>
 #include <pyquokka/contracts.hpp>
 
 #include <algorithm>
@@ -217,7 +218,9 @@ public:
   [[nodiscard]] SemanticType const &semantic_type() const noexcept {
     return semantic_type_;
   }
+  // For a family Field this is a placeholder; the case file sets the count.
   [[nodiscard]] int components() const noexcept { return components_; }
+  [[nodiscard]] std::string const &family() const noexcept { return family_; }
   [[nodiscard]] CheckpointPolicy checkpoint_policy_value() const noexcept {
     return checkpoint_policy_;
   }
@@ -253,6 +256,13 @@ public:
     }
     semantic_type_.shape(value);
     components_ = components;
+    return *this;
+  }
+  // One scalar component per member of the family named by Tag. The compiler
+  // sets the count from the family's FamilyRealParameters (ADR 0008).
+  template <typename Tag> Field &members() {
+    shape({1});
+    family_ = Tag::name;
     return *this;
   }
   Field &dimensions(DimensionSpec value) noexcept {
@@ -295,8 +305,8 @@ public:
   // adds the carried part back with the interpolated carrier (ADR 0009). Use it
   // when part of a Field is carried by another in proportion to a constant, such
   // as the energy offset per unit mass in a total energy; the interpolated state
-  // then does not depend on that constant. The coefficient is a parameter
-  // with one real value per carrier component. It must not be steerable.
+  // then does not depend on that constant. The coefficient is a RealParameter,
+  // or a FamilyRealParameter of the carrier's family. It must not be steerable.
   Field &interpolate_relative_to(Field const &carrier,
                                  Parameter const &coefficient);
 
@@ -305,6 +315,7 @@ private:
   CheckpointPolicy checkpoint_policy_ = CheckpointPolicy::always;
   AmrPolicy amr_policy_ = AmrPolicy::conservative_cell_average;
   int components_ = 1;
+  std::string family_;
   std::string interpolation_carrier_;
   std::string interpolation_coefficient_;
 };
@@ -346,12 +357,14 @@ public:
   [[nodiscard]] std::string const &mutable_at_value() const noexcept {
     return mutable_at_;
   }
+  [[nodiscard]] std::string const &family() const noexcept { return family_; }
 
 protected:
   Parameter(std::string n, ParameterKind k, std::int64_t i, amrex::Real r)
       : name_(std::move(n)), kind_(k), default_int_(i), default_real_(r) {}
   std::vector<amrex::Real> &default_vector() { return default_real_vector_; }
   std::string &semantic_type_default() { return default_semantic_type_; }
+  std::string &family_name() { return family_; }
 
 private:
   std::string name_;
@@ -361,6 +374,7 @@ private:
   std::vector<amrex::Real> default_real_vector_;
   std::string default_semantic_type_;
   std::string mutable_at_;
+  std::string family_;
 };
 
 class IntegerParameter : public Parameter {
@@ -401,6 +415,20 @@ inline Field &Field::interpolate_relative_to(Field const &carrier,
   interpolation_coefficient_ = coefficient.name();
   return *this;
 }
+
+// One real value per member of the family named by Tag. The case file supplies
+// a list; its length is the member count, and every list of one family must
+// have the same length. It cannot be steered, because that could change the
+// count.
+template <typename Tag> class FamilyRealParameter : public Parameter {
+public:
+  FamilyRealParameter(std::string n, amrex::Real v)
+      : Parameter(std::move(n), ParameterKind::real_vector, 0, 0.0) {
+    default_vector().assign(1, v);
+    family_name() = Tag::name;
+  }
+  FamilyRealParameter &mutable_at(std::string) = delete;
+};
 
 class SemanticTypeParameter : public Parameter {
 public:
@@ -461,6 +489,16 @@ public:
     std::array<amrex::Real, N> result{};
     std::copy_n(v.real_vector.data(), N, result.data());
     return result;
+  }
+  template <typename Tag>
+  [[nodiscard]] pyquokka::FamilyValues<Tag>
+  get(FamilyRealParameter<Tag> const &p) const {
+    auto const &v = find(p.name());
+    if (v.kind != ParameterKind::real_vector) {
+      amrex::Abort("parameter vector mismatch");
+    }
+    return pyquokka::detail::FamilyAccess::make<pyquokka::FamilyValues<Tag>>(
+        v.real_vector);
   }
   [[nodiscard]] std::string_view get(SemanticTypeParameter const &p) const {
     auto const &v = find(p.name());
