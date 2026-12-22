@@ -56,20 +56,22 @@ void interpolate_from_coarse(amrex::MultiFab &fine, amrex::Real time,
                              amrex::MultiFab &coarse,
                              amrex::Geometry const &coarse_geometry,
                              amrex::Geometry const &fine_geometry,
-                             int refinement_ratio) {
+                             int refinement_ratio,
+                             amrex::Interpolater &interpolater) {
   auto bcs = periodic_bcs(fine.nComp());
   amrex::PhysBCFunctNoOp coarse_boundary;
   amrex::PhysBCFunctNoOp fine_boundary;
   amrex::InterpFromCoarseLevel(
       fine, time, coarse, 0, 0, fine.nComp(), coarse_geometry, fine_geometry,
       coarse_boundary, 0, fine_boundary, 0,
-      amrex::IntVect(refinement_ratio), &amrex::cell_cons_interp, bcs, 0);
+      amrex::IntVect(refinement_ratio), &interpolater, bcs, 0);
 }
 
 void remap_level(amrex::MultiFab &destination, amrex::Real time,
                  amrex::MultiFab &coarse, amrex::MultiFab &fine,
                  amrex::Geometry const &coarse_geometry,
-                 amrex::Geometry const &fine_geometry, int refinement_ratio) {
+                 amrex::Geometry const &fine_geometry, int refinement_ratio,
+                 amrex::Interpolater &interpolater) {
   amrex::Vector<amrex::MultiFab *> coarse_sources{&coarse};
   amrex::Vector<amrex::Real> coarse_times{time};
   amrex::Vector<amrex::MultiFab *> fine_sources{&fine};
@@ -81,7 +83,7 @@ void remap_level(amrex::MultiFab &destination, amrex::Real time,
       destination, time, coarse_sources, coarse_times, fine_sources, fine_times,
       0, 0, destination.nComp(), coarse_geometry, fine_geometry,
       coarse_boundary, 0, fine_boundary, 0,
-      amrex::IntVect(refinement_ratio), &amrex::cell_cons_interp, bcs, 0);
+      amrex::IntVect(refinement_ratio), &interpolater, bcs, 0);
 }
 
 } // namespace
@@ -90,7 +92,8 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
                            AmrHierarchyCallbacks callbacks)
     : amrex::AmrCore(real_box(config), config.max_level, base_cells(config), 0,
                      refinement_ratios(config), periodicity(config)),
-      config_(std::move(config)), callbacks_(std::move(callbacks)),
+      config_(std::move(config)),
+      interpolater_(config_.interpolation_references), callbacks_(std::move(callbacks)),
       state_old_(static_cast<std::size_t>(config_.max_level + 1)),
       state_new_(static_cast<std::size_t>(config_.max_level + 1)),
       face_flux_(static_cast<std::size_t>(config_.max_level + 1)),
@@ -307,7 +310,7 @@ void AmrHierarchy::MakeNewLevelFromCoarse(
   auto state = std::make_unique<amrex::MultiFab>(
       boxes, mapping, config_.state_components, config_.ghost_cells);
   interpolate_from_coarse(*state, time, old_state(level - 1), Geom(level - 1),
-                          Geom(level), config_.refinement_ratio);
+                          Geom(level), config_.refinement_ratio, interpolater_);
   install_level(level, boxes, mapping, std::move(state));
 }
 
@@ -317,7 +320,7 @@ void AmrHierarchy::RemakeLevel(int level, amrex::Real time,
   auto state = std::make_unique<amrex::MultiFab>(
       boxes, mapping, config_.state_components, config_.ghost_cells);
   remap_level(*state, time, old_state(level - 1), old_state(level),
-              Geom(level - 1), Geom(level), config_.refinement_ratio);
+              Geom(level - 1), Geom(level), config_.refinement_ratio, interpolater_);
   install_level(level, boxes, mapping, std::move(state));
 }
 

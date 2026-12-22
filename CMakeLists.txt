@@ -178,6 +178,7 @@ foreach(dim IN LISTS PYQUOKKA_SPACEDIM)
     src/compiler/schedule_validation.cpp
     src/runtime/amr_execution.cpp
     src/runtime/amr_hierarchy.cpp
+    src/runtime/state_interpolater.cpp
     src/runtime/checkpoint.cpp
     src/runtime/diagnostic_runner.cpp
     src/runtime/execution_runtime.cpp

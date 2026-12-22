@@ -83,7 +83,7 @@ void fill_fine_state(amrex::MultiFab &fine_state, int fine_level,
       fine_state, fill_time, hierarchy.old_state(coarse_level), coarse_time,
       hierarchy.new_state(coarse_level), coarse_time + coarse_dt, fill_time,
       hierarchy.geometry(coarse_level), hierarchy.geometry(fine_level),
-      hierarchy.refinement_ratio());
+      hierarchy.refinement_ratio(), hierarchy.interpolater());
 }
 
 } // namespace
