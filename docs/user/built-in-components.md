@@ -73,13 +73,17 @@ Transport Fluxes for mass, momentum, and total energy.
 
 ---
 
-### `org.pyquokka.hydro.material:stiffened_gas_llf`
+### `org.pyquokka.hydro.material:stiffened_gas`
 
 Energy-based Euler hydrodynamics for one stiffened gas,
 `P = (gamma - 1) rho (e - q) - gamma P_inf`. It reconstructs density, velocity
 and specific energy with PLM (Sweby limiter), evaluates the equation of state at
-each face, and uses a local Lax-Friedrichs (LLF) flux. Ported from Quokka's
-material EOS path.
+each face, and uses the two-wave HLLE flux. Apart from that flux, it is ported
+from Quokka's material EOS path.
+
+`org.pyquokka.hydro.material:stiffened_gas_llf` is the same operator with the
+local Lax-Friedrichs (LLF) flux, which smears shocks more. Use it to compare with
+Quokka's material EOS runs.
 
 - **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
@@ -99,17 +103,20 @@ material EOS path.
   nothing is floored.
 - **Current limitations:** One material. Strong shocks and rarefactions into
   near-vacuum can stop the run, because limiting density and energy separately
-  can leave the valid domain and there is no first-order fallback. LLF smears contacts more than HLLC.
+  can leave the valid domain and there is no first-order
+  fallback. HLLE and LLF both smear contacts more than HLLC, even at rest.
 
-### `org.pyquokka.hydro.material_mixture:stiffened_gas_llf`
+### `org.pyquokka.hydro.material_mixture:stiffened_gas`
 
 Euler hydrodynamics for any number of stiffened gases that share one velocity,
 pressure and temperature in each cell. The number of materials is the length of
-the parameter lists in the case file; changing it needs no rebuild:
+the parameter lists in the case file; changing it needs no rebuild. It uses the HLLE
+flux; `org.pyquokka.hydro.material_mixture:stiffened_gas_llf` is the same operator
+with LLF.
 
 ```python
 hydro = simulation.add(
-    "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
+    "org.pyquokka.hydro.material_mixture:stiffened_gas",
     gamma=[1.4, 4.4],
     stiffening_pressure=[0.0, 6.0],
     energy_offset=[0.0, -20.0],
