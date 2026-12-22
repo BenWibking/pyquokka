@@ -35,6 +35,7 @@
   - [ADR 0011: Fill physical boundaries by kind, with one tagged loop per phase](adr/0011-physical-boundary-fills.md)
   - [ADR 0012: Record what leaves through each side of the domain](adr/0012-boundary-ledger.md)
   - [ADR 0013: Use HLLE as the default flux for material hydro](adr/0013-hlle-default-flux.md)
+  - [ADR 0014: Add an HLLC flux that needs one EOS derivative](adr/0014-general-eos-hllc.md)
 
 # Design Proposals
 

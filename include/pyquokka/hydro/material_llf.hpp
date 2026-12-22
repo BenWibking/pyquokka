@@ -121,7 +121,7 @@ reconstruct_material_plm(MaterialPrimitive const &minus,
   return result;
 }
 
-// Flux between two reconstructed states, with Solver = Hlle or Llf. `left_eos`
+// Flux between two reconstructed states, with Solver = Hlle, Llf or Hllc. `left_eos`
 // and `right_eos` must be valid.
 template <pyquokka::Axis Normal, typename Solver>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
@@ -146,8 +146,8 @@ material_flux(Solver, MaterialPrimitive const &left,
   PrimitiveState const r = complete(right, right_eos);
   amrex::Real const gruneisen =
       amrex::max(left_eos.gruneisen, right_eos.gruneisen);
-  return two_wave_flux<Normal>(
-      Solver::template weights<Normal>(l, r, gruneisen), l, r);
+  return Solver::template fan<Normal>(l, r, gruneisen)
+      .template euler<Normal>(l, r);
 }
 
 } // namespace pyquokka::hydro

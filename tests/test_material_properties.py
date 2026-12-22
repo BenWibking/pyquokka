@@ -1,6 +1,6 @@
 # ABOUTME: Property-based tests of the stiffened-gas EOS, energy PLM and interface fluxes.
 # ABOUTME: Hypothesis picks a region of state space; NumPy and C++ sweep a batch in it.
-"""Property-based tests for ``material_llf.hpp`` and ``two_wave_flux.hpp``.
+"""Property-based tests for ``material_llf.hpp`` and the interface fluxes.
 
 States are drawn from the EOS domain itself: density, thermal energy and
 stiffening pressure are log-uniform, so the batch covers strong tension
@@ -34,7 +34,8 @@ testing = pytest.importorskip(f"pyquokka._testing_{native_backend().spacedim}d")
 DENSITY, ENERGY = 0, 4
 gammas = st.sampled_from([1.01, 1.4, 5.0 / 3.0, 2.0, 4.4])
 sides = st.sampled_from([-1, 1])
-BOTH = pytest.mark.parametrize("solver", ["hlle", "llf"])
+ALL = pytest.mark.parametrize("solver", ["hlle", "llf", "hllc"])
+SHARP = pytest.mark.parametrize("solver", ["hlle", "hllc"])
 
 
 @st.composite
@@ -113,7 +114,7 @@ def flux_scale(eos, states) -> np.ndarray:
 
 
 def interface_scale(eos, left, right) -> np.ndarray:
-    """Magnitude of the terms of either flux, from the largest signal speed."""
+    """Magnitude of the terms of any flux, from the largest signal speed."""
     states = (left, right)
     speed = np.maximum(
         *(
@@ -241,7 +242,7 @@ def test_plm_face_can_leave_the_eos_domain() -> None:
     assert not evaluate(eos, face)[2].any()
 
 
-@BOTH
+@ALL
 @given(cases(1), st.sampled_from([0, 1, 2]))
 def test_flux_is_consistent_with_the_physical_flux(solver, case, normal) -> None:
     """F(U, U) = f(U), with f evaluated independently in NumPy."""
@@ -256,7 +257,7 @@ def test_flux_is_consistent_with_the_physical_flux(solver, case, normal) -> None
     report_failure(margin / EPS, states, eos=eos, normal=normal)
 
 
-@BOTH
+@ALL
 @given(cases(2), st.sampled_from([0, 1, 2]))
 def test_flux_is_symmetric_under_reflection(solver, case, normal) -> None:
     """Mirroring the Riemann problem mirrors its flux.
@@ -281,7 +282,7 @@ def test_flux_is_symmetric_under_reflection(solver, case, normal) -> None:
     report_failure(margin / EPS, pair[keep], eos=eos, normal=normal)
 
 
-@BOTH
+@ALL
 @given(cases(2), st.floats(-1.0e3, 1.0e3))
 def test_flux_is_invariant_under_an_energy_shift(solver, case, shift) -> None:
     """Moving the energy zero adds shift * mass flux to the energy flux only."""
@@ -320,6 +321,7 @@ def test_flux_is_invariant_under_an_energy_shift(solver, case, shift) -> None:
     report_failure(margin / (EPS * amplification), pair, eos=eos, shift=shift)
 
 
+@SHARP
 @given(
     gammas,
     st.floats(0.0, 100.0),
@@ -328,8 +330,8 @@ def test_flux_is_invariant_under_an_energy_shift(solver, case, shift) -> None:
     st.sampled_from([0, 1, 2]),
     st.booleans(),
 )
-def test_hlle_keeps_a_stationary_shock(
-    gamma, stiffening, offset, mach, normal, mirror
+def test_sharp_fluxes_keep_a_stationary_shock(
+    solver, gamma, stiffening, offset, mach, normal, mirror
 ) -> None:
     """Across a shock at rest, the flux is the physical flux of either side.
 
@@ -356,15 +358,63 @@ def test_hlle_keeps_a_stationary_shock(
     noise = 64.0 * EPS * (1.0 + stiffening * (gamma - 1.0))
     # Independent check that the states are a shock.
     assert np.all(np.abs(physical_flux(eos, right, normal) - exact) <= noise * scale)
-    flux = testing.material_flux(left, right, eos, normal, "hlle")
+    flux = testing.material_flux(left, right, eos, normal, solver)
     assert np.all(np.abs(flux - exact) <= noise * scale), (flux - exact) / scale
     if mach > 1.5 and gamma > 1.1:
         smeared = testing.material_flux(left, right, eos, normal, "llf")
         assert np.abs(smeared - exact)[0, 0] > 1.0e-2 * np.abs(exact[0, 0])
 
 
+@given(cases(2), st.sampled_from([0, 1, 2]), st.booleans())
+def test_hllc_is_exact_for_a_contact_and_shear(case, normal, at_rest) -> None:
+    """Equal pressure and normal velocity: the flux is the upwind physical flux.
+
+    Density, energy and transverse velocity jump. At rest nothing crosses, and
+    only the pressure is left. A middle speed that drops the pressure difference
+    or averages the velocities without the swept masses fails elsewhere; mixing
+    in any of the other side's state fails here, as HLLE does.
+    """
+    eos, pair, thermal = case
+    gamma, stiffening, offset = eos
+    left, right = pair[:, 0].copy(), pair[:, 1].copy()
+    right[:, ENERGY] = offset + (thermal[:, 0] + stiffening) / right[:, DENSITY]
+    keep = evaluate(eos, left)[2] & evaluate(eos, right)[2]
+    speed = 0.0 if at_rest else left[:, VX + normal]
+    left[:, VX + normal] = right[:, VX + normal] = speed
+    left, right = left[keep], right[keep]
+    if not len(left):
+        return
+    upwind = np.where(left[:, VX + normal, None] >= 0.0, left, right)
+    exact = physical_flux(eos, upwind, normal)
+    scale = interface_scale(eos, left, right)
+    error = np.abs(testing.material_flux(left, right, eos, normal, "hllc") - exact)
+    # Rounding makes the two pressures differ, which moves the contact by
+    # (dP / rho c) and so changes each flux by a few units of its scale. The
+    # thermal energy, and with it c, is a difference of larger terms.
+    amplification = np.maximum(
+        *(energy_scale(eos, s) / thermal[keep, 0] for s in (left, right))
+    )
+    # The denser side sweeps up more mass for the same signal speed.
+    density = np.maximum(left[:, DENSITY], right[:, DENSITY])
+    contrast = density / np.minimum(left[:, DENSITY], right[:, DENSITY])
+    margin = 64.0 - (error / scale).max(axis=1) / (EPS * amplification * contrast)
+    report_failure(margin, np.stack([left, right], 1), eos=eos, normal=normal)
+    if at_rest:
+        # With equal binary64 pressures there is no rounding at all.
+        pressures = [evaluate(eos, s)[0] for s in (left, right)]
+        equal = pressures[0] == pressures[1]
+        flux = testing.material_flux(left, right, eos, normal, "hllc")
+        only_pressure = np.zeros_like(flux)
+        only_pressure[:, VX + normal] = pressures[0]
+        assert np.array_equal(flux[equal], only_pressure[equal])
+        jump = np.abs(left[:, DENSITY] - right[:, DENSITY]) > 0.1 * density
+        smeared = testing.material_flux(left, right, eos, normal, "hlle")[:, 0]
+        assert np.all((np.abs(smeared) > 0.0) | ~jump)
+
+
+@SHARP
 @given(cases(2), st.sampled_from([0, 1, 2]))
-def test_hlle_is_upwind_in_supersonic_flow(case, normal) -> None:
+def test_sharp_fluxes_are_upwind_in_supersonic_flow(solver, case, normal) -> None:
     """If every signal moves to the right, the flux is that of the left state.
 
     A large jump in transverse velocity raises the Roe average's signal speed, so
@@ -385,17 +435,17 @@ def test_hlle_is_upwind_in_supersonic_flow(case, normal) -> None:
     left, right = left[one_way], right[one_way]
     if not len(left):
         return
-    flux = testing.material_flux(left, right, eos, normal, "hlle")
+    flux = testing.material_flux(left, right, eos, normal, solver)
     error = np.abs(flux - physical_flux(eos, left, normal)) / flux_scale(eos, left)
     report_failure(16.0 - error.max(axis=1) / EPS, left, eos=eos, normal=normal)
 
 
-@BOTH
+@ALL
 @given(cases(3), st.floats(0.01, 1.0))
 def test_donor_cell_update_stays_in_the_eos_domain(solver, case, cfl) -> None:
     """Forward Euler with piecewise-constant data is admissible for cfl <= 1.
 
-    For HLLE, cfl counts the waves that enter the cell from both faces.
+    For HLLE and HLLC, cfl counts the waves that enter the cell from both faces.
 
     Fails if the dissipation speed omits |u| or uses c^2 = gamma P / rho.
     """
@@ -411,7 +461,7 @@ def test_donor_cell_update_stays_in_the_eos_domain(solver, case, cfl) -> None:
     if not len(cells):
         return
     center = cells[:, 1]
-    if solver == "hlle":
+    if solver != "llf":
         speed = (
             hlle_speeds(eos, cells[:, 0], center)[1]
             - hlle_speeds(eos, center, cells[:, 2])[0]

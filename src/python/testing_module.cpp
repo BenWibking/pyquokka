@@ -12,6 +12,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
+#include <pyquokka/hydro/hllc_flux.hpp>
 #include <pyquokka/hydro/material_llf.hpp>
 #include <pyquokka/hydro/material_mixture.hpp>
 
@@ -325,8 +326,8 @@ OutputRealArray material_flux(InputRealArray const &left,
                               InputRealArray const &right,
                               std::array<amrex::Real, 3> parameters, int normal,
                               std::string const &solver) {
-  if (solver != "hlle" && solver != "llf") {
-    throw std::invalid_argument("solver must be hlle or llf");
+  if (solver != "hlle" && solver != "llf" && solver != "hllc") {
+    throw std::invalid_argument("solver must be hlle, llf or hllc");
   }
   require_rows(left, "left");
   require_rows(right, "right");
@@ -349,8 +350,9 @@ OutputRealArray material_flux(InputRealArray const &left,
         return pyquokka::hydro::material_flux<axis_tag.value>(flux, l, l_eos, r,
                                                               r_eos);
       };
-      write_flux(solver == "hlle" ? evaluate(pyquokka::hydro::Hlle{})
-                                  : evaluate(pyquokka::hydro::Llf{}),
+      write_flux(solver == "hlle"   ? evaluate(pyquokka::hydro::Hlle{})
+                 : solver == "hllc" ? evaluate(pyquokka::hydro::Hllc{})
+                                    : evaluate(pyquokka::hydro::Llf{}),
                  result.data() + n * state_width);
     }
   });

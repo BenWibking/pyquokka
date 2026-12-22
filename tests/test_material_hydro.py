@@ -18,11 +18,11 @@ COMPONENT = "org.pyquokka.hydro.material:stiffened_gas"  # HLLE
 pytestmark = pytest.mark.amrex
 
 
-@pytest.fixture(params=["hlle", "llf"], autouse=True)
+@pytest.fixture(params=["hlle", "llf", "hllc"], autouse=True)
 def solver(request, monkeypatch) -> str:
-    """Every test here holds for both interface fluxes."""
-    if request.param == "llf":
-        monkeypatch.setitem(globals(), "COMPONENT", COMPONENT + "_llf")
+    """Every test here holds for every interface flux."""
+    if request.param != "hlle":
+        monkeypatch.setitem(globals(), "COMPONENT", f"{COMPONENT}_{request.param}")
     return request.param
 
 
