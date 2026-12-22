@@ -257,6 +257,55 @@ std::string semantic_type_id_from_resource(std::string resource) {
   return resource;
 }
 
+void resolve_interpolation(ComponentInstance &instance) {
+  auto &fields = instance.contract.fields;
+  for (auto &field : fields) {
+    if (field.interpolation_carrier.empty()) {
+      continue;
+    }
+    auto const fail = [&](std::string const &problem) {
+      throw ContractFailure("field " + field.semantic_type_id +
+                            " cannot be interpolated relative to " +
+                            field.interpolation_carrier + ": " + problem);
+    };
+    auto const carrier =
+        std::find_if(fields.begin(), fields.end(), [&](FieldSchema const &f) {
+          return f.semantic_type_id == field.interpolation_carrier;
+        });
+    if (carrier == fields.end()) {
+      fail("the component does not declare that field");
+    }
+    if (field.components != 1 || !carrier->interpolation_carrier.empty()) {
+      fail("it must be scalar, and the carrier interpolated as it is");
+    }
+    auto const policy =
+        instance.contract.parameters.find(field.interpolation_coefficient);
+    if (policy == instance.contract.parameters.end()) {
+      fail("no parameter " + field.interpolation_coefficient);
+    }
+    if (policy->second.mutable_at) {
+      fail("parameter " + field.interpolation_coefficient + " is steerable");
+    }
+    auto const value = parameter_value(instance, policy->first);
+    Value::Array items;
+    if (auto const *list = std::get_if<Value::Array>(&value.storage)) {
+      items = *list;
+    } else {
+      items.push_back(value);
+    }
+    field.interpolation_coefficients.clear();
+    for (auto const &item : items) {
+      field.interpolation_coefficients.push_back(common::require_real(
+          item, "parameter " + field.interpolation_coefficient, fail));
+    }
+    if (static_cast<int>(items.size()) != carrier->components) {
+      fail("parameter " + field.interpolation_coefficient + " has " +
+           std::to_string(items.size()) + " values for " +
+           std::to_string(carrier->components) + " carrier components");
+    }
+  }
+}
+
 ValidatedContracts validate_contracts(CompileInput const &input) {
   validate_mesh(input);
 

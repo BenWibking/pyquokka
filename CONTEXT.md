@@ -28,6 +28,12 @@ stage update and never enters a flux register.
 **Task**:
 A declared operation with explicit resource reads, creations, contributions, and spatial footprint.
 
+**Carrier Field**:
+The Field relative to which AMR interpolates another, declared with
+`interpolate_relative_to`. The part of the other Field that is a constant times
+the Carrier Field, such as offset energy carried by density, is added back after
+interpolation.
+
 **Method-of-Lines Operator**:
 A spatial discretization Task that evaluates an explicit right-hand side from
 one stage state without owning timestep integration or embedding a temporal

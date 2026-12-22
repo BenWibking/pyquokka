@@ -3,6 +3,7 @@
 #pragma once
 
 #include "flux_register.hpp"
+#include "state_interpolater.hpp"
 
 #include <pyquokka/contracts.hpp>
 
@@ -28,6 +29,7 @@ struct AmrHierarchyConfig {
   int state_components = 0;
   int ghost_cells = 0;
   std::array<int, AMREX_SPACEDIM> periodic{};
+  std::vector<InterpolationReference> interpolation_references;
 };
 
 struct AmrHierarchyCallbacks {
@@ -70,6 +72,8 @@ public:
   amrex::Geometry &geometry(int level);
   amrex::Geometry const &geometry(int level) const;
   FluxRegister *flux_register(int fine_level = 1) noexcept;
+  // Used for every coarse-to-fine transfer: ghost fills, new levels, regrids.
+  StateInterpolater &interpolater() noexcept { return interpolater_; }
   void regrid_level(int coarse_level, amrex::Real time);
 
 protected:
@@ -98,6 +102,7 @@ private:
   void check_level(int level) const;
 
   AmrHierarchyConfig config_;
+  StateInterpolater interpolater_;
   AmrHierarchyCallbacks callbacks_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_old_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_new_;

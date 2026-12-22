@@ -198,7 +198,8 @@ plan_storage(std::vector<ComponentInstance> const &instances,
             ? "cell_state"
             : std::string(centering_name(field.layout)) + "_" +
                   persistence_name(field.persistence),
-        offset, field.components, footprint, reason, std::move(ghost_axes)});
+        offset, field.components, footprint, reason, std::move(ghost_axes),
+        field.interpolation_carrier, field.interpolation_coefficients});
   }
   return result;
 }

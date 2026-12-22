@@ -203,6 +203,8 @@ private:
   std::string wire_name_;
 };
 
+class Parameter;
+
 class Field {
 public:
   explicit Field(std::string id) : semantic_type_(std::move(id)) {
@@ -221,6 +223,12 @@ public:
   }
   [[nodiscard]] AmrPolicy amr_policy_value() const noexcept {
     return amr_policy_;
+  }
+  [[nodiscard]] std::string const &interpolation_carrier() const noexcept {
+    return interpolation_carrier_;
+  }
+  [[nodiscard]] std::string const &interpolation_coefficient() const noexcept {
+    return interpolation_coefficient_;
   }
   [[nodiscard]] Resource resource() const { return semantic_type_.resource(); }
   [[nodiscard]] Resource next() const { return semantic_type_.next(); }
@@ -283,12 +291,22 @@ public:
     amr_policy_ = v;
     return *this;
   }
+  // AMR interpolation limits this scalar Field minus coefficient * carrier, and
+  // adds the carried part back with the interpolated carrier (ADR 0009). Use it
+  // when part of a Field is carried by another in proportion to a constant, such
+  // as the energy offset per unit mass in a total energy; the interpolated state
+  // then does not depend on that constant. The coefficient is a parameter
+  // with one real value per carrier component. It must not be steerable.
+  Field &interpolate_relative_to(Field const &carrier,
+                                 Parameter const &coefficient);
 
 private:
   SemanticType semantic_type_;
   CheckpointPolicy checkpoint_policy_ = CheckpointPolicy::always;
   AmrPolicy amr_policy_ = AmrPolicy::conservative_cell_average;
   int components_ = 1;
+  std::string interpolation_carrier_;
+  std::string interpolation_coefficient_;
 };
 
 inline Capability Capability::field(Field const &v) {
@@ -376,6 +394,13 @@ public:
     return *this;
   }
 };
+
+inline Field &Field::interpolate_relative_to(Field const &carrier,
+                                             Parameter const &coefficient) {
+  interpolation_carrier_ = carrier.id();
+  interpolation_coefficient_ = coefficient.name();
+  return *this;
+}
 
 class SemanticTypeParameter : public Parameter {
 public:

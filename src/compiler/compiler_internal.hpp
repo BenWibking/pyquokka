@@ -40,6 +40,10 @@ std::string resolve_resource(ComponentInstance const &instance,
                              std::string const &resource);
 std::string semantic_type_id_from_resource(std::string resource);
 
+// Checks each Field interpolated relative to a carrier and reads its
+// coefficients from the instance's parameters.
+void resolve_interpolation(ComponentInstance &instance);
+
 ValidatedContracts validate_contracts(CompileInput const &input);
 
 void validate_schedule(std::vector<ResolvedNode> const &nodes,
