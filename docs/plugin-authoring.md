@@ -83,7 +83,8 @@ concepts such as services and diagnostic outputs.
 
 ## Writing physics operators
 
-Every operator Task must be a **Method-of-Lines Operator**: call
+Every operator Task is a **Method-of-Lines Operator** unless it is a
+[split source](#split-sources): call
 `.method_of_lines()` on the task builder. Its callback evaluates a spatial
 right-hand side from one supplied Runge-Kutta Stage; it must not embed a
 predictor-corrector or CTU time update. Integrator plugins compose operator
@@ -198,6 +199,23 @@ component
 The v1 Local Source callback cannot perform stencil or global-solve work;
 scheduling Tasks that create transient preparation Fields is deferred to a
 future source-interface revision.
+
+### Split sources
+
+A source that must change the state exactly, such as gravity, can act outside the
+Runge-Kutta stages. Call `.split_source()` in place of `.method_of_lines()`. The Task may
+contribute only Local Sources. The runtime applies it for half a step before the stages
+and half a step after them, and `context.dt` is the length of that half step. The callback
+still returns a rate, so to change a Field by `delta`, return `delta / context.dt`,
+written so that it does not divide by a small `dt`.
+
+`context.dt` can be negative. To match ghost cells at a refinement edge to the fine cells
+beside them, the runtime applies or undoes part of a step on coarse data. Do not use this
+form for a source that cannot be undone.
+
+An integrator that builds its own schedule must call `apply_split_sources` at the start
+and end of each level's step when `context.split_sources()` is true. `subcycled_amr` does
+this.
 
 A Task may also supply `.timestep(...)`, a callback taking the context, the
 parameters, and the read views and returning the largest stable timestep.

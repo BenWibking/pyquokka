@@ -82,6 +82,8 @@ private:
         flux_scratch{};
     std::unique_ptr<amrex::MultiFab> source;
     std::unique_ptr<amrex::MultiFab> source_scratch;
+    // The step's start state before split sources changed it.
+    std::unique_ptr<amrex::MultiFab> unsplit_start;
   };
 
   LevelScratch &scratch_for_level(int level, AmrHierarchy const &hierarchy);

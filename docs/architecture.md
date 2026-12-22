@@ -77,8 +77,9 @@ Responsibilities split cleanly across the interface:
 
 ### Transport Fluxes, Local Sources, and Method-of-Lines Operators
 
-Physics Tasks never create next state directly; the native stage update is the
-sole creator of a Field's next Resource. Operator Tasks contribute one of two
+Physics Tasks never create next state directly. The native stage update creates a
+Field's next Resource, and `ApplySplitSources` nodes change it before and after the
+stages when a plan has split sources. Operator Tasks contribute one of two
 distinct Resource kinds (see
 [ADR 0001](adr/0001-separate-transport-fluxes-and-local-sources.md)):
 
@@ -87,7 +88,8 @@ distinct Resource kinds (see
   participate in reflux at coarse-fine interfaces.
 - **Local Source** — cell-centered creation, destruction, or exchange rate that
   does not represent transport between control volumes. Local Sources are
-  applied by the stage update and never enter a flux register.
+  applied by the stage update or by `ApplySplitSources`, and never enter a flux
+  register.
 
 The compiler enforces three additional rules on Local Sources:
 
@@ -126,7 +128,14 @@ The v1 interface does not yet schedule transient preparation Fields, so nonlocal
 source preparation is outside the Local Source callback. The compiler also
 rejects any operator Task that attempts to create next state.
 
-Every operator Task is a **Method-of-Lines Operator**: it evaluates an explicit
+An operator Task may be a **Split Source** instead of a Method-of-Lines Operator
+([ADR 0014](adr/0014-split-sources-and-gravity.md)). Its Local Sources act for half of
+each level's step before the stages and half after. Between the halves the level is ahead
+of or behind a physical state by a known amount of source, and the runtime applies the
+same amount to coarse data before interpolating ghosts from it. Compiling fails if the
+integrator's schedule does not place both halves.
+
+Every other operator Task is a **Method-of-Lines Operator**: it evaluates an explicit
 right-hand side from one supplied **Runge-Kutta Stage** and does not own
 timestep integration or embed a temporal predictor or corrector. Integrator
 plugins declare only generic stage algebra without naming physics components,

@@ -171,7 +171,8 @@ void RunSession::validate() const {
   for (auto const &node : plan_.bound_nodes) {
     required_levels = std::max(required_levels, node.level + 1);
     for (auto const &invocation : node.invocations) {
-      if (node.op == compiler::NodeOp::Advance) {
+      if (node.op == compiler::NodeOp::Advance ||
+          node.op == compiler::NodeOp::ApplySplitSources) {
         validate_operator_invocation(invocation.component, invocation.task_id);
       } else if (node.op == compiler::NodeOp::Diagnostics) {
         validate_diagnostic_component(invocation.component);

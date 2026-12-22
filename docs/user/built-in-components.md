@@ -153,6 +153,33 @@ hydro = simulation.add(
   or more materials meet, pressure is uniform only to truncation error. A
   checkpoint can be restarted only with the same materials in the same order.
 
+### `org.pyquokka.gravity:constant`
+
+Constant gravitational acceleration for a hydro operator. It acts for half a step before
+the Runge-Kutta stages and half a step after them. Each half changes the momentum by
+`rho g dt / 2` and the total energy by the resulting change in kinetic energy, so gravity
+never heats or cools the gas. Total energy does not include gravitational energy. Use `org.pyquokka.gravity:constant` with operators that have a
+`.density`, and `org.pyquokka.gravity:constant_material_mixture` with
+`org.pyquokka.hydro.material_mixture` operators.
+
+```python
+simulation.add("org.pyquokka.gravity:constant", acceleration=(0.0, -9.8))
+```
+
+- **Supported dimensions:** 1D, 2D (CPU).
+- **Exposed Fields:** none. The hydro operator owns the Fields.
+- **Parameters:**
+
+  | Parameter | Type | Default | Steerable? | Notes |
+  | --- | --- | --- | --- | --- |
+  | `acceleration` | real vector (`dimension`) | `0` | No | Any finite value |
+  | `cfl` | real | `0.1` | Yes (`AFTER_COARSE_STEP`) | Limits the step to `sqrt(cfl dx / abs(g))`; must lie in `(0, 1]` |
+
+- **Current limitations:** A column at rest is held only to truncation error. Beside
+  a wall the error is first order: the gas there is first pushed to about
+  `g dx / (2 c)`. The Boundary Ledger does not record the momentum and energy that
+  gravity adds.
+
 ## Time integrators
 
 Both stock integrators advance any compatible set of Method-of-Lines physics

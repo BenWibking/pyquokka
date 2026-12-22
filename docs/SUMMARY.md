@@ -33,6 +33,7 @@
   - [ADR 0011: Record what leaves through each side of the domain](adr/0011-boundary-ledger.md)
   - [ADR 0012: Use HLLE as the default flux for material hydro](adr/0012-hlle-default-flux.md)
   - [ADR 0013: Add an HLLC flux that needs one EOS derivative](adr/0013-general-eos-hllc.md)
+  - [ADR 0014: Apply gravity as a split source](adr/0014-split-sources-and-gravity.md)
 
 # Design Proposals
 

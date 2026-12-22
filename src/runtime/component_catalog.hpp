@@ -31,6 +31,6 @@ std::map<std::string, LoadedComponent> const &compiled_components();
 std::vector<CompiledPluginRecord> const &compiled_plugin_records();
 std::vector<compiler::ResolvedNode>
 expand_integrator(plugin::Component const *component, int max_level,
-                  int refinement_ratio, bool subcycling);
+                  int refinement_ratio, bool subcycling, bool split_sources);
 
 } // namespace pyquokka::runtime

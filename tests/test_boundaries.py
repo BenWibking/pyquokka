@@ -137,6 +137,8 @@ def build(
     max_level: int = 1,
     regrid_interval: int | None = None,
     plot_interval: int | None = None,
+    acceleration=None,
+    integrator: str = "org.pyquokka.integrator:ssprk2",
 ):
     """``flow(level)`` gives cell values on the whole index domain of a level."""
     simulation = qk.Simulation(
@@ -159,8 +161,11 @@ def build(
         plot_interval=plot_interval,
     )
     hydro = simulation.add(operator.component, **operator.parameters)
-    simulation.set_integrator("org.pyquokka.integrator:ssprk2")
+    simulation.set_integrator(integrator)
     mixed = "mixture" in operator.component
+    if acceleration is not None:
+        gravity = "constant_material_mixture" if mixed else "constant"
+        simulation.add(f"org.pyquokka.gravity:{gravity}", acceleration=acceleration)
     mass = hydro.partial_densities if mixed else hydro.density
 
     def fill(ctx, components):

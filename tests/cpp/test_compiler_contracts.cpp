@@ -290,6 +290,97 @@ void verify_family_extents() {
       "which no component declares");
 }
 
+ResolvedNode split_node(TimePoint time, int level) {
+  auto result = node(0, NodeOp::ApplySplitSources, level);
+  result.time = time;
+  result.dt_divisor = level == 0 ? 2 : 4;
+  return result;
+}
+
+// The heating source, applied around the stages of each level instead of in
+// them: Begin, split0, Fill, Advance, split0, split1, FillPatch, Advance,
+// split1, Commit, ...
+CompileInput split_source_input() {
+  auto input = local_source_input();
+  input.components[0].contract.tasks[0].integration_form = "split_source";
+  auto &nodes = input.integrator_nodes;
+  nodes.insert(nodes.begin() + 5, split_node(TimePoint::End, 1));
+  nodes.insert(nodes.begin() + 3, split_node(TimePoint::Start, 1));
+  nodes.insert(nodes.begin() + 3, split_node(TimePoint::End, 0));
+  nodes.insert(nodes.begin() + 1, split_node(TimePoint::Start, 0));
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    nodes[i].index = static_cast<std::int64_t>(i);
+  }
+  return input;
+}
+
+void test_split_sources() {
+  auto const compiled = compile(split_source_input());
+  auto const &bound = compiled.execution_plan.bound_nodes;
+  for (std::size_t const advance : {3, 7}) {
+    double const scale = *bound[advance].dt_scale;
+    std::size_t const before = advance - 2;
+    std::size_t const after = advance + 1;
+    assert(bound[advance].op == NodeOp::Advance);
+    // The source acts beside the stages and never inside them as well.
+    assert(bound[advance].invocations.empty());
+    for (std::size_t const at : {before, after}) {
+      assert(bound[at].op == NodeOp::ApplySplitSources);
+      assert(bound[at].level == bound[advance].level);
+      assert(bound[at].dt_scale == 0.5 * scale);
+      assert(bound[at].invocations.size() == 1);
+      assert(bound[at].invocations[0].task_id == "LocalHeating");
+      assert(bound[at].invocations[0].source_contributions.size() == 1);
+    }
+    assert(bound[before].time_offset == 0.0);
+    assert(bound[after].time_offset == 1.0);
+  }
+  assert(compiled.plan_hash() != compile(local_source_input()).plan_hash());
+
+  auto reject = [](auto const &change, std::string const &message) {
+    auto input = split_source_input();
+    change(input.integrator_nodes);
+    expect_graph_failure(std::move(input), message);
+  };
+  using Nodes = std::vector<ResolvedNode>;
+  std::string const halves = "must apply split sources for half a step";
+  // An integrator that does not know about split sources would drop them.
+  auto ignored = split_source_input();
+  ignored.integrator_nodes = local_source_input().integrator_nodes;
+  expect_graph_failure(std::move(ignored), halves);
+  for (int const at : {1, 4, 5, 8}) {
+    reject([&](Nodes &nodes) { nodes.erase(nodes.begin() + at); },
+           at == 1 || at == 5 ? halves : "split sources");
+    reject([&](Nodes &nodes) { nodes[at].dt_divisor = 1; }, halves);
+    reject([&](Nodes &nodes) { nodes[at].dt_divisor.reset(); },
+           at == 1 || at == 5 ? "outside a level's step" : halves);
+    reject([&](Nodes &nodes) { nodes[at].time.reset(); },
+           at == 1 || at == 5 ? "outside a level's step" : halves);
+    reject([&](Nodes &nodes) { nodes[at].level = 1 - *nodes[at].level; },
+           at == 1 ? halves : "split sources");
+  }
+  reject([](Nodes &nodes) { nodes.insert(nodes.begin() + 1, nodes[1]); },
+         "outside a level's step");
+  reject([](Nodes &nodes) { nodes.insert(nodes.begin() + 9, nodes[1]); },
+         "without a following advance");
+  // Ghosts filled before the first half step are stale.
+  reject([](Nodes &nodes) { std::swap(nodes[1], nodes[2]); },
+         "Advance on level 0 requires GhostsValid(level=0)");
+  // Without a split source the schedule may not claim to apply one.
+  auto unused = split_source_input();
+  unused.components[0].contract.tasks[0].integration_form = "method_of_lines";
+  expect_graph_failure(std::move(unused), "outside a level's step");
+
+  auto flux = split_source_input();
+  auto &task = flux.components[0].contract.tasks[0];
+  task.flux_contributions = std::move(task.source_contributions);
+  task.source_contributions.clear();
+  expect_contract_failure(std::move(flux), "no transport flux");
+  auto idle = split_source_input();
+  idle.components[0].contract.tasks[0].source_contributions.clear();
+  expect_contract_failure(std::move(idle), "contributes local sources");
+}
+
 } // namespace
 
 int main() {
@@ -313,6 +404,8 @@ int main() {
   non_mol.components[0].contract.tasks[0].integration_form.clear();
   expect_contract_failure(std::move(non_mol),
                           "must declare method-of-lines integration");
+
+  test_split_sources();
 
   auto parameterized = local_source_input();
   auto &parameterized_instance = parameterized.components[0];

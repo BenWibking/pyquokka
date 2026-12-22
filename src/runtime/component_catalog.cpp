@@ -176,6 +176,8 @@ compiler::ResolvedNode resolved_node(plugin::ScheduleNode const &source,
       return NodeOp::BeginSubcycle;
     case plugin::ScheduleNodeKind::end_subcycle:
       return NodeOp::EndSubcycle;
+    case plugin::ScheduleNodeKind::apply_split_sources:
+      return NodeOp::ApplySplitSources;
     case plugin::ScheduleNodeKind::begin_coarse_step:
       return NodeOp::BeginCoarseStep;
     case plugin::ScheduleNodeKind::maybe_regrid:
@@ -338,7 +340,7 @@ std::vector<CompiledPluginRecord> const &compiled_plugin_records() {
 
 std::vector<compiler::ResolvedNode>
 expand_integrator(plugin::Component const *component, int max_level,
-                  int refinement_ratio, bool subcycling) {
+                  int refinement_ratio, bool subcycling, bool split_sources) {
   if (component == nullptr) {
     throw std::runtime_error("integrator has a null component");
   }
@@ -348,7 +350,8 @@ expand_integrator(plugin::Component const *component, int max_level,
   std::vector<plugin::ScheduleNode> logical;
   try {
     logical =
-        component->expand_integrator(max_level, refinement_ratio, subcycling);
+        component->expand_integrator(max_level, refinement_ratio, subcycling,
+                                     split_sources);
   } catch (std::exception const &error) {
     throw std::runtime_error(
         std::string("native integrator rejected the requested hierarchy: ") +
