@@ -1,4 +1,4 @@
-# ADR 0009: Affine conservation ledgers for coupled gas–particle exchanges
+# ADR 0010: Affine conservation ledgers for coupled gas–particle exchanges
 
 ## Status
 
@@ -63,7 +63,7 @@ than mutating mesh or particle state directly:
    - `FollowCarrier<FamilyTag>` — applies the declared `CarryPolicy` (for
      example, proportional to transferred mass) across every runtime-selected
      member of a carried scalar family (combining with
-     [ADR 0010](0010-runtime-cardinality-effect-completeness.md));
+     [ADR 0008](0008-runtime-cardinality-effect-completeness.md));
    - `PhysicalSource<Q>` — explicitly records non-conservative physical
      injection or loss (such as radiative cooling or supernova thermal energy)
      separately from conservative transfers, requiring explicit

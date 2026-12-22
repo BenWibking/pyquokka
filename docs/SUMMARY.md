@@ -27,7 +27,7 @@
   - [ADR 0004: The plan records the lifecycle facts that were enforced](adr/0004-plan-records-enforced-lifecycle-facts.md)
   - [ADR 0005: Static stencil offsets in typed read views](adr/0005-static-stencil-offsets.md)
   - [ADR 0006: Raise fatal runtime errors on single-rank Python runs](adr/0006-raise-fatal-errors-on-single-rank-runs.md)
-  - [ADR 0009: Affine conservation ledgers for coupled gas–particle exchanges](adr/0009-affine-conservation-ledgers.md)
+  - [ADR 0010: Affine conservation ledgers for coupled gas–particle exchanges](adr/0010-affine-conservation-ledgers.md)
 
 # Design Proposals
 
