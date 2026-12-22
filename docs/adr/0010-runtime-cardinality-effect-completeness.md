@@ -82,15 +82,26 @@ resource binding already carry a Field's component count as a run-time integer.
      addition: the mixture solve also takes the smallest stiffening pressure and
      the largest gamma among the materials present, in the same pass as its
      sums. That is why this is a fold and not a sum.
+   - `T{}` must be the identity of `T`'s `+=`: zero for a sum, `+infinity` for a
+     minimum, `-infinity` for a maximum. `T`'s author must ensure this through
+     its default member values; the library cannot check it. A minimum that
+     starts from zero returns zero for the stiffening pressures 6 and 11.
    - Because the order is fixed, results do not depend on box layout or rank
      count. Reordering members in the case file changes sums at roundoff.
 5. **No per-cell array of length `N`.** The library offers neither
    `N`-sized local storage nor `N`-sized scratch, so there is no compiled-in
    maximum. The mixture solve does not need one: its unknowns are `P` and `T`,
    and the material terms are recomputed inside `fold_family`.
-6. **One binding per Task.** `typed_task(...)` binds read views, output views and
-   per-member parameters with the same tag to the same resolved extent. Plan
-   validation rejects a Task that would bind one tag to two extents.
+6. **One extent per tag in a Task.** All read views, output views and per-member
+   parameters that a Task binds with the same tag must have the same resolved
+   extent.
+   - Implemented: within one component instance, plan compilation rejects
+     per-member lists of different lengths and sizes the instance's own family
+     Fields from them. Binding a view checks the family name, not the extent.
+   - **Pending:** plan validation must also reject a Task that binds one tag to
+     two extents. This can happen when a component reads a family Field owned by
+     another component. Until the check lands, a two-entry parameter list folded
+     over a three-member Field is read past its end.
 7. **Auditing covers every member.** `PYQUOKKA_AUDIT_CONTRACTS=1` poisons each
    member's output slot and checks that it is finite afterwards.
 
@@ -111,12 +122,14 @@ pyquokka::fill_family_flux(
 
 ## Consequences
 
-- Within a fill or a fold, a kernel cannot skip a member, run past the end, or
-  use a raw integer or another family's index.
+- Within a fill or a fold, a kernel cannot skip a member, or use a raw integer
+  or another family's index. It cannot run past the end of a view or parameter
+  list either, provided the extents agree as decision 6 requires.
 - **Not covered at compile time:** a kernel that never calls the fill at all
   still compiles, and leaves zero flux. The contract audit catches that. A
   member kernel that returns a wrong value, such as zero, is a physics error
-  that only tests catch.
+  that only tests catch. So is a fold whose `T{}` is not the identity of its
+  `+=`: it visits every member and passes the audit, but the result is wrong.
 - Changing `N` needs no recompilation, but it changes the Execution Plan. A
   checkpoint cannot be restarted with a different number or order of members.
 - Loops over members have a run-time bound, so they may vectorize less well
@@ -147,7 +160,11 @@ pyquokka::fill_family_flux(
   family, constructing a `FamilyIndex`, direct `store` on a family view, and a
   fill kernel with the wrong return type.
 - **Contract errors:** per-member lists that are empty or differ in length;
-  restart with a different `N`.
+  restart with a different `N`; a Task that reads another component's family
+  Field with a different extent from its own per-member lists (pending, with the
+  check in decision 6).
+- **Fold identity:** a fold that takes a minimum over members with positive
+  values returns the smallest value, not zero.
 - **Audit test:** a Task that never fills its family flux aborts under auditing.
 - **Overhead:** extend `tests/cpp/zero_overhead_kernel.cpp` to compare
   `fill_family_flux` and `fold_family` with hand-written loops, per innermost
