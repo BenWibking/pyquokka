@@ -126,6 +126,8 @@ Outputs are written inside the `output_directory` configured on `qk.Simulation`:
 - Contains native AMReX `VisMF` field data, hierarchy metadata, diagnostic
   history and opaque diagnostic state, the full steering log, the canonical
   Execution Plan, and `SoftwareManifest.json`.
+- The `VisMF` headers do not list the extrema of each box. Tools that read them
+  should use plotfiles instead.
 
 ### Exact-provenance restart rules
 

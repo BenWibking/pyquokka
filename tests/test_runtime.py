@@ -53,6 +53,34 @@ def test_subcycling_reflux_steering_and_restart(tmp_path: Path, integrator: str,
     assert inspected["diagnostics"][0] == result.diagnostics[0]
 
 
+@pytest.mark.parametrize("value", [0.0, 5.0e-324, 1.0e-310, 1.0e-300])
+def test_restart_reads_tiny_values(tmp_path: Path, value: float) -> None:
+    """libc++ cannot read a subnormal back from text, so none may be written as text.
+
+    Counterexample: with AMReX's default header, which lists the extrema of each
+    box, 1e-310 made the checkpoint unreadable on macOS.
+    """
+
+    def simulate(name: str):
+        simulation = make_simulation(tmp_path / name, steering=True)
+        field, _ = simulation._initial_conditions[0]
+
+        def initialize(ctx):
+            for block in ctx.blocks(include_ghosts=False):
+                x = block.cell_centers(0)
+                block.array[...] = ctx.xp.where(x < 0.4, value, 1.0)
+
+        simulation._initial_conditions[0] = (field, initialize)
+        return simulation
+
+    result = simulate("whole").run(stop_time=0.1)
+    (checkpoint,) = result.checkpoints
+    restarted = simulate("restarted").run(stop_time=0.1, restart=checkpoint)
+    assert restarted.state == result.state
+    header = (checkpoint / "Level_0" / "CellState_old_H").read_text().splitlines()
+    assert header[0] == "2"  # NoFabHeader_v1: no extrema
+
+
 def test_checkpoint_metadata_is_strictly_typed_and_unicode_safe(
     tmp_path: Path,
 ) -> None:
