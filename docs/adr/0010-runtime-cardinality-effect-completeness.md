@@ -95,13 +95,15 @@ resource binding already carry a Field's component count as a run-time integer.
 6. **One extent per tag in a Task.** All read views, output views and per-member
    parameters that a Task binds with the same tag must have the same resolved
    extent.
-   - Implemented: within one component instance, plan compilation rejects
-     per-member lists of different lengths and sizes the instance's own family
-     Fields from them. Binding a view checks the family name, not the extent.
-   - **Pending:** plan validation must also reject a Task that binds one tag to
-     two extents. This can happen when a component reads a family Field owned by
-     another component. Until the check lands, a two-entry parameter list folded
-     over a three-member Field is read past its end.
+   - Within one component instance, plan compilation rejects per-member lists of
+     different lengths and sizes the instance's own family Fields from them.
+   - A Task may read a family Field that another component owns. Typed Tasks
+     record the families they bind, and plan validation rejects a Task whose
+     family Fields and per-member lists differ in extent, or that uses a Field as
+     a family its owner does not declare. Without this check, a two-entry list
+     folded over a three-member Field would be read past its end.
+   - A component without per-member lists takes the extent from the Field.
+   - Views taken from an untyped Task are not checked.
 7. **Auditing covers every member.** `PYQUOKKA_AUDIT_CONTRACTS=1` poisons each
    member's output slot and checks that it is finite afterwards.
 
@@ -124,7 +126,7 @@ pyquokka::fill_family_flux(
 
 - Within a fill or a fold, a kernel cannot skip a member, or use a raw integer
   or another family's index. It cannot run past the end of a view or parameter
-  list either, provided the extents agree as decision 6 requires.
+  list either, because plan validation enforces decision 6.
 - **Not covered at compile time:** a kernel that never calls the fill at all
   still compiles, and leaves zero flux. The contract audit catches that. A
   member kernel that returns a wrong value, such as zero, is a physics error
@@ -161,8 +163,8 @@ pyquokka::fill_family_flux(
   fill kernel with the wrong return type.
 - **Contract errors:** per-member lists that are empty or differ in length;
   restart with a different `N`; a Task that reads another component's family
-  Field with a different extent from its own per-member lists (pending, with the
-  check in decision 6).
+  Field with a different extent from its own per-member lists, or reads two
+  family Fields of different extents.
 - **Fold identity:** a fold that takes a minimum over members with positive
   values returns the smallest value, not zero.
 - **Audit test:** a Task that never fills its family flux aborts under auditing.
