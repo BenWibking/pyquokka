@@ -131,6 +131,11 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
     for (auto const &entry : task.read_stencils()) {
       read_stencils.push_back({entry.resource, entry.stencil});
     }
+    std::vector<compiler::FamilyUseContract> family_uses;
+    family_uses.reserve(task.family_uses().size());
+    for (auto const &use : task.family_uses()) {
+      family_uses.push_back({use.field, use.family});
+    }
     result.tasks.push_back({task.id(), task.reads_list(),
                             std::move(read_stencils), task.creates_list(),
                             task.flux_contributions_list(),
@@ -138,7 +143,8 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
                             task.footprint_lower(), task.footprint_upper(),
                             scope_name(task.scope_value()),
                             task.integration_form(),
-                            task.requires_synchronized_hierarchy_value()});
+                            task.requires_synchronized_hierarchy_value(),
+                            std::move(family_uses)});
   }
   for (auto const &parameter : component.parameters()) {
     result.parameters.emplace(

@@ -372,6 +372,13 @@ fill_family_flux(flux, face, [&](FamilyIndex<Materials> k) {
   lists of different lengths are contract errors before the run starts. The
   count is part of the Execution Plan, so a checkpoint cannot be restarted with
   another one.
+- **Everything a Task uses of one family must have the same count.** A component
+  may read a family Field that another component owns. If it also has per-member
+  lists, their length must match that Field, and two family Fields it reads must
+  match each other. A mismatch is a contract error before the run starts,
+  because a member taken from one view or list indexes the others without a
+  bounds check. A component without lists takes the count from the Field. The
+  check covers `read_family` and `flux_family`, not views from an untyped Task.
 - **No member can be skipped or selected by integer.** `fold_family` starts from
   `T{}` and applies `+=` once per member in order; `T` may be a struct that
   gathers several sums, or takes a minimum. `fill_family_flux` stores a

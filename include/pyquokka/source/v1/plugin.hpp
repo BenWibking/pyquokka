@@ -42,6 +42,14 @@ struct ReadStencil {
   bool operator==(ReadStencil const &) const = default;
 };
 
+// A Field that a typed Task binds as a family, and the family's name.
+struct FamilyUse {
+  std::string field;
+  std::string family;
+
+  bool operator==(FamilyUse const &) const = default;
+};
+
 class Task {
 public:
   explicit Task(std::string id) : id_(std::move(id)) {}
@@ -75,6 +83,14 @@ public:
         std::min(footprint_lower_, stencil.min_lower(AMREX_SPACEDIM));
     footprint_upper_ =
         std::max(footprint_upper_, stencil.max_upper(AMREX_SPACEDIM));
+    return *this;
+  }
+  // Recorded by TypedTaskBuilder, so that plan compilation can check that every
+  // family Field and per-member list the Task uses has the same member count.
+  Task &uses_family(Field const &field) {
+    if (!field.family().empty()) {
+      family_uses_.push_back({field.id(), field.family()});
+    }
     return *this;
   }
   Task &creates(std::initializer_list<Resource> v) {
@@ -149,6 +165,9 @@ public:
   read_stencils() const noexcept {
     return read_stencils_;
   }
+  [[nodiscard]] std::vector<FamilyUse> const &family_uses() const noexcept {
+    return family_uses_;
+  }
   [[nodiscard]] std::vector<std::string> const &creates_list() const noexcept {
     return creates_;
   }
@@ -200,6 +219,7 @@ private:
   std::vector<std::string> reads_;
   std::vector<ReadStencil> read_stencils_;
   std::vector<bool> explicit_stencil_;
+  std::vector<FamilyUse> family_uses_;
   std::vector<std::string> creates_;
   std::vector<std::string> flux_contributions_;
   std::vector<std::string> source_contributions_;
@@ -388,6 +408,7 @@ public:
                   "read_family<Q, Tag, S>(field) bindings");
     Task updated = std::move(task_);
     (updated.reads(bindings.field.resource(), Bindings::stencil), ...);
+    (updated.uses_family(bindings.field), ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
     std::function<NewReadViews(OperatorInvocation const &)> binder =
         [fields = std::move(field_tuple)](
@@ -414,6 +435,7 @@ public:
         "contributes_flux<Views>(...) may only be declared once per task");
     Task updated = std::move(task_);
     (updated.contributes_flux({bindings.field.flux()}), ...);
+    (updated.uses_family(bindings.field), ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
     std::function<NewFluxViews(OperatorInvocation const &)> binder =
         [fields = std::move(field_tuple)](

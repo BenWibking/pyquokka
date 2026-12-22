@@ -1,6 +1,8 @@
+#include "component_catalog.hpp"
 #include "graph.hpp"
 
 #include <pyquokka/generated/build_identity.hpp>
+#include <pyquokka/source/v1/plugin.hpp>
 
 #include <cassert>
 #include <functional>
@@ -125,9 +127,174 @@ void expect_graph_failure(CompileInput input,
   assert(false && "expected graph failure");
 }
 
+// Members of a family that components share through a Field.
+struct Species {
+  static constexpr char const *name = "species";
+};
+struct Groups {
+  static constexpr char const *name = "groups";
+};
+struct MemberTag {};
+using Member = pyquokka::Quantity<MemberTag>;
+template <typename Tag> struct FamilyReads {
+  pyquokka::FamilyReadView<Member, Tag> members;
+};
+struct TwoFamilyReads {
+  pyquokka::FamilyReadView<Member, Species> members;
+  pyquokka::FamilyReadView<Member, Species> others;
+};
+
+template <typename Tag> pyquokka::plugin::Field family_field(char const *id) {
+  pyquokka::plugin::Field field(id);
+  field.members<Tag>();
+  return field;
+}
+
+template <typename Views, typename... Bindings>
+pyquokka::plugin::Task family_task(Bindings... bindings) {
+  using namespace pyquokka::plugin;
+  return typed_task("ReadMembers")
+      .method_of_lines()
+      .scope(Scope::level)
+      .template reads<Views>(bindings...)
+      .evaluate_rhs([](TaskContext const &, ParameterLookup const &,
+                       Views const &) { return 0; })
+      .build();
+}
+
+// Owners size their own Field; readers only read it, as gravity reads the
+// partial densities of a hydro operator.
+pyquokka::plugin::Plugin family_plugin() {
+  using namespace pyquokka::plugin;
+  auto const members = family_field<Species>("test.members.cell_average@1");
+  auto const others = family_field<Species>("test.others.cell_average@1");
+  auto const wrong = family_field<Groups>("test.members.cell_average@1");
+  FamilyRealParameter<Species> const weight{"weight", 1.0};
+  FamilyRealParameter<Species> const rate{"rate", 1.0};
+
+  Plugin plugin("test.family", "0.1.0");
+  plugin.add(Component::operator_component("test:owner"))
+      .field(members)
+      .task(family_task<FamilyReads<Species>>(
+          read_family<Member, Species>(members)))
+      .parameter(weight);
+  plugin.add(Component::operator_component("test:other_owner"))
+      .field(others)
+      .task(family_task<FamilyReads<Species>>(
+          read_family<Member, Species>(others)))
+      .parameter(weight);
+  plugin.add(Component::operator_component("test:reader"))
+      .task(family_task<FamilyReads<Species>>(
+          read_family<Member, Species>(members)))
+      .parameter(rate);
+  plugin.add(Component::operator_component("test:reader_without_list"))
+      .task(family_task<FamilyReads<Species>>(
+          read_family<Member, Species>(members)));
+  plugin.add(Component::operator_component("test:two_field_reader"))
+      .task(family_task<TwoFamilyReads>(read_family<Member, Species>(members),
+                                        read_family<Member, Species>(others)));
+  plugin.add(Component::operator_component("test:wrong_family_reader"))
+      .task(family_task<FamilyReads<Groups>>(
+          read_family<Member, Groups>(wrong)));
+  return plugin;
+}
+
+ComponentInstance family_instance(std::string const &name,
+                                  std::string const &parameter = "",
+                                  int members = 0) {
+  ComponentInstance instance{
+      name, "operator",
+      pyquokka::runtime::compiled_components().at("test:" + name).contract,
+      {}, nullptr};
+  if (!parameter.empty()) {
+    instance.supplied_parameters[parameter] = Value(
+        Value::Array(static_cast<std::size_t>(members), Value(1.0)));
+  }
+  return instance;
+}
+
+CompileInput family_input(std::vector<ComponentInstance> operators) {
+  auto input = local_source_input();
+  input.components.erase(input.components.begin());
+  input.initial_conditions.clear();
+  for (auto &instance : operators) {
+    for (auto const &field : instance.contract.fields) {
+      input.initial_conditions.emplace(field.semantic_type_id,
+                                       "test.initialize");
+    }
+    input.components.push_back(std::move(instance));
+  }
+  return input;
+}
+
+// A member taken from one view or list indexes every other one unchecked, so a
+// Task whose family Fields and lists differ in length must not compile. A check
+// of each component by itself would accept every mismatch below.
+void verify_family_extents() {
+  pyquokka::runtime::register_compiled_plugin(&family_plugin);
+
+  for (int owned = 1; owned <= 4; ++owned) {
+    auto const owner = family_instance("owner", "weight", owned);
+    for (int listed = 1; listed <= 4; ++listed) {
+      auto const reader = family_instance("reader", "rate", listed);
+      // Components may be added in either order.
+      for (auto const &operators :
+           {std::vector{owner, reader}, std::vector{reader, owner}}) {
+        auto input = family_input(operators);
+        if (listed == owned) {
+          static_cast<void>(compile(input));
+        } else {
+          expect_contract_failure(
+              std::move(input),
+              "task ReadMembers of reader would mix different numbers of "
+              "species: rate has " +
+                  std::to_string(listed) +
+                  ", test.members.cell_average@1 has " + std::to_string(owned));
+        }
+      }
+      auto const other = family_instance("other_owner", "weight", listed);
+      auto two_fields =
+          family_input({owner, other, family_instance("two_field_reader")});
+      if (listed == owned) {
+        static_cast<void>(compile(two_fields));
+      } else {
+        expect_contract_failure(std::move(two_fields),
+                                "test.members.cell_average@1 has " +
+                                    std::to_string(owned) +
+                                    ", test.others.cell_average@1 has " +
+                                    std::to_string(listed));
+      }
+      // Components that share no Field may size the family differently.
+      static_cast<void>(compile(family_input({owner, other})));
+    }
+    // A reader without a list takes the count from the Field.
+    static_cast<void>(compile(
+        family_input({owner, family_instance("reader_without_list")})));
+  }
+
+  auto const owner = family_instance("owner", "weight", 2);
+  expect_contract_failure(
+      family_input({owner, family_instance("wrong_family_reader")}),
+      "as a family of groups, but its owner declares a family of species");
+
+  auto scalar_owner = owner;
+  scalar_owner.contract.fields[0].family.clear();
+  scalar_owner.contract.fields[0].components = 1;
+  scalar_owner.contract.tasks[0].family_uses.clear();
+  expect_contract_failure(
+      family_input({scalar_owner, family_instance("reader", "rate", 2)}),
+      "as a family of species, but its owner declares no family");
+
+  expect_contract_failure(
+      family_input({family_instance("reader", "rate", 2)}),
+      "which no component declares");
+}
+
 } // namespace
 
 int main() {
+  verify_family_extents();
+
   auto valid = local_source_input();
   auto compiled = compile(valid);
   auto const &invocation =

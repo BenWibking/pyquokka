@@ -257,12 +257,18 @@ std::string semantic_type_id_from_resource(std::string resource) {
   return resource;
 }
 
-void resolve_families(ComponentInstance &instance) {
-  struct Extent {
-    std::string parameter;
-    int members = 0;
-  };
-  std::map<std::string, Extent> extents;
+namespace {
+
+// The member count of a family, and what sets it, for error messages.
+struct FamilyExtent {
+  std::string source;
+  int members = 0;
+};
+
+// The member count of each family for which the instance has parameter lists.
+std::map<std::string, FamilyExtent>
+family_extents(ComponentInstance const &instance) {
+  std::map<std::string, FamilyExtent> extents;
   for (auto const &[name, policy] : instance.contract.parameters) {
     if (policy.family.empty()) {
       continue;
@@ -277,15 +283,59 @@ void resolve_families(ComponentInstance &instance) {
     }
     int const members = static_cast<int>(items->size());
     auto const [found, inserted] =
-        extents.try_emplace(policy.family, Extent{name, members});
+        extents.try_emplace(policy.family, FamilyExtent{name, members});
     if (!inserted && found->second.members != members) {
       throw ContractFailure(
           instance.instance_id + " parameters disagree on the number of " +
-          policy.family + ": " + found->second.parameter + " has " +
+          policy.family + ": " + found->second.source + " has " +
           std::to_string(found->second.members) + ", " + name + " has " +
           std::to_string(members));
     }
   }
+  return extents;
+}
+
+// Kernels take a member from one family view or list and use it to index
+// another, without a bounds check. So all that a Task uses of one family must
+// have the same count, including Fields that other components own (ADR 0008).
+// Call after every instance's families are resolved.
+void validate_family_uses(ComponentInstance const &instance,
+                          TaskContract const &task,
+                          std::map<std::string, FieldSchema> const &fields) {
+  auto extents = family_extents(instance);
+  for (auto const &use : task.family_uses) {
+    auto const field = fields.find(use.field);
+    if (field == fields.end()) {
+      throw ContractFailure("task " + task.id + " of " + instance.instance_id +
+                            " uses family field " + use.field +
+                            ", which no component declares");
+    }
+    if (field->second.family != use.family) {
+      throw ContractFailure(
+          "task " + task.id + " of " + instance.instance_id + " uses field " +
+          use.field + " as a family of " + use.family +
+          ", but its owner declares " +
+          (field->second.family.empty() ? std::string("no family")
+                                        : "a family of " + field->second.family));
+    }
+    int const members = field->second.components;
+    auto const [found, inserted] =
+        extents.try_emplace(use.family, FamilyExtent{use.field, members});
+    if (!inserted && found->second.members != members) {
+      throw ContractFailure(
+          "task " + task.id + " of " + instance.instance_id +
+          " would mix different numbers of " + use.family + ": " +
+          found->second.source + " has " +
+          std::to_string(found->second.members) + ", " + use.field + " has " +
+          std::to_string(members));
+    }
+  }
+}
+
+} // namespace
+
+void resolve_families(ComponentInstance &instance) {
+  auto const extents = family_extents(instance);
   for (auto &field : instance.contract.fields) {
     if (field.family.empty()) {
       continue;
@@ -483,6 +533,7 @@ ValidatedContracts validate_contracts(CompileInput const &input) {
     }
     for (auto const &task : instance.contract.tasks) {
       validate_component_task(instance, task, input.dimension);
+      validate_family_uses(instance, task, validated.fields);
     }
   }
   validate_initial_conditions_and_refinement(input, validated.fields);
