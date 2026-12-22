@@ -13,10 +13,18 @@ from pyquokka.errors import ContractError, FatalRuntimeError
 
 testing = pytest.importorskip(f"pyquokka._testing_{native_backend().spacedim}d")
 DIMENSION = testing.spacedim
-COMPONENT = "org.pyquokka.hydro.material_mixture:stiffened_gas_llf"
+COMPONENT = "org.pyquokka.hydro.material_mixture:stiffened_gas"  # HLLE
 EPS = np.finfo(np.float64).eps
 
 pytestmark = pytest.mark.amrex
+
+
+@pytest.fixture(params=["hlle", "llf"], autouse=True)
+def solver(request, monkeypatch) -> str:
+    """Every test here holds for both interface fluxes."""
+    if request.param == "llf":
+        monkeypatch.setitem(globals(), "COMPONENT", COMPONENT + "_llf")
+    return request.param
 
 
 class Materials:

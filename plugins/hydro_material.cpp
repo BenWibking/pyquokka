@@ -125,9 +125,10 @@ amrex::Real dt_constraint(TaskContext const &context,
   return cfl * minimum_spacing / maximum_signal;
 }
 
+template <typename Solver>
 int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
                  MaterialFluxes const &fluxes,
-                 MaterialParameters const &parameters) {
+                 MaterialParameters const &parameters, Solver solver) {
   StiffenedGas const eos = checked_eos(lookup, parameters);
   auto const density = views.density;
   auto const momentum = views.momentum;
@@ -145,8 +146,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
                 pyquokka::QuantityAccess::make<SpecificEnergy>(
                     primitive.specific_energy));
           });
-  PrimitiveViews const primitives{density, scratch.view<0>(),
-                                  scratch.view<1>()};
+  PrimitiveViews const primitives{density, scratch.template view<0>(),
+                                  scratch.template view<1>()};
 
   // Set by any face whose state leaves the EOS domain. for_each_face runs its
   // kernel in a noexcept lambda, so the abort has to wait until the loop ends.
@@ -176,8 +177,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
             amrex::Gpu::Atomic::Max(invalid, 1);
             return;
           }
-          auto const flux = pyquokka::hydro::material_llf_flux(
-              left, left_eos, right, right_eos, static_cast<int>(A));
+          auto const flux = pyquokka::hydro::material_flux(
+              solver, left, left_eos, right, right_eos, static_cast<int>(A));
           density_flux.store(face,
                              pyquokka::FluxOf<Density>::from_raw(flux.mass));
           momentum_flux.store(
@@ -195,6 +196,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
 
 // Compressible Euler equations for one stiffened gas, evolving density,
 // momentum and total energy; pressure comes from (rho, e) at each face.
+// `stiffened_gas` uses the HLLE flux, and `stiffened_gas_llf` the more diffusive
+// LLF flux.
 //
 // Guarantees
 // - Conservation of all three Fields to roundoff (flux form).
@@ -202,8 +205,9 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
 //   the face. The flux is consistent and symmetric under reflection.
 // - Shifting energy_offset by d and total_energy by rho d leaves density and
 //   momentum unchanged to roundoff.
-// - The LLF flux alone (piecewise-constant data, forward Euler) keeps every
-//   cell in the EOS domain for dt (|u| + c) / dx <= 1 in 1D.
+// - With piecewise-constant data and forward Euler in 1D, the flux alone keeps
+//   every cell in the EOS domain: LLF for dt (|u| + c) / dx <= 1, HLLE for the
+//   condition in two_wave_flux.hpp.
 // - A state outside the EOS domain stops the run; it is never repaired.
 //
 // Valid input: rho > 0 and rho (e - energy_offset) > stiffening_pressure in
@@ -212,7 +216,7 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
 // Limitations
 // - Second order for smooth flow. With PLM the domain is not guaranteed, so
 //   strong shocks and rarefactions into near-vacuum can stop the run.
-// - LLF is diffusive at contacts. One material; 1D and 2D on CPU.
+// - Both fluxes smear contacts, even at rest. One material; 1D and 2D on CPU.
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -243,43 +247,52 @@ pyquokka::plugin::Plugin plugin_definition() {
   total_energy.interpolate_relative_to(density, parameters.energy_offset);
 
   Plugin plugin("org.pyquokka.hydro.material", "0.1.0");
-  plugin
-      .add(Component::operator_component(
-          "org.pyquokka.hydro.material:stiffened_gas_llf"))
-      .field(density)
-      .field(momentum)
-      .field(total_energy)
-      .provides({Capability::dt_constraint(density), Capability::flux(density),
-                 Capability::flux(momentum), Capability::flux(total_energy)})
-      .task(typed_task("StiffenedGasLlfFlux")
-                .method_of_lines()
-                .scope(Scope::level)
-                .reads<MaterialViews>(
-                    read_field<Density, material_stencil>(density),
-                    read_field<Momentum, material_stencil>(momentum),
-                    read_field<TotalEnergy, material_stencil>(total_energy))
-                .contributes_flux<MaterialFluxes>(
-                    flux_field<Density>(density), flux_field<Momentum>(momentum),
-                    flux_field<TotalEnergy>(total_energy))
-                .timestep([parameters](TaskContext const &context,
-                                       ParameterLookup const &lookup,
-                                       MaterialViews const &views) {
-                  return dt_constraint(context, lookup, views, parameters);
-                })
-                .evaluate_rhs([parameters](TaskContext const &,
-                                           ParameterLookup const &lookup,
-                                           MaterialViews const &views,
-                                           MaterialFluxes const &fluxes) {
-                  return evaluate_rhs(lookup, views, fluxes, parameters);
-                })
-                .build())
-      .parameter(parameters.gamma)
-      .parameter(parameters.stiffening_pressure)
-      .parameter(parameters.energy_offset)
-      .parameter(parameters.cfl)
-      .expose_field("density", density)
-      .expose_field("momentum", momentum)
-      .expose_field("total_energy", total_energy);
+  // One operator per interface flux; they differ in nothing else.
+  auto const add_operator = [&](char const *id, char const *task,
+                                auto solver) {
+    plugin
+        .add(Component::operator_component(
+            id))
+        .field(density)
+        .field(momentum)
+        .field(total_energy)
+        .provides({Capability::dt_constraint(density), Capability::flux(density),
+                   Capability::flux(momentum), Capability::flux(total_energy)})
+        .task(typed_task(task)
+                  .method_of_lines()
+                  .scope(Scope::level)
+                  .reads<MaterialViews>(
+                      read_field<Density, material_stencil>(density),
+                      read_field<Momentum, material_stencil>(momentum),
+                      read_field<TotalEnergy, material_stencil>(total_energy))
+                  .contributes_flux<MaterialFluxes>(
+                      flux_field<Density>(density), flux_field<Momentum>(momentum),
+                      flux_field<TotalEnergy>(total_energy))
+                  .timestep([parameters](TaskContext const &context,
+                                         ParameterLookup const &lookup,
+                                         MaterialViews const &views) {
+                    return dt_constraint(context, lookup, views, parameters);
+                  })
+                  .evaluate_rhs([parameters, solver](TaskContext const &,
+                                             ParameterLookup const &lookup,
+                                             MaterialViews const &views,
+                                             MaterialFluxes const &fluxes) {
+                    return evaluate_rhs(lookup, views, fluxes, parameters,
+                                        solver);
+                  })
+                  .build())
+        .parameter(parameters.gamma)
+        .parameter(parameters.stiffening_pressure)
+        .parameter(parameters.energy_offset)
+        .parameter(parameters.cfl)
+        .expose_field("density", density)
+        .expose_field("momentum", momentum)
+        .expose_field("total_energy", total_energy);
+  };
+  add_operator("org.pyquokka.hydro.material:stiffened_gas", "StiffenedGasHlleFlux",
+               pyquokka::hydro::Hlle{});
+  add_operator("org.pyquokka.hydro.material:stiffened_gas_llf", "StiffenedGasLlfFlux",
+               pyquokka::hydro::Llf{});
   return plugin;
 }
 

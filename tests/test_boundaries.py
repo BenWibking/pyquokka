@@ -10,7 +10,7 @@ with exact Riemann solutions after the waves have left the domain.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -86,7 +86,7 @@ def mixture(materials: Materials) -> Operator:
         return (densities * materials.energy(flow.pressure, temperature)).sum(-1)
 
     return Operator(
-        "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
+        "org.pyquokka.hydro.material_mixture:stiffened_gas",
         dict(
             gamma=materials.gamma.tolist(),
             stiffening_pressure=materials.stiffening.tolist(),
@@ -101,13 +101,13 @@ def mixture(materials: Materials) -> Operator:
 
 EULER = ideal("org.pyquokka.hydro:euler_hllc")
 MATERIAL = ideal(
-    "org.pyquokka.hydro.material:stiffened_gas_llf",
+    "org.pyquokka.hydro.material:stiffened_gas",
     stiffening_pressure=0.0,
     energy_offset=0.0,
 )
 GAS = Materials([GAMMA], [0.0], [0.0], [1.0])
 ONE_GAS = Operator(
-    "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
+    "org.pyquokka.hydro.material_mixture:stiffened_gas",
     mixture(GAS).parameters,
     lambda flow: [flow.density],
     lambda flow: flow.pressure / (GAMMA - 1.0),
@@ -497,6 +497,25 @@ def test_a_shock_leaves_through_outflow(tmp_path: Path, operator: Operator, flip
     assert fine < 0.01
     wrong = tube_error(tmp_path / "wall", operator, *problem, (OUTFLOW, WALL), 128, flip)
     assert wrong > 3.0 * fine
+
+
+@pytest.mark.parametrize("operator", [MATERIAL, ONE_GAS], ids=["material", "mixture"])
+def test_hlle_is_closer_than_llf_to_an_exact_shock_tube(tmp_path: Path, operator) -> None:
+    """Sod's shock tube with both fluxes, before any wave reaches a side."""
+    problem = ((1.0, 0.0, 1.0), (0.125, 0.0, 0.1), 0.5, 0.2)
+    llf = replace(operator, component=operator.component + "_llf")
+    errors = {
+        name: [
+            tube_error(
+                tmp_path / f"{name}{n}", flux, *problem, (OUTFLOW, OUTFLOW), n, False
+            )
+            for n in (64, 128)
+        ]
+        for name, flux in (("hlle", operator), ("llf", llf))
+    }
+    for coarse, fine in errors.values():
+        assert fine < 0.75 * coarse, errors
+    assert np.all(np.array(errors["hlle"]) < 0.95 * np.array(errors["llf"])), errors
 
 
 @pytest.mark.parametrize("flip", [False, True], ids=["lower", "upper"])

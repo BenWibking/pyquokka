@@ -298,10 +298,13 @@ OutputRealArray reconstruct_material_plm(InputRealArray const &stencils,
   return result;
 }
 
-OutputRealArray material_llf_flux(InputRealArray const &left,
-                                  InputRealArray const &right,
-                                  std::array<amrex::Real, 3> parameters,
-                                  int normal) {
+OutputRealArray material_flux(InputRealArray const &left,
+                              InputRealArray const &right,
+                              std::array<amrex::Real, 3> parameters, int normal,
+                              std::string const &solver) {
+  if (solver != "hlle" && solver != "llf") {
+    throw std::invalid_argument("solver must be hlle or llf");
+  }
   require_rows(left, "left");
   require_rows(right, "right");
   if (left.shape(0) != right.shape(0)) {
@@ -316,10 +319,13 @@ OutputRealArray material_llf_flux(InputRealArray const &left,
   for (std::size_t n = 0; n < count; ++n) {
     auto const l = material_from_row(left.data() + n * state_width);
     auto const r = material_from_row(right.data() + n * state_width);
-    write_flux(pyquokka::hydro::material_llf_flux(
-                   l, eos.from_density_energy(l.density, l.specific_energy), r,
-                   eos.from_density_energy(r.density, r.specific_energy),
-                   normal),
+    auto const l_eos = eos.from_density_energy(l.density, l.specific_energy);
+    auto const r_eos = eos.from_density_energy(r.density, r.specific_energy);
+    auto const evaluate = [&](auto flux) {
+      return pyquokka::hydro::material_flux(flux, l, l_eos, r, r_eos, normal);
+    };
+    write_flux(solver == "hlle" ? evaluate(pyquokka::hydro::Hlle{})
+                                : evaluate(pyquokka::hydro::Llf{}),
                result.data() + n * state_width);
   }
   return result;
@@ -327,7 +333,8 @@ OutputRealArray material_llf_flux(InputRealArray const &left,
 
 // Row n of `partial_densities` holds one value per material. `eos` is
 // (gamma, stiffening_pressure, specific_heat), one value per material each.
-// Columns of the result are pressure, temperature, sound speed, validity and 0.
+// Columns of the result are pressure, temperature, sound speed, validity and
+// Grueneisen parameter.
 OutputRealArray mixture_state(InputRealArray const &partial_densities,
                               InputRealArray const &thermal_energy,
                               std::array<std::vector<amrex::Real>, 3> eos) {
@@ -359,7 +366,7 @@ OutputRealArray mixture_state(InputRealArray const &partial_densities,
     out[1] = state.temperature;
     out[2] = state.sound_speed;
     out[3] = state.valid ? 1.0 : 0.0;
-    out[4] = 0.0;
+    out[4] = state.gruneisen;
   }
   return result;
 }
@@ -490,8 +497,9 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
   module.def("material_primitive", &material_primitive, nb::arg("conserved"));
   module.def("reconstruct_material_plm", &reconstruct_material_plm,
              nb::arg("stencils"), nb::arg("side"));
-  module.def("material_llf_flux", &material_llf_flux, nb::arg("left"),
-             nb::arg("right"), nb::arg("eos"), nb::arg("normal"));
+  module.def("material_flux", &material_flux, nb::arg("left"),
+             nb::arg("right"), nb::arg("eos"), nb::arg("normal"),
+             nb::arg("solver"));
   module.def("initialize_amrex_with_exceptions",
              &initialize_amrex_with_exceptions);
   module.def("read_plotfile", &read_plotfile, nb::arg("path"));

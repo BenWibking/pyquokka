@@ -50,7 +50,7 @@ CELLS = 16
 GAMMA = 1.4
 CFL = 0.4
 EPS = np.finfo(np.float64).eps
-MATERIAL = "org.pyquokka.hydro.material:stiffened_gas_llf"
+MATERIAL = "org.pyquokka.hydro.material:stiffened_gas"
 
 # Each example runs two full simulations, so keep the count modest.
 runtime_settings = settings(max_examples=25)
@@ -486,7 +486,7 @@ def run_mixture(case, *, transpose=False, **options):
 
     def configure(simulation):
         hydro = simulation.add(
-            "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
+            "org.pyquokka.hydro.material_mixture:stiffened_gas",
             **case["parameters"],
         )
         simulation.set_integrator("org.pyquokka.integrator:ssprk2")
