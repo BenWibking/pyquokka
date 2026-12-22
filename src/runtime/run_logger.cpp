@@ -249,6 +249,12 @@ void RunLogger::log_run_start(compiler::ExecutionPlan const &plan,
     }
     out << (plan.mesh.periodic[axis] ? "T" : "F");
   }
+  for (std::size_t axis = 0; axis < plan.mesh.boundaries.size(); ++axis) {
+    auto const &[lower, upper] = plan.mesh.boundaries[axis];
+    out << (axis == 0 ? "; boundaries: " : ", ")
+        << compiler::boundary_kind_name(lower) << "/"
+        << compiler::boundary_kind_name(upper);
+  }
   out << ")\n";
 
   // AMR line

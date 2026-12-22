@@ -1,6 +1,7 @@
 // ABOUTME: Implements Python-agnostic AMReX data motion and direct C++ component dispatch.
 // ABOUTME: Hoists binding checks and view vectors outside MFIter loops.
 #include "amr_execution.hpp"
+#include "boundary_fill.hpp"
 #include "runtime_environment.hpp"
 #include "synchronized_hierarchy.hpp"
 
@@ -561,7 +562,8 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
                            amrex::Geometry const &coarse_geometry,
                            amrex::Geometry const &fine_geometry,
                            int refinement_ratio,
-                           amrex::Interpolater &interpolater) {
+                           amrex::Interpolater &interpolater,
+                           BoundaryRules const &boundary_rules) {
   if (refinement_ratio <= 0) {
     amrex::Abort("refinement ratio must be positive");
   }
@@ -574,20 +576,13 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
       coarse_new.nComp() != components) {
     amrex::Abort("fill patch state bundles are incompatible");
   }
-  amrex::Vector<amrex::BCRec> boundary_conditions(components);
-  for (auto &condition : boundary_conditions) {
-    for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-      condition.setLo(direction, amrex::BCType::int_dir);
-      condition.setHi(direction, amrex::BCType::int_dir);
-    }
-  }
-  amrex::PhysBCFunctNoOp coarse_boundary;
-  amrex::PhysBCFunctNoOp fine_boundary;
+  PhysicalBoundary coarse_boundary(coarse_geometry, boundary_rules);
+  PhysicalBoundary fine_boundary(fine_geometry, boundary_rules);
   amrex::FillPatchTwoLevels(fine_state, time, coarse_sources, coarse_times,
                             fine_sources, fine_times, 0, 0, components,
                             coarse_geometry, fine_geometry, coarse_boundary, 0,
                             fine_boundary, 0, amrex::IntVect(refinement_ratio),
-                            &interpolater, boundary_conditions, 0);
+                            &interpolater, boundary_rules.conditions, 0);
 }
 
 void average_down(amrex::MultiFab const &fine_state,

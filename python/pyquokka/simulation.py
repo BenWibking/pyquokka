@@ -3,11 +3,19 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
 from .graph.compiler import CompiledSimulation, GraphCompiler
 from .steering import SafePoint, SteeringRegistration
+
+
+class Boundary(str, Enum):
+    """What lies beyond one side of a non-periodic axis."""
+
+    OUTFLOW = "outflow"
+    REFLECTING = "reflecting"
 
 
 @dataclass(frozen=True)
@@ -16,6 +24,8 @@ class Domain:
     lower: tuple[float, ...]
     upper: tuple[float, ...]
     periodic: tuple[bool, ...]
+    # (lower, upper) for each axis, or None for a periodic axis.
+    boundaries: tuple[tuple[Boundary, Boundary] | None, ...] | None = None
 
     def cells_tuple(self, dimension: int) -> tuple[int, ...]:
         values = (self.cells,) if isinstance(self.cells, int) else tuple(self.cells)
@@ -36,6 +46,27 @@ class Domain:
                 raise ValueError(f"domain {name} does not match dimension {dimension}")
         if any(high <= low for low, high in zip(self.lower, self.upper)):
             raise ValueError("domain upper bounds must exceed lower bounds")
+        self.boundary_names(dimension)
+
+    def boundary_names(self, dimension: int) -> list[tuple[str, str]]:
+        """Kinds for the compiler; empty when every axis is periodic."""
+        pairs = self.boundaries or (None,) * dimension
+        if len(pairs) != dimension:
+            raise ValueError(f"domain boundaries does not match dimension {dimension}")
+        names = []
+        for axis, (periodic, pair) in enumerate(zip(self.periodic, pairs)):
+            if periodic:
+                if pair is not None:
+                    raise ValueError(f"axis {axis} is periodic, so its boundaries must be None")
+                names.append(("periodic", "periodic"))
+                continue
+            if pair is None or len(pair) != 2:
+                raise ValueError(
+                    f"axis {axis} is not periodic, so it needs a (lower, upper) "
+                    "pair of qk.Boundary values"
+                )
+            names.append((Boundary(pair[0]).value, Boundary(pair[1]).value))
+        return [] if all(self.periodic) else names
 
 
 @dataclass(frozen=True)

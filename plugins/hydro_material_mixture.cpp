@@ -149,9 +149,6 @@ amrex::Real dt_constraint(TaskContext const &context,
   }
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
   for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    if (context.periodic[direction] == 0) {
-      amrex::Abort("material mixture requires periodic boundaries");
-    }
     minimum_spacing = amrex::min(minimum_spacing, context.dx[direction]);
   }
   amrex::Real const maximum_signal =
@@ -339,7 +336,7 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
 // - Not the reconstruction of org.pyquokka.hydro.material:stiffened_gas_llf,
 //   which limits energy per mass. For N = 1 the two agree to second order, not
 //   to roundoff.
-// - Periodic 1D and 2D on CPU.
+// - 1D and 2D on CPU.
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -351,7 +348,7 @@ pyquokka::plugin::Plugin plugin_definition() {
       .evolution(Evolution::conserved);
 
   Field momentum("org.pyquokka.hydro.momentum_density.cell_average@1");
-  momentum.shape({3})
+  momentum.spatial_vector()
       .dimensions(DimensionSpec::momentum_density())
       .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)

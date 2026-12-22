@@ -3,6 +3,7 @@
 // bound nodes, as read-only Python objects.
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
@@ -85,7 +86,15 @@ CompileInput compile_input_from_python(nb::dict raw) {
       nb::cast<int>(mesh["refinement_ratio"]),
       nb::cast<int>(mesh["regrid_interval"]),
       nb::cast<bool>(mesh["subcycling"]),
-      nb::cast<std::vector<int>>(mesh["periodic"])};
+      nb::cast<std::vector<int>>(mesh["periodic"]),
+      {}};
+  for (auto const &[lower, upper] :
+       nb::cast<std::vector<std::pair<std::string, std::string>>>(
+           mesh["boundaries"])) {
+    input.mesh.boundaries.push_back(
+        {pyquokka::compiler::parse_boundary_kind(lower),
+         pyquokka::compiler::parse_boundary_kind(upper)});
+  }
   std::vector<pyquokka::plugin::Component const *> integrator_components;
   auto const &catalog = pyquokka::runtime::compiled_components();
   for (auto item : nb::borrow<nb::list>(raw["components"])) {

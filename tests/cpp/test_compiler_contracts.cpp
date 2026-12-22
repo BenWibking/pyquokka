@@ -517,6 +517,56 @@ int main() {
   expect_contract_failure(std::move(wrong_count),
                           "has 2 values for 1 carrier components");
 
+  // A physical boundary needs to know which components are a vector, and an
+  // outflow side needs the momentum.
+  using pyquokka::compiler::BoundaryKind;
+  auto bounded = local_source_input();
+  bounded.components[0].contract.fields[0].components = 3;
+  bounded.components[0].contract.semantic_types[0].shape = {3};
+  bounded.mesh.periodic[0] = 0;
+  bounded.mesh.boundaries.assign(
+      PYQUOKKA_SPACEDIM, {BoundaryKind::periodic, BoundaryKind::periodic});
+  bounded.mesh.boundaries[0] = {BoundaryKind::reflecting,
+                                BoundaryKind::reflecting};
+  expect_contract_failure(bounded, "neither a spatial_vector nor");
+  bounded.components[0].contract.fields[0].spatial_vector = true;
+  {
+    auto const storage = compile(bounded).execution_plan.storage;
+    assert(storage[0].reflects_as_vector && !storage[0].decides_outflow);
+  }
+  bounded.mesh.boundaries[0][1] = BoundaryKind::outflow;
+  expect_contract_failure(bounded, "this simulation has 0 and 1");
+  bounded.components[0].contract.semantic_types[0].dimensions =
+      pyquokka::DimensionSpec::momentum_density();
+  expect_contract_failure(bounded, "this simulation has 1 and 0");
+  {
+    auto &contract = bounded.components[0].contract;
+    auto semantic = contract.semantic_types[0];
+    semantic.id = "test.mass@1";
+    semantic.shape = {};
+    semantic.dimensions = pyquokka::DimensionSpec::mass_density();
+    contract.semantic_types.push_back(semantic);
+    auto mass = contract.fields[0];
+    mass.semantic_type_id = semantic.id;
+    mass.components = 1;
+    mass.spatial_vector = false;
+    contract.fields.push_back(mass);
+    contract.owns.push_back(semantic.id);
+    contract.provides.push_back("field:" + semantic.id);
+    bounded.initial_conditions.emplace(semantic.id, "test.initialize");
+    int marked = 0;
+    for (auto const &item : compile(bounded).execution_plan.storage) {
+      bool const is_mass = item.semantic_type_id == semantic.id;
+      assert(item.blocks_inflow == is_mass && item.decides_outflow == !is_mass);
+      ++marked;
+    }
+    assert(marked == 2);
+  }
+  auto missing_boundary = local_source_input();
+  missing_boundary.mesh.periodic[0] = 0;
+  expect_contract_failure(std::move(missing_boundary),
+                          "axis 0 is not periodic and needs");
+
   // Structured metadata negative contract tests:
   auto none_evolution = local_source_input();
   none_evolution.components[0].contract.semantic_types[0].evolution =

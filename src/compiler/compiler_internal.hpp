@@ -48,6 +48,12 @@ void resolve_families(ComponentInstance &instance);
 // coefficients from the instance's parameters. Call after resolve_families.
 void resolve_interpolation(ComponentInstance &instance);
 
+// Marks the vectors a physical boundary flips and the momentum that decides
+// outflow, and rejects Fields and meshes for which a boundary is undefined.
+void plan_boundaries(std::vector<StorageBinding> &storage,
+                     ValidatedContracts const &contracts,
+                     MeshConfiguration const &mesh);
+
 ValidatedContracts validate_contracts(CompileInput const &input);
 
 void validate_schedule(std::vector<ResolvedNode> const &nodes,

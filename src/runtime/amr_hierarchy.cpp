@@ -9,8 +9,8 @@
 #include <AMReX_FillPatchUtil.H>
 #include <AMReX_Interpolater.H>
 #include <AMReX_MultiFab.H>
-#include <AMReX_PhysBCFunct.H>
 
+#include <algorithm>
 #include <limits>
 #include <string>
 #include <utility>
@@ -41,9 +41,14 @@ periodicity(AmrHierarchyConfig const &config) {
   return result;
 }
 
-amrex::Vector<amrex::BCRec> periodic_bcs(int components) {
-  amrex::Vector<amrex::BCRec> result(components);
-  for (auto &condition : result) {
+BoundaryRules complete_rules(AmrHierarchyConfig const &config) {
+  if (!config.boundary_rules.conditions.empty()) {
+    return config.boundary_rules;
+  }
+  BoundaryRules result;
+  result.conditions.resize(
+      static_cast<std::size_t>(std::max(config.state_components, 0)));
+  for (auto &condition : result.conditions) {
     for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
       condition.setLo(direction, amrex::BCType::int_dir);
       condition.setHi(direction, amrex::BCType::int_dir);
@@ -57,33 +62,33 @@ void interpolate_from_coarse(amrex::MultiFab &fine, amrex::Real time,
                              amrex::Geometry const &coarse_geometry,
                              amrex::Geometry const &fine_geometry,
                              int refinement_ratio,
-                             amrex::Interpolater &interpolater) {
-  auto bcs = periodic_bcs(fine.nComp());
-  amrex::PhysBCFunctNoOp coarse_boundary;
-  amrex::PhysBCFunctNoOp fine_boundary;
+                             amrex::Interpolater &interpolater,
+                             BoundaryRules const &rules) {
+  PhysicalBoundary coarse_boundary(coarse_geometry, rules);
+  PhysicalBoundary fine_boundary(fine_geometry, rules);
   amrex::InterpFromCoarseLevel(
       fine, time, coarse, 0, 0, fine.nComp(), coarse_geometry, fine_geometry,
       coarse_boundary, 0, fine_boundary, 0,
-      amrex::IntVect(refinement_ratio), &interpolater, bcs, 0);
+      amrex::IntVect(refinement_ratio), &interpolater, rules.conditions, 0);
 }
 
 void remap_level(amrex::MultiFab &destination, amrex::Real time,
                  amrex::MultiFab &coarse, amrex::MultiFab &fine,
                  amrex::Geometry const &coarse_geometry,
                  amrex::Geometry const &fine_geometry, int refinement_ratio,
-                 amrex::Interpolater &interpolater) {
+                 amrex::Interpolater &interpolater,
+                 BoundaryRules const &rules) {
   amrex::Vector<amrex::MultiFab *> coarse_sources{&coarse};
   amrex::Vector<amrex::Real> coarse_times{time};
   amrex::Vector<amrex::MultiFab *> fine_sources{&fine};
   amrex::Vector<amrex::Real> fine_times{time};
-  auto bcs = periodic_bcs(destination.nComp());
-  amrex::PhysBCFunctNoOp coarse_boundary;
-  amrex::PhysBCFunctNoOp fine_boundary;
+  PhysicalBoundary coarse_boundary(coarse_geometry, rules);
+  PhysicalBoundary fine_boundary(fine_geometry, rules);
   amrex::FillPatchTwoLevels(
       destination, time, coarse_sources, coarse_times, fine_sources, fine_times,
       0, 0, destination.nComp(), coarse_geometry, fine_geometry,
       coarse_boundary, 0, fine_boundary, 0,
-      amrex::IntVect(refinement_ratio), &interpolater, bcs, 0);
+      amrex::IntVect(refinement_ratio), &interpolater, rules.conditions, 0);
 }
 
 } // namespace
@@ -93,7 +98,9 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
     : amrex::AmrCore(real_box(config), config.max_level, base_cells(config), 0,
                      refinement_ratios(config), periodicity(config)),
       config_(std::move(config)),
-      interpolater_(config_.interpolation_references), callbacks_(std::move(callbacks)),
+      interpolater_(config_.interpolation_references),
+      boundary_rules_(complete_rules(config_)),
+      callbacks_(std::move(callbacks)),
       state_old_(static_cast<std::size_t>(config_.max_level + 1)),
       state_new_(static_cast<std::size_t>(config_.max_level + 1)),
       face_flux_(static_cast<std::size_t>(config_.max_level + 1)),
@@ -120,6 +127,15 @@ AmrHierarchy::AmrHierarchy(AmrHierarchyConfig config,
   }
   if (!callbacks_.initialize) {
     amrex::Abort("AMR initialization callback is required");
+  }
+  if (static_cast<int>(boundary_rules_.conditions.size()) !=
+      config_.state_components) {
+    amrex::Abort("AMR hierarchy requires one boundary condition per component");
+  }
+  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+    if (config_.periodic[axis] == 0 && config_.boundary_rules.conditions.empty()) {
+      amrex::Abort("a non-periodic axis requires boundary conditions");
+    }
   }
   // Filling fine ghosts reads the coarse cells beneath them plus one more for
   // the conservative-linear slope. AMReX leaves coarse cells outside the parent
@@ -151,6 +167,13 @@ void AmrHierarchy::clear() {
   }
   SetFinestLevel(-1);
   ++epoch_.value;
+}
+
+void AmrHierarchy::fill_same_level(amrex::MultiFab &state, int level,
+                                   amrex::Real time) const {
+  state.FillBoundary(Geom(level).periodicity());
+  PhysicalBoundary const boundary(Geom(level), boundary_rules_);
+  boundary(state, 0, state.nComp(), state.nGrowVect(), time, 0);
 }
 
 void AmrHierarchy::copy_old_to_new(int level) {
@@ -310,7 +333,8 @@ void AmrHierarchy::MakeNewLevelFromCoarse(
   auto state = std::make_unique<amrex::MultiFab>(
       boxes, mapping, config_.state_components, config_.ghost_cells);
   interpolate_from_coarse(*state, time, old_state(level - 1), Geom(level - 1),
-                          Geom(level), config_.refinement_ratio, interpolater_);
+                          Geom(level), config_.refinement_ratio, interpolater_,
+                          boundary_rules_);
   install_level(level, boxes, mapping, std::move(state));
 }
 
@@ -320,7 +344,8 @@ void AmrHierarchy::RemakeLevel(int level, amrex::Real time,
   auto state = std::make_unique<amrex::MultiFab>(
       boxes, mapping, config_.state_components, config_.ghost_cells);
   remap_level(*state, time, old_state(level - 1), old_state(level),
-              Geom(level - 1), Geom(level), config_.refinement_ratio, interpolater_);
+              Geom(level - 1), Geom(level), config_.refinement_ratio,
+              interpolater_, boundary_rules_);
   install_level(level, boxes, mapping, std::move(state));
 }
 
@@ -400,7 +425,7 @@ void AmrHierarchy::allocate_level(int level, amrex::Real time,
     amrex::Abort("level " + std::to_string(level) +
                  " initial condition left NaNs");
   }
-  state->FillBoundary(Geom(level).periodicity());
+  fill_same_level(*state, level, time);
   install_level(level, boxes, mapping, std::move(state));
 }
 

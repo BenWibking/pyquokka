@@ -18,6 +18,7 @@ CompiledPlan compile(CompileInput const &unresolved) {
   auto const validated = detail::validate_contracts(input);
   auto storage =
       detail::plan_storage(input.components, validated.fields, input.dimension);
+  detail::plan_boundaries(storage, validated, input.mesh);
   detail::validate_schedule(input.integrator_nodes, input.components,
                             input.mesh);
   // The plan records the lifecycle facts that were just enforced.

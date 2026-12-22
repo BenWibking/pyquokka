@@ -83,7 +83,8 @@ void fill_fine_state(amrex::MultiFab &fine_state, int fine_level,
       fine_state, fill_time, hierarchy.old_state(coarse_level), coarse_time,
       hierarchy.new_state(coarse_level), coarse_time + coarse_dt, fill_time,
       hierarchy.geometry(coarse_level), hierarchy.geometry(fine_level),
-      hierarchy.refinement_ratio(), hierarchy.interpolater());
+      hierarchy.refinement_ratio(), hierarchy.interpolater(),
+      hierarchy.boundary_rules());
 }
 
 } // namespace
@@ -128,8 +129,7 @@ TimestepSelection StepExecutor::select_timestep(
   std::string limiting_instance;
   int limiting_level = 0;
   for (int level = 0; level < hierarchy.level_count(); ++level) {
-    hierarchy.old_state(level).FillBoundary(
-        hierarchy.geometry(level).periodicity());
+    hierarchy.fill_same_level(hierarchy.old_state(level), level, time);
   }
   // Selection samples synchronized input once per static level step. Repeating
   // a loop here would only reevaluate identical constraints before evolution.
@@ -278,8 +278,9 @@ std::uint64_t StepExecutor::execute_coarse_step(
         break;
       }
       ScopedPhaseTimer const timer(profile, &RunProfile::fill_ghosts);
-      hierarchy.old_state(node.level)
-          .FillBoundary(hierarchy.geometry(node.level).periodicity());
+      hierarchy.fill_same_level(
+          hierarchy.old_state(node.level), node.level,
+          level_time.at(static_cast<std::size_t>(node.level)));
       ghosts_valid[static_cast<std::size_t>(node.level)] = true;
       break;
     }
@@ -309,7 +310,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
           level_time.at(level_index) + node.time_offset.value_or(0.0) * level_dt;
       if (!first_stage || !ghosts_valid[level_index]) {
         if (node.level == 0) {
-          stage_input.FillBoundary(hierarchy.geometry(node.level).periodicity());
+          hierarchy.fill_same_level(stage_input, node.level, stage_time);
         } else {
           fill_fine_state(stage_input, node.level, stage_time, hierarchy,
                           level_time, pending_dt);
@@ -352,6 +353,10 @@ std::uint64_t StepExecutor::execute_coarse_step(
                                0, 0, step_start.nComp(), 0);
         }
       }
+      // Before anything uses the fluxes, including the flux registers.
+      PhysicalBoundary(hierarchy.geometry(node.level),
+                       hierarchy.boundary_rules())
+          .limit_fluxes(stage_input, stage_flux);
       amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> applied_flux{};
       for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
         applied_flux[direction] = stage_flux[direction];

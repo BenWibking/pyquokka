@@ -5,6 +5,7 @@
 #include <AMReX_Interpolater.H>
 #include <AMReX.H>
 
+#include "boundary_fill.hpp"
 #include "graph.hpp"
 #include "synchronized_hierarchy.hpp"
 
@@ -89,7 +90,8 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
                            amrex::Geometry const &coarse_geometry,
                            amrex::Geometry const &fine_geometry,
                            int refinement_ratio,
-                           amrex::Interpolater &interpolater);
+                           amrex::Interpolater &interpolater,
+                           BoundaryRules const &boundary_rules);
 
 void average_down(amrex::MultiFab const &fine_state,
                   amrex::MultiFab &coarse_state,

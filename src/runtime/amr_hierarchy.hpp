@@ -2,6 +2,7 @@
 // ABOUTME: User initialization and tagging enter only through typed callbacks.
 #pragma once
 
+#include "boundary_fill.hpp"
 #include "flux_register.hpp"
 #include "state_interpolater.hpp"
 
@@ -30,6 +31,8 @@ struct AmrHierarchyConfig {
   int ghost_cells = 0;
   std::array<int, AMREX_SPACEDIM> periodic{};
   std::vector<InterpolationReference> interpolation_references;
+  // Without conditions when every axis is periodic.
+  BoundaryRules boundary_rules;
 };
 
 struct AmrHierarchyCallbacks {
@@ -74,6 +77,13 @@ public:
   FluxRegister *flux_register(int fine_level = 1) noexcept;
   // Used for every coarse-to-fine transfer: ghost fills, new levels, regrids.
   StateInterpolater &interpolater() noexcept { return interpolater_; }
+  [[nodiscard]] BoundaryRules const &boundary_rules() const noexcept {
+    return boundary_rules_;
+  }
+  // Fills ghost cells from the same level, periodic images and physical
+  // boundaries. Ghost cells over a coarser level are left alone.
+  void fill_same_level(amrex::MultiFab &state, int level,
+                       amrex::Real time) const;
   void regrid_level(int coarse_level, amrex::Real time);
 
 protected:
@@ -103,6 +113,7 @@ private:
 
   AmrHierarchyConfig config_;
   StateInterpolater interpolater_;
+  BoundaryRules boundary_rules_;
   AmrHierarchyCallbacks callbacks_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_old_;
   std::vector<std::unique_ptr<amrex::MultiFab>> state_new_;

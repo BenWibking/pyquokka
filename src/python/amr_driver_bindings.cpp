@@ -122,6 +122,57 @@ initializer_bindings(pyquokka::compiler::ExecutionPlan const &plan,
   return result;
 }
 
+pyquokka::runtime::BoundaryRules
+boundary_rules(pyquokka::compiler::ExecutionPlan const &plan,
+               int state_components) {
+  using pyquokka::compiler::BoundaryKind;
+  if (plan.mesh.boundaries.empty()) {
+    return {};
+  }
+  pyquokka::runtime::BoundaryRules result;
+  result.conditions.resize(static_cast<std::size_t>(state_components));
+  for (auto const &item : plan.storage) {
+    if (item.bundle != "cell_state") {
+      continue;
+    }
+    if (item.reflects_as_vector) {
+      result.vectors.push_back(item.component_offset);
+    }
+    if (item.decides_outflow) {
+      result.momentum = item.component_offset;
+    }
+    if (item.blocks_inflow) {
+      for (int n = 0; n < item.components; ++n) {
+        result.masses.push_back(item.component_offset + n);
+      }
+    }
+    for (int component = 0; component < item.components; ++component) {
+      auto &condition = result.conditions.at(
+          static_cast<std::size_t>(item.component_offset + component));
+      for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+        auto const rule = [&](BoundaryKind kind) -> int {
+          switch (kind) {
+          case BoundaryKind::periodic:
+            return amrex::BCType::int_dir;
+          case BoundaryKind::outflow:
+            return amrex::BCType::foextrap;
+          case BoundaryKind::reflecting:
+            return item.reflects_as_vector && component == axis
+                       ? amrex::BCType::reflect_odd
+                       : amrex::BCType::reflect_even;
+          }
+          amrex::Abort("unknown boundary kind");
+          return amrex::BCType::bogus;
+        };
+        auto const &pair = plan.mesh.boundaries.at(static_cast<std::size_t>(axis));
+        condition.setLo(axis, rule(pair[0]));
+        condition.setHi(axis, rule(pair[1]));
+      }
+    }
+  }
+  return result;
+}
+
 pyquokka::runtime::AmrHierarchyConfig
 hierarchy_config(pyquokka::compiler::ExecutionPlan const &plan) {
   int ghosts = 0;
@@ -156,6 +207,7 @@ hierarchy_config(pyquokka::compiler::ExecutionPlan const &plan) {
       ghosts,
       fixed_array<int>(plan.mesh.periodic, "mesh periodicity"),
       std::move(references),
+      boundary_rules(plan, state_components),
   };
 }
 
