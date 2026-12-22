@@ -10,7 +10,7 @@ architecture documents and the code take precedence over this document.
 This is the main risk.
 
 Agents write new code by imitating the code nearest to hand. In PyQuokka
-that means `plugins/`. All five in-tree plugins were written with agents.
+that means `plugins/`. All six in-tree plugins were written with agents.
 None of them shows how a domain expert would write a physics operator against
 the `pyquokka/source/v1` interface. The interface is new, so agents have no
 other examples of it to draw on. They also bring priors from Athena++,
@@ -93,6 +93,10 @@ scheme with zero flux, a first-order scheme mislabeled as PLM, or a scheme
 with the wrong wave speed conserves mass and keeps a uniform state uniform.
 Agents optimize for passing the test suite. If the suite does not measure
 accuracy, agents will not deliver it.
+
+The stiffened-gas operator (`plugins/hydro_material.cpp`) is the exception:
+`tests/test_material_hydro.py` measures second-order convergence to an exact
+nonlinear simple wave.
 
 Mitigations: add convergence-order tests on smooth problems (the acoustic
 wave, advection of a sine, manufactured solutions). Add Riemann-problem tests
@@ -274,6 +278,9 @@ to express in the new interface and drop the rest. The current hydro port
 leaves out the multidimensional carbuncle sensor, dual energy, PPM, and FOFC.
 It documents these omissions, but later ports may not. Behavior that differs
 from Quokka is hard to notice without side-by-side runs.
+
+`tests/test_material_hydro.py` compares the stiffened-gas operator with output
+from Quokka itself; the gamma-law port has no such comparison yet.
 
 Mitigations: require every port to state its Quokka commit and list what it
 omitted. Add a test that compares against Quokka on a shared problem.
