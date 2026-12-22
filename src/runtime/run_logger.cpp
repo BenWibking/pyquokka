@@ -283,7 +283,8 @@ void RunLogger::log_run_start(compiler::ExecutionPlan const &plan,
   std::set<std::string> seen_diagnostics;
   int max_stages = 0;
   for (auto const &node : plan.bound_nodes) {
-    if (node.op == compiler::NodeOp::Advance) {
+    if (node.op == compiler::NodeOp::Advance ||
+        node.op == compiler::NodeOp::ApplySplitSources) {
       max_stages = std::max(max_stages, node.stage_count);
       for (auto const &inv : node.invocations) {
         if (seen_operators.insert(inv.instance_id).second) {

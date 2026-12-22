@@ -180,6 +180,7 @@ void reference_lifecycle_predicates(std::vector<ResolvedNode> const &nodes,
     case NodeOp::SteeringSafePoint:
     case NodeOp::BeginSubcycle:
     case NodeOp::EndSubcycle:
+    case NodeOp::ApplySplitSources: // Newer than this copy; never sampled.
       break;
     }
   }
@@ -629,6 +630,9 @@ void test_every_table_entry_is_detected(std::vector<Sample> const &corpus,
   };
   int mutants = 0;
   for (std::size_t row = 0; row < original.size(); ++row) {
+    if (original[row].op == NodeOp::ApplySplitSources) {
+      continue; // The reference predates it; test_split_source_rule covers it.
+    }
     for (Terms Rule::*column :
          {&Rule::needs, &Rule::forbids, &Rule::sets, &Rule::clears}) {
       Terms const &terms = original[row].*column;
@@ -681,6 +685,40 @@ void test_every_table_entry_is_detected(std::vector<Sample> const &corpus,
     }
   }
   assert(mutants > 30);
+}
+
+// Split sources change valid cells, so they undo the ghost fill of their own
+// level and of no other. Dropping the row's only term, or its level domain,
+// changes a decision here.
+void test_split_source_rule() {
+  auto const refill = [](int level) {
+    return make(level == 0 ? NodeOp::FillGhosts : NodeOp::FillPatch, level);
+  };
+  for (int level : {0, 1}) {
+    Sample stale{{}, 1, false};
+    if (level == 1) {
+      stale.nodes = {refill(0), make(NodeOp::Advance, 0)};
+    }
+    stale.nodes.push_back(refill(level));
+    stale.nodes.push_back(make(NodeOp::ApplySplitSources, level));
+    Sample fresh = stale;
+    stale.nodes.push_back(make(NodeOp::Advance, level));
+    fresh.nodes.push_back(refill(level));
+    fresh.nodes.push_back(make(NodeOp::Advance, level));
+    std::string message;
+    assert(!table_accepts(lifecycle_rules(), stale, &message));
+    assert(message.find("requires GhostsValid") != std::string::npos);
+    assert(table_accepts(lifecycle_rules(), fresh));
+    assert(!replay_accepts(stale) && replay_accepts(fresh));
+  }
+  Sample const other{{refill(0), make(NodeOp::ApplySplitSources, 1),
+                      make(NodeOp::Advance, 0)},
+                     1,
+                     false};
+  assert(table_accepts(lifecycle_rules(), other));
+  Sample const unleveled{
+      {make(NodeOp::ApplySplitSources, std::nullopt)}, 1, false};
+  assert(!table_accepts(lifecycle_rules(), unleveled));
 }
 
 // Minimized counterexamples for the rules ADR 0003 names, with the generated
@@ -738,6 +776,7 @@ int main() {
   test_decisions_match_reference(corpus, expected);
   test_every_table_entry_is_detected(corpus, expected);
   test_recorded_facts_reproduce_decisions(corpus, expected);
+  test_split_source_rule();
   test_messages_come_from_rows();
   return 0;
 }

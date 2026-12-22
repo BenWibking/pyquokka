@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR 0014](0014-split-sources-and-gravity.md) (proposed).
 
 ## Context
 
@@ -30,6 +30,15 @@ contribute a Transport Flux for the same Field.
 The v1 Local Source callback cannot perform nonlocal preparation. A later
 source-interface revision may represent that work as a separate Task producing
 an auxiliary Field for the zero-footprint Local Source Task to read.
+
+### Amendment: split sources
+
+[ADR 0014](0014-split-sources-and-gravity.md) lets a Local Source act outside the
+Runge-Kutta stages. For such a source, an `ApplySplitSources` node changes the state
+before and after the stages, so the stage update is no longer the only creator of next
+state. The rest of this decision stands: the Task still only contributes a rate, the
+runtime applies it, it has zero footprint and explicit authority, and it never enters a
+flux register.
 
 ## Consequences
 

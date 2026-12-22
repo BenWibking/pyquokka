@@ -153,6 +153,7 @@ const operationHelp = {
     ZeroFluxRegister: 'Clears the accumulated coarse–fine flux mismatch before the next advance.',
     FillGhosts: 'Fills ghost cells from neighboring boxes, periodic images and physical boundaries.',
     Advance: 'Evaluates the operator Tasks and updates the state for one Runge–Kutta stage.',
+    ApplySplitSources: 'Applies split sources, such as gravity, for half of the level\'s step.',
     FillPatch: 'Fills fine-level ghost cells using fine neighbors and coarse data at the fine-level time.',
     CommitFineSubstep: 'Makes the updated fine state current and advances the fine-level clock.',
     Reflux: 'Corrects coarse cells for the mismatch between coarse and fine fluxes at their shared boundary.',

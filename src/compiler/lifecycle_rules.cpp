@@ -36,6 +36,12 @@ constexpr Rule rules[] = {
      .needs = {{Fact::CandidateValidated, At::parent}},
      .sets = {{Fact::GhostsValid, At::self}}},
 
+    // Changes valid cells, so ghosts filled before it are stale. Its place
+    // around the stages is a structural check in schedule_validation.cpp.
+    {.op = NodeOp::ApplySplitSources,
+     .levels = Levels::leveled,
+     .clears = {{Fact::GhostsValid, At::self}}},
+
     // The first stage consumes the ghost fill. The runtime refills ghosts
     // between stages itself; no rule covers that.
     {.op = NodeOp::Advance,

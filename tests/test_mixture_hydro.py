@@ -138,6 +138,7 @@ def build(
     transverse_cells: int = 8,
     max_grid_size: int = 16,
     plot_interval: int | None = None,
+    acceleration=None,
     **parameters,
 ):
     """A run whose state varies along x only; see ``Materials.conserved``."""
@@ -161,6 +162,10 @@ def build(
     )
     arguments = materials.as_parameters() | dict(cfl=cfl)
     hydro = simulation.add(COMPONENT, **(arguments | parameters))
+    if acceleration is not None:
+        simulation.add(
+            "org.pyquokka.gravity:constant_material", acceleration=acceleration
+        )
     simulation.set_integrator("org.pyquokka.integrator:ssprk2")
     count = len(materials)
 

@@ -144,7 +144,8 @@ CompileInput compile_input_from_python(nb::dict raw) {
   if (integrator_components.size() == 1) {
     input.integrator_nodes = pyquokka::runtime::expand_integrator(
         integrator_components.front(), input.mesh.max_level,
-        input.mesh.refinement_ratio, input.mesh.subcycling);
+        input.mesh.refinement_ratio, input.mesh.subcycling,
+        pyquokka::compiler::has_split_sources(input.components));
   }
   return input;
 }
