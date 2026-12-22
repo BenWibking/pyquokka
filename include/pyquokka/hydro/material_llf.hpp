@@ -118,8 +118,46 @@ reconstruct_material_plm(MaterialPrimitive const &minus,
   return result;
 }
 
+// Dissipation speed of the LLF flux: the larger normal signal speed.
+template <pyquokka::Axis Normal>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+llf_speed(PrimitiveState const &left, PrimitiveState const &right) noexcept {
+  static_assert(static_cast<std::size_t>(Normal) < 3,
+                "llf_speed needs a normal in {x, y, z}");
+  return amrex::max(
+      std::abs(pyquokka::component_along<Normal>(left.velocity)) +
+          left.sound_speed,
+      std::abs(pyquokka::component_along<Normal>(right.velocity)) +
+          right.sound_speed);
+}
+
 // Local Lax-Friedrichs (Rusanov) flux. Uses only pressure and sound speed, so
-// it needs no EOS derivatives. `left_eos` and `right_eos` must be valid.
+// it needs no EOS derivatives. All members of both states must be set.
+template <pyquokka::Axis Normal>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
+llf_flux(PrimitiveState const &l, PrimitiveState const &r) noexcept {
+  static_assert(static_cast<std::size_t>(Normal) < 3,
+                "llf_flux needs a normal in {x, y, z}");
+  EulerFlux const fl = physical_flux<Normal>(l);
+  EulerFlux const fr = physical_flux<Normal>(r);
+  amrex::Real const speed = llf_speed<Normal>(l, r);
+  EulerFlux result{};
+  result.mass =
+      0.5 * (fl.mass + fr.mass) - 0.5 * speed * (r.density - l.density);
+  for (int component = 0; component < 3; ++component) {
+    result.momentum[component] =
+        0.5 * (fl.momentum[component] + fr.momentum[component]) -
+        0.5 * speed *
+            (r.density * r.velocity[component] -
+             l.density * l.velocity[component]);
+  }
+  result.total_energy = 0.5 * (fl.total_energy + fr.total_energy) -
+                        0.5 * speed * (r.total_energy - l.total_energy);
+  return result;
+}
+
+// `llf_flux` between two reconstructed states. `left_eos` and `right_eos` must
+// be valid.
 template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
 material_llf_flux(MaterialPrimitive const &left, MaterialState const &left_eos,
@@ -139,26 +177,7 @@ material_llf_flux(MaterialPrimitive const &left, MaterialState const &left_eos,
                              0.5 * squared_norm(primitive.velocity));
     return result;
   };
-  PrimitiveState const l = complete(left, left_eos);
-  PrimitiveState const r = complete(right, right_eos);
-  EulerFlux const fl = physical_flux<Normal>(l);
-  EulerFlux const fr = physical_flux<Normal>(r);
-  amrex::Real const speed = amrex::max(
-      std::abs(pyquokka::component_along<Normal>(l.velocity)) + l.sound_speed,
-      std::abs(pyquokka::component_along<Normal>(r.velocity)) + r.sound_speed);
-  EulerFlux result{};
-  result.mass =
-      0.5 * (fl.mass + fr.mass) - 0.5 * speed * (r.density - l.density);
-  for (int component = 0; component < 3; ++component) {
-    result.momentum[component] =
-        0.5 * (fl.momentum[component] + fr.momentum[component]) -
-        0.5 * speed *
-            (r.density * r.velocity[component] -
-             l.density * l.velocity[component]);
-  }
-  result.total_energy = 0.5 * (fl.total_energy + fr.total_energy) -
-                        0.5 * speed * (r.total_energy - l.total_energy);
-  return result;
+  return llf_flux<Normal>(complete(left, left_eos), complete(right, right_eos));
 }
 
 } // namespace pyquokka::hydro
