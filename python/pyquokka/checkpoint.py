@@ -137,4 +137,5 @@ def load_checkpoint(
         "steering_log": record["steering_log"],
         "diagnostics": record["diagnostics"],
         "diagnostic_state": record["diagnostic_state"],
+        "boundary_outflow": record["boundary_outflow"],
     }

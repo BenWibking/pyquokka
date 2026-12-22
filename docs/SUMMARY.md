@@ -30,6 +30,7 @@
   - [ADR 0007: Bounded loop combinators for opaque cell and face tokens](adr/0007-bounded-loop-combinators.md)
   - [ADR 0009: Interpolate Fields relative to a carrier Field across AMR levels](adr/0009-carrier-relative-amr-interpolation.md)
   - [ADR 0010: Fill physical boundaries by kind, with one tagged loop per phase](adr/0010-physical-boundary-fills.md)
+  - [ADR 0011: Record what leaves through each side of the domain](adr/0011-boundary-ledger.md)
 
 # Design Proposals
 

@@ -653,7 +653,20 @@ evaluate_diagnostic(compiler::InvocationBinding const &invocation,
                       volume});
   }
 
-  plugin::DiagnosticHierarchy const hierarchy{levels, view.refinement_ratio()};
+  std::vector<plugin::NamedBoundaryOutflow> outflow;
+  outflow.reserve(invocation.reads.size());
+  constexpr std::size_t sides = 2 * AMREX_SPACEDIM;
+  std::span<amrex::Real const> const totals(view.boundary_ledger().totals());
+  for (auto const &binding : invocation.reads) {
+    outflow.push_back(
+        {binding.semantic_type_id,
+         totals.subspan(
+             static_cast<std::size_t>(binding.component_offset) * sides,
+             static_cast<std::size_t>(binding.components) * sides)});
+  }
+
+  plugin::DiagnosticHierarchy const hierarchy{levels, view.refinement_ratio(),
+                                              outflow};
   std::map<std::string, amrex::Real> named;
   try {
     named = invocation.component->invoke_diagnostic(hierarchy, parameters,

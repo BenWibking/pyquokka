@@ -46,6 +46,13 @@ What lies beyond one side of a non-periodic axis, chosen in the case file:
 outflow or reflecting. Outflow lets gas leave and never lets it in. The runtime
 fills those ghost cells and limits the fluxes; operators do not.
 
+**Boundary Ledger**:
+The running amount of each state component that has left the domain through each
+side, from the fluxes the stage updates applied. It is part of the checkpointed
+state.
+_Avoid_: conservation ledger, which means the gas-particle exchange record of
+ADR 0016
+
 **Spatial Vector**:
 A Field whose three components are the x, y and z parts of a vector, declared
 with `spatial_vector`. A Physical Boundary can flip the normal one.

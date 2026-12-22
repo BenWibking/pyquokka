@@ -102,10 +102,17 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
     amrex::Abort(std::string(error.what()) + "; field data were not read");
   }
 
+  if (record.boundary_outflow.size() !=
+      hierarchy_.boundary_ledger().totals().size()) {
+    amrex::Abort("checkpoint boundary outflow does not match the state; field "
+                 "data were not read");
+  }
+
   // Validate all transitions against the original plan before hierarchy
   // mutation or VisMF reads. Only publish the staged state after field restore.
   auto restored_parameters = parameters_.replay_history(steering, record.header);
   CheckpointManager::restore_fields(checkpoint, hierarchy_, record);
+  hierarchy_.boundary_ledger().restore(record.boundary_outflow);
 
   parameters_.publish_restored(std::move(restored_parameters),
                                std::move(steering));
@@ -415,6 +422,7 @@ RunOutcome RunSession::run(double stop_time, int start_step,
       wall_time_seconds,
       total_cell_updates,
       stopped_by_steering,
+      hierarchy_.boundary_ledger().totals(),
   };
 } catch (FatalError const &) {
   throw;

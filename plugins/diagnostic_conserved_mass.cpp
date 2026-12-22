@@ -40,18 +40,22 @@ evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
                          });
   }
   auto const mass = invocation.reduce_sum(local_mass);
+  auto const outflow = invocation.boundary_outflow(field);
+  // What is in the domain plus what has left it cannot change.
+  amrex::Real const accounted = mass.value() + outflow.value();
 
   auto state = invocation.load_state<ConservedMassState>();
   if (state.initialized == 0.0) {
     state.initialized = 1.0;
-    state.baseline = mass.value();
+    state.baseline = accounted;
   }
   amrex::Real const relative_error =
       state.baseline == 0.0
-          ? std::abs(mass.value() - state.baseline)
-          : std::abs(mass.value() - state.baseline) / std::abs(state.baseline);
+          ? std::abs(accounted - state.baseline)
+          : std::abs(accounted - state.baseline) / std::abs(state.baseline);
   invocation.store_state(state);
   return {{"mass", mass},
+          {"outflow", outflow},
           {"relative_mass_error",
            invocation.derived_from(mass, relative_error)}};
 }
@@ -71,7 +75,7 @@ pyquokka::plugin::Plugin plugin_definition() {
   Plugin plugin("org.pyquokka.diagnostic", "0.1.0");
   auto &component = plugin.add(Component::diagnostic_component(
       "org.pyquokka.diagnostic:conserved_mass",
-      DiagnosticDefinition({"mass", "relative_mass_error"})
+      DiagnosticDefinition({"mass", "outflow", "relative_mass_error"})
           .state(ConservedMassState{})));
   component.semantic_type(mass)
       .provides({Capability::diagnostic(mass)})
