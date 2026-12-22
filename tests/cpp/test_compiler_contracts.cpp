@@ -292,6 +292,63 @@ int main() {
   expect_graph_failure(std::move(duplicate_diagnostics),
                        "control nodes must order");
 
+  // A Field may be interpolated relative to a carrier of the same component,
+  // with one coefficient per carrier component from a fixed parameter.
+  auto carried_input = [&] {
+    auto input = local_source_input();
+    auto &contract = input.components[0].contract;
+    auto semantic = contract.semantic_types[0];
+    semantic.id = "test.energy@1";
+    contract.semantic_types.push_back(semantic);
+    auto energy = contract.fields[0];
+    energy.semantic_type_id = semantic.id;
+    energy.interpolation_carrier = field_id;
+    energy.interpolation_coefficient = "offset";
+    contract.fields.push_back(energy);
+    contract.owns.push_back(semantic.id);
+    contract.provides.push_back("field:" + semantic.id);
+    contract.parameters["offset"] = {"real", Value(-5.0), std::nullopt};
+    input.initial_conditions.emplace(semantic.id, "test.initialize");
+    return input;
+  };
+  {
+    auto const plan = compile(carried_input());
+    int related = 0;
+    for (auto const &item : plan.execution_plan.storage) {
+      if (item.semantic_type_id == "test.energy@1") {
+        ++related;
+        assert(item.interpolation_carrier == field_id);
+        assert(item.interpolation_coefficients == std::vector<double>{-5.0});
+      } else {
+        assert(item.interpolation_carrier.empty());
+      }
+    }
+    assert(related == 1);
+  }
+  auto missing_carrier = carried_input();
+  missing_carrier.components[0].contract.fields[1].interpolation_carrier =
+      "test.absent@1";
+  expect_contract_failure(std::move(missing_carrier),
+                          "the component does not declare that field");
+  auto self_carrier = carried_input();
+  self_carrier.components[0].contract.fields[1].interpolation_carrier =
+      "test.energy@1";
+  expect_contract_failure(std::move(self_carrier),
+                          "the carrier interpolated as it is");
+  auto missing_coefficient = carried_input();
+  missing_coefficient.components[0].contract.parameters.clear();
+  expect_contract_failure(std::move(missing_coefficient),
+                          "no parameter offset");
+  auto steerable = carried_input();
+  steerable.components[0].contract.parameters["offset"].mutable_at =
+      "AFTER_COARSE_STEP";
+  expect_contract_failure(std::move(steerable), "is steerable");
+  auto wrong_count = carried_input();
+  wrong_count.components[0].contract.parameters["offset"] = {
+      "real_vector", Value(Value::Array{Value(1.0), Value(2.0)}), std::nullopt};
+  expect_contract_failure(std::move(wrong_count),
+                          "has 2 values for 1 carrier components");
+
   // Structured metadata negative contract tests:
   auto none_evolution = local_source_input();
   none_evolution.components[0].contract.semantic_types[0].evolution =

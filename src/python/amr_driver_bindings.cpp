@@ -126,11 +126,24 @@ pyquokka::runtime::AmrHierarchyConfig
 hierarchy_config(pyquokka::compiler::ExecutionPlan const &plan) {
   int ghosts = 0;
   int state_components = 0;
+  std::vector<pyquokka::runtime::InterpolationReference> references;
   for (auto const &item : plan.storage) {
     if (item.bundle == "cell_state") {
       state_components =
           std::max(state_components, item.component_offset + item.components);
       ghosts = std::max(ghosts, item.ghost_cells);
+    }
+    if (!item.interpolation_carrier.empty()) {
+      auto const carrier = std::find_if(
+          plan.storage.begin(), plan.storage.end(), [&](auto const &other) {
+            return other.semantic_type_id == item.interpolation_carrier;
+          });
+      if (carrier == plan.storage.end() || carrier->bundle != item.bundle) {
+        amrex::Abort("interpolation carrier is not in the state bundle");
+      }
+      references.push_back({item.component_offset, carrier->component_offset,
+                            {item.interpolation_coefficients.begin(),
+                             item.interpolation_coefficients.end()}});
     }
   }
   return pyquokka::runtime::AmrHierarchyConfig{
@@ -142,6 +155,7 @@ hierarchy_config(pyquokka::compiler::ExecutionPlan const &plan) {
       state_components,
       ghosts,
       fixed_array<int>(plan.mesh.periodic, "mesh periodicity"),
+      std::move(references),
   };
 }
 

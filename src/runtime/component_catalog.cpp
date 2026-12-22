@@ -111,7 +111,10 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
                              semantic.persistence_value(),
                              semantic.evolution_value(),
                              field.checkpoint_policy_value(),
-                             field.amr_policy_value()});
+                             field.amr_policy_value(),
+                             field.interpolation_carrier(),
+                             field.interpolation_coefficient(),
+                             {}});
   }
   result.owns = component.owns();
   result.provides = component.provides_list();

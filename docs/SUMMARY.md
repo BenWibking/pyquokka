@@ -31,6 +31,7 @@
   - [ADR 0007: Bounded loop combinators for opaque cell and face tokens](adr/0007-bounded-loop-combinators.md)
   - [ADR 0008: No positional indexing in user-authored code](adr/0008-no-positional-indexing-in-user-code.md)
   - [ADR 0009: Runtime-cardinality effect completeness with indexed family combinators](adr/0009-runtime-cardinality-effect-completeness.md)
+  - [ADR 0010: Interpolate Fields relative to a carrier Field across AMR levels](adr/0010-carrier-relative-amr-interpolation.md)
 
 # Design Proposals
 
