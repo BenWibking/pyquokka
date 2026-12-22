@@ -1,4 +1,4 @@
-# ADR 0009: Topological incidence types for constrained-transport MHD
+# ADR 0015: Topological incidence types for constrained-transport MHD
 
 ## Status
 
