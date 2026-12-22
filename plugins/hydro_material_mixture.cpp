@@ -5,6 +5,7 @@
 #include <AMReX_GpuBuffer.H>
 #include <AMReX_Reduce.H>
 
+#include <pyquokka/hydro/hllc_flux.hpp>
 #include <pyquokka/hydro/material_mixture.hpp>
 #include <pyquokka/hydro/two_wave_flux.hpp>
 #include <pyquokka/physics/hydro.hpp>
@@ -12,6 +13,7 @@
 
 #include <cmath>
 #include <limits>
+#include <string>
 
 namespace {
 
@@ -271,16 +273,15 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
           }
 
           constexpr int normal = static_cast<int>(A);
-          auto const weights = Solver::weights(
+          auto const fan = Solver::fan(
               left, right, amrex::max(left_eos.gruneisen, right_eos.gruneisen),
               normal);
-          auto const flux =
-              pyquokka::hydro::two_wave_flux(weights, left, right, normal);
+          auto const flux = fan.euler(left, right, normal);
           auto const mass_flux = [&](MaterialIndex k) noexcept {
             amrex::Real const below = partial_below(k);
             amrex::Real const above = partial_above(k);
-            return weights.flux(below * left.velocity[normal],
-                                above * right.velocity[normal], below, above);
+            return fan.carried(below, above, left.velocity[normal],
+                               right.velocity[normal]);
           };
           pyquokka::fill_family_flux(
               partial_flux, face, [&](MaterialIndex k) noexcept {
@@ -308,8 +309,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
 // pressure and temperature in each cell. N is the length of the per-material
 // parameter lists. The evolved Fields are the N partial densities, total
 // momentum and total energy; bulk density is always their sum.
-// `stiffened_gas` uses the HLLE flux, and `stiffened_gas_llf` the more diffusive
-// LLF flux.
+// `stiffened_gas` uses the HLLE flux, `stiffened_gas_llf` the more diffusive LLF
+// flux, and `stiffened_gas_hllc` the HLLC flux, which keeps contacts sharp.
 //
 // Guarantees
 // - Each material's mass, momentum and total energy are conserved to roundoff.
@@ -335,7 +336,7 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
 //   EOS domain, which stops the run.
 // - With three or more materials meeting in one stencil the limiter acts on
 //   each separately, so a contact is uniform only to truncation error.
-// - Both fluxes smear contacts, including stationary ones. The stage update has no
+// - HLLE and LLF smear contacts, including stationary ones. The stage update has no
 //   first-order fallback, so strong shocks and rarefactions can stop the run.
 // - Not the reconstruction of org.pyquokka.hydro.material:stiffened_gas,
 //   which limits energy per mass. For N = 1 the two agree to second order, not
@@ -372,11 +373,10 @@ pyquokka::plugin::Plugin plugin_definition() {
 
   Plugin plugin("org.pyquokka.hydro.material_mixture", "0.1.0");
   // One operator per interface flux; they differ in nothing else.
-  auto const add_operator = [&](char const *id, char const *task,
+  auto const add_operator = [&](std::string const &id, char const *task,
                                 auto solver) {
     plugin
-        .add(Component::operator_component(
-            id))
+        .add(Component::operator_component(id))
         .field(partial_density)
         .field(momentum)
         .field(total_energy)
@@ -417,10 +417,10 @@ pyquokka::plugin::Plugin plugin_definition() {
         .expose_field("momentum", momentum)
         .expose_field("total_energy", total_energy);
   };
-  add_operator("org.pyquokka.hydro.material_mixture:stiffened_gas", "StiffenedGasMixtureHlleFlux",
-               pyquokka::hydro::Hlle{});
-  add_operator("org.pyquokka.hydro.material_mixture:stiffened_gas_llf", "StiffenedGasMixtureLlfFlux",
-               pyquokka::hydro::Llf{});
+  std::string const name = "org.pyquokka.hydro.material_mixture:stiffened_gas";
+  add_operator(name, "StiffenedGasMixtureHlleFlux", pyquokka::hydro::Hlle{});
+  add_operator(name + "_llf", "StiffenedGasMixtureLlfFlux", pyquokka::hydro::Llf{});
+  add_operator(name + "_hllc", "StiffenedGasMixtureHllcFlux", pyquokka::hydro::Hllc{});
   return plugin;
 }
 

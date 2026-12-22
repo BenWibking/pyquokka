@@ -500,22 +500,28 @@ def test_a_shock_leaves_through_outflow(tmp_path: Path, operator: Operator, flip
 
 
 @pytest.mark.parametrize("operator", [MATERIAL, ONE_GAS], ids=["material", "mixture"])
-def test_hlle_is_closer_than_llf_to_an_exact_shock_tube(tmp_path: Path, operator) -> None:
-    """Sod's shock tube with both fluxes, before any wave reaches a side."""
+def test_sharper_fluxes_are_closer_to_an_exact_shock_tube(tmp_path: Path, operator) -> None:
+    """Sod's shock tube with each flux, before any wave reaches a side."""
     problem = ((1.0, 0.0, 1.0), (0.125, 0.0, 0.1), 0.5, 0.2)
-    llf = replace(operator, component=operator.component + "_llf")
     errors = {
         name: [
             tube_error(
-                tmp_path / f"{name}{n}", flux, *problem, (OUTFLOW, OUTFLOW), n, False
+                tmp_path / f"run{name}{n}",
+                replace(operator, component=operator.component + name),
+                *problem,
+                (OUTFLOW, OUTFLOW),
+                n,
+                False,
             )
             for n in (64, 128)
         ]
-        for name, flux in (("hlle", operator), ("llf", llf))
+        for name in ("", "_llf", "_hllc")
     }
     for coarse, fine in errors.values():
         assert fine < 0.75 * coarse, errors
-    assert np.all(np.array(errors["hlle"]) < 0.95 * np.array(errors["llf"])), errors
+    hlle, llf, hllc = (np.array(errors[name]) for name in ("", "_llf", "_hllc"))
+    assert np.all(hlle < 0.95 * llf), errors
+    assert np.all(hllc < hlle), errors
 
 
 @pytest.mark.parametrize("flip", [False, True], ids=["lower", "upper"])

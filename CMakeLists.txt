@@ -92,7 +92,8 @@ pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/ideal_gas_hllc.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/material_llf.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/material_mixture.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/two_wave_flux.hpp")
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/two_wave_flux.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/hllc_flux.hpp")
 set(PYQUOKKA_EXTRA_PLUGIN_DIRS "" CACHE STRING
   "Semicolon-separated directories containing pyquokka-plugin.cmake")
 foreach(_plugin_dir IN LISTS PYQUOKKA_EXTRA_PLUGIN_DIRS)
