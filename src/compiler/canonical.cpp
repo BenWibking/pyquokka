@@ -316,6 +316,11 @@ Value StorageBinding::canonical() const {
   if (!ghost_axes.empty()) {
     result["ghost_axes"] = detail::numbers(ghost_axes);
   }
+  if (!interpolation_carrier.empty()) {
+    result["interpolated_relative_to"] = Value::Object{
+        {"carrier", interpolation_carrier},
+        {"coefficients", detail::numbers(interpolation_coefficients)}};
+  }
   return result;
 }
 

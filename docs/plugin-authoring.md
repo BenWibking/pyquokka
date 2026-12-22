@@ -337,6 +337,22 @@ scratch quantity the kernel may return it directly.
   allocated on every call and is not shared with the Task's `.timestep()`
   callback.
 
+### AMR interpolation of coupled Fields
+
+AMR limits each Field separately when it fills fine ghost cells or creates fine
+cells. If part of a Field is a constant times another, declare it:
+
+```cpp
+total_energy.interpolate_relative_to(density, parameters.energy_offset);
+```
+
+The runtime then limits `E - q rho` and adds `q rho` back with the interpolated
+density. The result does not depend on the choice of `q`, and stays conservative.
+Without this, a large offset makes the thermal energy at refinement boundaries
+unbounded ([ADR 0009](adr/0009-carrier-relative-amr-interpolation.md)). The
+coefficient must be a parameter that cannot be steered. Nonlinear combinations,
+such as kinetic energy, are not covered.
+
 ### Kernel rules and execution primitives
 
 - **Private zeroed scratch:** Each callback receives private, zeroed

@@ -519,7 +519,8 @@ void test_fine_ghost_fill_is_properly_nested() {
         pyquokka::runtime::fill_patch_two_levels(
             fine, 0.0, hierarchy.old_state(level - 1), 0.0,
             hierarchy.new_state(level - 1), 1.0, 0.0,
-            hierarchy.geometry(level - 1), hierarchy.geometry(level), 2);
+            hierarchy.geometry(level - 1), hierarchy.geometry(level), 2,
+            hierarchy.interpolater());
         for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
           auto const values = fine.const_array(iterator);
           for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
@@ -535,6 +536,98 @@ void test_fine_ghost_fill_is_properly_nested() {
     }
     hierarchy.clear();
   }
+}
+
+// Deterministic values in [0, 1) that jump from cell to cell.
+amrex::Real scattered(amrex::IntVect const &cell, int salt) {
+  amrex::Real phase = 12.9898 * salt;
+  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+    phase += (78.233 + 41.17 * axis) * (cell[axis] + 1);
+  }
+  amrex::Real const value = std::sin(phase) * 43758.5453;
+  return value - std::floor(value);
+}
+
+// State (rho_1, rho_2, E) with E = thermal + q_1 rho_1 + q_2 rho_2. The first
+// regrid creates level 1 from level 0; the second moves it, so its new cells
+// come from level 0 and the rest from the old level 1. Returns true if every
+// new cell's E - q rho lies within the coarse range of `thermal`. Both regrids
+// must conserve in either case.
+bool regrids_keep_thermal_energy_bounded(bool use_reference) {
+  constexpr amrex::Real q1 = -40.0;
+  constexpr amrex::Real q2 = 7.0;
+  constexpr amrex::Real thermal_low = 0.5;
+  constexpr amrex::Real thermal_high = 1.5;
+  int tagged_low = -1;
+  pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+  callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                            amrex::MultiFab &state) {
+    for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+      auto const values = state.array(iterator);
+      for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+        amrex::Real const rho1 = 0.1 + 5.0 * scattered(cell(), 1);
+        amrex::Real const rho2 = 0.1 + 5.0 * scattered(cell(), 2);
+        values(cell(), 0) = rho1;
+        values(cell(), 1) = rho2;
+        values(cell(), 2) =
+            thermal_low +
+            (thermal_high - thermal_low) * scattered(cell(), 3) + q1 * rho1 +
+            q2 * rho2;
+      }
+    }
+  };
+  callbacks.tag_cells = [&](int, amrex::Geometry const &,
+                            amrex::MultiFab const &, amrex::TagBoxArray &tags) {
+    if (tagged_low >= 0) {
+      tags.setVal(amrex::TagBox::SET,
+                  amrex::Box(amrex::IntVect(tagged_low),
+                             amrex::IntVect(tagged_low + 15)),
+                  0);
+    }
+  };
+  pyquokka::runtime::AmrHierarchyConfig config{
+      uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+      uniform_array<int>(64), 1, 2, 3, 2, uniform_array<int>(1)};
+  if (use_reference) {
+    config.interpolation_references = {{2, 0, {q1, q2}}};
+  }
+  pyquokka::runtime::AmrHierarchy hierarchy(config, callbacks);
+  hierarchy.initialize_from_scratch(0.0);
+  assert(hierarchy.level_count() == 1);
+  bool bounded = true;
+  for (int const low : {16, 24}) {
+    tagged_low = low;
+    hierarchy.regrid_level(0, 0.0);
+    assert(hierarchy.level_count() == 2);
+    auto const &fine = hierarchy.old_state(1);
+    auto const &coarse = hierarchy.old_state(0);
+    for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
+      auto const values = fine.const_array(iterator);
+      for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+        amrex::Real const thermal = values(cell(), 2) -
+                                    q1 * values(cell(), 0) -
+                                    q2 * values(cell(), 1);
+        bounded = bounded && thermal > thermal_low - 1.0e-12 &&
+                  thermal < thermal_high + 1.0e-12;
+      }
+    }
+    amrex::MultiFab averaged(coarse.boxArray(), coarse.DistributionMap(), 3, 0);
+    amrex::MultiFab::Copy(averaged, coarse, 0, 0, 3, 0);
+    pyquokka::runtime::average_down(fine, averaged, hierarchy.geometry(1),
+                                    hierarchy.geometry(0), 2);
+    amrex::MultiFab::Subtract(averaged, coarse, 0, 0, 3, 0);
+    for (int component = 0; component < 3; ++component) {
+      assert(averaged.norm0(component) < 1.0e-12);
+    }
+  }
+  hierarchy.clear();
+  return bounded;
+}
+
+void test_regrid_interpolates_relative_to_carriers() {
+  assert(regrids_keep_thermal_energy_bounded(true));
+  // The same data must break the stock interpolater, or it tests nothing.
+  assert(!regrids_keep_thermal_energy_bounded(false));
 }
 
 pyquokka::runtime::AmrHierarchy make_periodic_sine_hierarchy(int cells) {
@@ -1051,6 +1144,7 @@ int main(int argc, char **argv) {
     test_local_source_stage_update();
     test_ssprk2_stage_execution();
     test_fine_ghost_fill_is_properly_nested();
+    test_regrid_interpolates_relative_to_carriers();
     auto hierarchy = make_hierarchy();
     auto const epoch_initial = hierarchy.epoch();
     hierarchy.initialize_from_scratch(0.0);

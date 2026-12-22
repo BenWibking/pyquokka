@@ -85,6 +85,12 @@ struct FieldSchema {
       pyquokka::CheckpointPolicy::always;
   pyquokka::AmrPolicy amr_policy =
       pyquokka::AmrPolicy::conservative_cell_average;
+  // AMR interpolation limits this Field minus coefficient * carrier. The names
+  // are empty when the Field is interpolated as it is; compile() resolves the
+  // parameter into one coefficient per carrier component.
+  std::string interpolation_carrier;
+  std::string interpolation_coefficient;
+  std::vector<double> interpolation_coefficients;
 
   bool operator==(FieldSchema const &) const = default;
 };
@@ -253,6 +259,9 @@ struct StorageBinding {
   int ghost_cells = 0;
   std::string reason;
   std::vector<int> ghost_axes;
+  // Set when AMR interpolates this Field relative to a carrier Field.
+  std::string interpolation_carrier;
+  std::vector<double> interpolation_coefficients;
 
   Value canonical() const;
 };

@@ -2,6 +2,7 @@
 // ABOUTME: Compiled-component dispatch and AMR data motion use typed C++ components.
 #pragma once
 
+#include <AMReX_Interpolater.H>
 #include <AMReX.H>
 
 #include "graph.hpp"
@@ -87,7 +88,8 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
                            amrex::Real coarse_new_time, amrex::Real fine_time,
                            amrex::Geometry const &coarse_geometry,
                            amrex::Geometry const &fine_geometry,
-                           int refinement_ratio);
+                           int refinement_ratio,
+                           amrex::Interpolater &interpolater);
 
 void average_down(amrex::MultiFab const &fine_state,
                   amrex::MultiFab &coarse_state,

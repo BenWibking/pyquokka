@@ -28,6 +28,7 @@
   - [ADR 0005: Static stencil offsets in typed read views](adr/0005-static-stencil-offsets.md)
   - [ADR 0006: Raise fatal runtime errors on single-rank Python runs](adr/0006-raise-fatal-errors-on-single-rank-runs.md)
   - [ADR 0007: Bounded loop combinators for opaque cell and face tokens](adr/0007-bounded-loop-combinators.md)
+  - [ADR 0009: Interpolate Fields relative to a carrier Field across AMR levels](adr/0009-carrier-relative-amr-interpolation.md)
 
 # Design Proposals
 

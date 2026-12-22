@@ -560,7 +560,8 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
                            amrex::Real coarse_new_time, amrex::Real fine_time,
                            amrex::Geometry const &coarse_geometry,
                            amrex::Geometry const &fine_geometry,
-                           int refinement_ratio) {
+                           int refinement_ratio,
+                           amrex::Interpolater &interpolater) {
   if (refinement_ratio <= 0) {
     amrex::Abort("refinement ratio must be positive");
   }
@@ -586,7 +587,7 @@ void fill_patch_two_levels(amrex::MultiFab &fine_state, amrex::Real time,
                             fine_sources, fine_times, 0, 0, components,
                             coarse_geometry, fine_geometry, coarse_boundary, 0,
                             fine_boundary, 0, amrex::IntVect(refinement_ratio),
-                            &amrex::cell_cons_interp, boundary_conditions, 0);
+                            &interpolater, boundary_conditions, 0);
 }
 
 void average_down(amrex::MultiFab const &fine_state,
