@@ -19,11 +19,11 @@ EPS = np.finfo(np.float64).eps
 pytestmark = pytest.mark.amrex
 
 
-@pytest.fixture(params=["hlle", "llf"], autouse=True)
+@pytest.fixture(params=["hlle", "llf", "hllc"], autouse=True)
 def solver(request, monkeypatch) -> str:
-    """Every test here holds for both interface fluxes."""
-    if request.param == "llf":
-        monkeypatch.setitem(globals(), "COMPONENT", COMPONENT + "_llf")
+    """Every test here holds for every interface flux."""
+    if request.param != "hlle":
+        monkeypatch.setitem(globals(), "COMPONENT", f"{COMPONENT}_{request.param}")
     return request.param
 
 
@@ -360,7 +360,7 @@ def contact(materials: Materials, velocity: float):
 @pytest.mark.parametrize("velocity", [0.0, 1.9])
 @pytest.mark.parametrize("max_level", [0, 1])
 def test_two_material_contact_stays_in_equilibrium(
-    tmp_path: Path, velocity: float, max_level: int
+    tmp_path: Path, solver: str, velocity: float, max_level: int
 ) -> None:
     """P, T and u stay uniform to roundoff while the materials mix.
 
@@ -371,7 +371,8 @@ def test_two_material_contact_stays_in_equilibrium(
     initial, final = run_to(
         tmp_path, 0.2, TWO, averages, cells=32, max_level=max_level, transverse_cells=16
     )
-    assert np.abs(final[0] - initial[0]).max() > 0.01, "the contact did not evolve"
+    if solver != "hllc" or velocity != 0.0:  # HLLC keeps a contact at rest sharp
+        assert np.abs(final[0] - initial[0]).max() > 0.01, "the contact did not evolve"
     for level in final:
         level = level[:, np.isfinite(level[0])]
         assert np.all(level[: len(TWO)] >= 0.0)
@@ -379,6 +380,47 @@ def test_two_material_contact_stays_in_equilibrium(
         assert np.abs(got_pressure - pressure).max() < 1.0e-11
         assert np.abs(got_temperature - temperature).max() < 1.0e-11
         assert np.abs(got_velocity - velocity).max() < 1.0e-12
+
+
+@pytest.mark.parametrize("max_level", [0, 1])
+def test_only_hllc_keeps_a_contact_at_rest_exactly(
+    tmp_path: Path, solver: str, max_level: int
+) -> None:
+    """Two materials at one pressure and different temperatures, side by side.
+
+    EOS, density, heat capacity and energy offset all jump. On one grid HLLC must
+    not change one bit. With AMR, refluxing sums dt * area * pressure in pieces,
+    which leaves rounding in the momentum. The values are sums of a few powers of two, so that
+    both sides compute the same binary64 pressure; otherwise the last-digit
+    difference is itself a small sound wave.
+    """
+    materials = Materials(
+        gamma=[1.5, 3.0], stiffening=[0.0, 4.0], offset=[0.0, -16.0], heat=[2.0, 0.5]
+    )
+    densities = np.array([0.25, 2.0])
+    # rho (e - q) = (P + gamma P_inf) / (gamma - 1) with P = 1
+    thermal = np.array([2.0, 6.5])
+
+    def averages(lower, upper):
+        fractions = bands(2)(0.5 * (lower + upper))
+        partial = (fractions * densities).T
+        energy = fractions @ (thermal + densities * materials.offset)
+        zero = np.zeros_like(energy)
+        return np.array([*partial, zero, zero, energy])
+
+    initial, final = run_to(
+        tmp_path, 0.2, materials, averages, cells=32, max_level=max_level, transverse_cells=16
+    )
+    pressure, temperature, _ = materials.recover(initial[0])
+    assert np.all(pressure == 1.0) and np.ptp(temperature) > 0.5
+    if solver == "hllc":
+        for before, after in zip(initial, final):
+            if max_level == 0:
+                assert np.array_equal(before, after)
+            else:
+                assert np.nanmax(np.abs(after - before)) < 1.0e-15
+    else:
+        assert np.abs(final[0] - initial[0]).max() > 1.0e-2
 
 
 def test_contacts_among_many_materials_run(tmp_path: Path) -> None:

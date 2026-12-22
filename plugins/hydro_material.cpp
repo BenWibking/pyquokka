@@ -5,12 +5,14 @@
 #include <AMReX_GpuBuffer.H>
 #include <AMReX_Reduce.H>
 
+#include <pyquokka/hydro/hllc_flux.hpp>
 #include <pyquokka/hydro/material_llf.hpp>
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/source/v1/plugin.hpp>
 
 #include <cmath>
 #include <limits>
+#include <string>
 
 namespace {
 
@@ -196,8 +198,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
 
 // Compressible Euler equations for one stiffened gas, evolving density,
 // momentum and total energy; pressure comes from (rho, e) at each face.
-// `stiffened_gas` uses the HLLE flux, and `stiffened_gas_llf` the more diffusive
-// LLF flux.
+// `stiffened_gas` uses the HLLE flux, `stiffened_gas_llf` the more diffusive LLF
+// flux, and `stiffened_gas_hllc` the HLLC flux, which keeps contacts sharp.
 //
 // Guarantees
 // - Conservation of all three Fields to roundoff (flux form).
@@ -206,8 +208,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
 // - Shifting energy_offset by d and total_energy by rho d leaves density and
 //   momentum unchanged to roundoff.
 // - With piecewise-constant data and forward Euler in 1D, the flux alone keeps
-//   every cell in the EOS domain: LLF for dt (|u| + c) / dx <= 1, HLLE for the
-//   condition in two_wave_flux.hpp.
+//   every cell in the EOS domain: LLF for dt (|u| + c) / dx <= 1, HLLE and
+//   HLLC for the condition in two_wave_flux.hpp.
 // - A state outside the EOS domain stops the run; it is never repaired.
 //
 // Valid input: rho > 0 and rho (e - energy_offset) > stiffening_pressure in
@@ -216,7 +218,7 @@ int evaluate_rhs(ParameterLookup const &lookup, MaterialViews const &views,
 // Limitations
 // - Second order for smooth flow. With PLM the domain is not guaranteed, so
 //   strong shocks and rarefactions into near-vacuum can stop the run.
-// - Both fluxes smear contacts, even at rest. One material; 1D and 2D on CPU.
+// - HLLE and LLF smear contacts, even at rest. One material; 1D and 2D on CPU.
 pyquokka::plugin::Plugin plugin_definition() {
   using namespace pyquokka::plugin;
 
@@ -248,11 +250,10 @@ pyquokka::plugin::Plugin plugin_definition() {
 
   Plugin plugin("org.pyquokka.hydro.material", "0.1.0");
   // One operator per interface flux; they differ in nothing else.
-  auto const add_operator = [&](char const *id, char const *task,
+  auto const add_operator = [&](std::string const &id, char const *task,
                                 auto solver) {
     plugin
-        .add(Component::operator_component(
-            id))
+        .add(Component::operator_component(id))
         .field(density)
         .field(momentum)
         .field(total_energy)
@@ -289,10 +290,10 @@ pyquokka::plugin::Plugin plugin_definition() {
         .expose_field("momentum", momentum)
         .expose_field("total_energy", total_energy);
   };
-  add_operator("org.pyquokka.hydro.material:stiffened_gas", "StiffenedGasHlleFlux",
-               pyquokka::hydro::Hlle{});
-  add_operator("org.pyquokka.hydro.material:stiffened_gas_llf", "StiffenedGasLlfFlux",
-               pyquokka::hydro::Llf{});
+  std::string const name = "org.pyquokka.hydro.material:stiffened_gas";
+  add_operator(name, "StiffenedGasHlleFlux", pyquokka::hydro::Hlle{});
+  add_operator(name + "_llf", "StiffenedGasLlfFlux", pyquokka::hydro::Llf{});
+  add_operator(name + "_hllc", "StiffenedGasHllcFlux", pyquokka::hydro::Hllc{});
   return plugin;
 }
 
