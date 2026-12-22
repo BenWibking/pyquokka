@@ -50,3 +50,17 @@ those tests exist and pass. See "Testing physics operators" in
 - Report the dimensions, MPI ranks, and AMR cases actually tested and any
   gaps. Call out changes to the canonical Execution Plan or restart identity;
   even comments in compiled plugin sources affect the build identity.
+
+### Temporary files
+
+Each `nix develop` creates a new `/tmp/nix-shell.*` folder and never removes it. Runs
+write many small plotfiles, so repeated runs can fill the disk.
+
+- Run several commands in one `nix develop` shell instead of opening one for each.
+- Keep pytest's `tmp_path_retention_policy = "failed"`. Do not use `none`: test
+  processes that share a temporary folder then delete each other's output.
+- In scripts that run simulations outside pytest, write to one temporary folder and
+  delete it on exit, for example with `trap`. Delete copies of the build tree too.
+- Save plotfiles only as often as a test needs them.
+- Check free space before long or parallel runs. If the disk fills, discard the
+  results and rerun. Delete only folders that you created, or ask first.
