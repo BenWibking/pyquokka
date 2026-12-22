@@ -29,7 +29,7 @@
   - [ADR 0006: Raise fatal runtime errors on single-rank Python runs](adr/0006-raise-fatal-errors-on-single-rank-runs.md)
   - [ADR 0007: Bounded loop combinators for opaque cell and face tokens](adr/0007-bounded-loop-combinators.md)
   - [ADR 0008: No positional indexing in user-authored code](adr/0008-no-positional-indexing-in-user-code.md)
-  - [ADR 0010: Runtime-cardinality effect completeness with indexed family combinators](adr/0010-runtime-cardinality-effect-completeness.md)
+  - [ADR 0008: Runtime-cardinality effect completeness with indexed family combinators](adr/0008-runtime-cardinality-effect-completeness.md)
 
 # Design Proposals
 
