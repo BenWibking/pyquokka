@@ -35,6 +35,9 @@ sdist.include = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+# Runs write many plotfiles, and every `nix develop` has a new temporary folder that
+# neither Nix nor pytest cleans up. Keep only the output of tests that fail.
+tmp_path_retention_policy = "failed"
 markers = [
   "amrex: executes tests against the native AMReX runtime",
   "mpi: requires execution under MPI",
