@@ -203,6 +203,24 @@ struct InvocationAccess {
 #endif
   }
 
+  template <typename QuantityT, typename Tag, pyquokka::Stencil S>
+  [[nodiscard]] static pyquokka::FamilyReadView<QuantityT, Tag, S>
+  read_family_as(OperatorInvocation const &invocation, Field const &field) {
+    return pyquokka::detail::FamilyAccess::make<
+        pyquokka::FamilyReadView<QuantityT, Tag, S>>(invocation.read(field));
+  }
+
+  template <typename QuantityT, typename Tag>
+  [[nodiscard]] static pyquokka::FamilyDirectionalFluxView<QuantityT, Tag>
+  directional_flux_family_as(OperatorInvocation const &invocation,
+                             Field const &field) {
+    amrex::Array<pyquokka::RealFaceFluxView, AMREX_SPACEDIM> const views{
+        AMREX_D_DECL(invocation.flux(field, 0), invocation.flux(field, 1),
+                     invocation.flux(field, 2))};
+    return pyquokka::detail::FamilyAccess::make<
+        pyquokka::FamilyDirectionalFluxView<QuantityT, Tag>>(views);
+  }
+
   template <typename QuantityT>
   [[nodiscard]] static pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>
   source_as(OperatorInvocation const &invocation, Field const &field) {

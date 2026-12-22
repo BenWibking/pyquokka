@@ -1,5 +1,6 @@
 // ABOUTME: Canonical kernel pairs comparing raw amrex::Real / Array4 vs.
 // ABOUTME: nominal Quantity and typed view wrappers under -O2 optimization.
+#include <pyquokka/family.hpp>
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/resolved_view.hpp>
 
@@ -141,6 +142,56 @@ extern "C" void typed_scratch_kernel(UpwindState state) noexcept {
                 2.0 * state.at(cell).raw());
           });
   consume_scratch_view(scratch.view<0>());
+}
+
+// Both family kernels do the work of one face: sum over the members, then
+// store one flux per member. The member count is a run-time value in both. The
+// loop over faces is left out because the flux_view pair already covers it.
+extern "C" void raw_family_kernel(int i, int j, int k,
+                                  amrex::Array4<amrex::Real const> state,
+                                  amrex::Array4<amrex::Real> flux,
+                                  amrex::Real speed, int count) noexcept {
+  amrex::Real total = 0.0;
+  for (int n = 0; n < count; ++n) {
+    total += state(i - 1, j, k, n);
+  }
+  for (int n = 0; n < count; ++n) {
+    flux(i, j, k, n) = speed * total * state(i - 1, j, k, n);
+  }
+}
+
+namespace {
+struct Species {
+  static constexpr char const *name = "species";
+};
+struct Total {
+  amrex::Real value = 0.0;
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Total &
+  operator+=(Total const &other) noexcept {
+    value += other.value;
+    return *this;
+  }
+};
+} // namespace
+
+extern "C" void typed_family_kernel(
+    pyquokka::LoopFace<pyquokka::Axis::x> face,
+    pyquokka::FamilyReadView<pyquokka::hydro::Density, Species,
+                             pyquokka::Stencil::isotropic(1, AMREX_SPACEDIM)>
+        state,
+    pyquokka::FamilyFaceFluxView<pyquokka::hydro::Density, Species,
+                                 pyquokka::Axis::x>
+        flux,
+    amrex::Real speed) noexcept {
+  using Member = pyquokka::FamilyIndex<Species>;
+  auto const total =
+      pyquokka::fold_family<Total>(state.members(), [&](Member n) noexcept {
+        return Total{state.neighbor<-1>(face, n).raw()};
+      });
+  pyquokka::fill_family_flux(flux, face, [&](Member n) noexcept {
+    return pyquokka::FluxOf<pyquokka::hydro::Density>::from_raw(
+        speed * total.value * state.neighbor<-1>(face, n).raw());
+  });
 }
 
 extern "C" void typed_flux_view_kernel(UpwindState state, XDensityFlux flux,

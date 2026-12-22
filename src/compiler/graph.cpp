@@ -12,6 +12,7 @@ namespace pyquokka::compiler {
 CompiledPlan compile(CompileInput const &unresolved) {
   auto input = unresolved;
   for (auto &instance : input.components) {
+    detail::resolve_families(instance);
     detail::resolve_interpolation(instance);
   }
   auto const validated = detail::validate_contracts(input);

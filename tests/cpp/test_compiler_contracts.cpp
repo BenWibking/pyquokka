@@ -307,7 +307,7 @@ int main() {
     contract.fields.push_back(energy);
     contract.owns.push_back(semantic.id);
     contract.provides.push_back("field:" + semantic.id);
-    contract.parameters["offset"] = {"real", Value(-5.0), std::nullopt};
+    contract.parameters["offset"] = {"real", Value(-5.0), std::nullopt, ""};
     input.initial_conditions.emplace(semantic.id, "test.initialize");
     return input;
   };
@@ -345,7 +345,8 @@ int main() {
   expect_contract_failure(std::move(steerable), "is steerable");
   auto wrong_count = carried_input();
   wrong_count.components[0].contract.parameters["offset"] = {
-      "real_vector", Value(Value::Array{Value(1.0), Value(2.0)}), std::nullopt};
+      "real_vector", Value(Value::Array{Value(1.0), Value(2.0)}), std::nullopt,
+      ""};
   expect_contract_failure(std::move(wrong_count),
                           "has 2 values for 1 carrier components");
 

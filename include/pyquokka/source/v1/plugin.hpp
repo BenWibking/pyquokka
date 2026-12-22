@@ -225,11 +225,42 @@ template <typename QuantityT, Stencil S = Stencil{}> struct ReadBinding {
   static constexpr Stencil stencil = S;
   Field field;
 
+  [[nodiscard]] static auto bind(OperatorInvocation const &invocation,
+                                 Field const &bound) {
+    return detail::InvocationAccess::read_as<QuantityT, S>(invocation, bound);
+  }
+
   explicit ReadBinding(Field f) : field(std::move(f)) {
-    if (field.components() != QuantityT::components) {
+    if (!field.family().empty() ||
+        field.components() != QuantityT::components) {
       throw std::invalid_argument("typed read field component count mismatch: " +
                                   field.id());
     }
+  }
+};
+
+// Binds a family Field; see `read_family` and `flux_family`.
+inline void require_family(Field const &field, std::string_view name) {
+  if (field.family() != name) {
+    throw std::invalid_argument("field " + field.id() +
+                                " is not declared with members of family " +
+                                std::string(name));
+  }
+}
+
+template <typename QuantityT, typename Tag, Stencil S = Stencil{}>
+struct FamilyReadBinding {
+  static constexpr Stencil stencil = S;
+  Field field;
+
+  [[nodiscard]] static auto bind(OperatorInvocation const &invocation,
+                                 Field const &bound) {
+    return detail::InvocationAccess::read_family_as<QuantityT, Tag, S>(
+        invocation, bound);
+  }
+
+  explicit FamilyReadBinding(Field f) : field(std::move(f)) {
+    require_family(field, Tag::name);
   }
 };
 
@@ -237,26 +268,57 @@ namespace detail {
 template <typename T> struct is_read_binding : std::false_type {};
 template <typename Q, Stencil S>
 struct is_read_binding<ReadBinding<Q, S>> : std::true_type {};
+template <typename Q, typename Tag, Stencil S>
+struct is_read_binding<FamilyReadBinding<Q, Tag, S>> : std::true_type {};
 } // namespace detail
 
 template <typename QuantityT> struct FluxBinding {
   using quantity_type = QuantityT;
   Field field;
 
+  [[nodiscard]] static auto bind(OperatorInvocation const &invocation,
+                                 Field const &bound) {
+    return detail::InvocationAccess::directional_flux_as<QuantityT>(invocation,
+                                                                    bound);
+  }
+
   explicit FluxBinding(Field f) : field(std::move(f)) {
-    if (field.components() != QuantityT::components) {
+    if (!field.family().empty() ||
+        field.components() != QuantityT::components) {
       throw std::invalid_argument("typed flux field component count mismatch: " +
                                   field.id());
     }
   }
 };
 
+template <typename QuantityT, typename Tag> struct FamilyFluxBinding {
+  Field field;
+
+  [[nodiscard]] static auto bind(OperatorInvocation const &invocation,
+                                 Field const &bound) {
+    return detail::InvocationAccess::directional_flux_family_as<QuantityT, Tag>(
+        invocation, bound);
+  }
+
+  explicit FamilyFluxBinding(Field f) : field(std::move(f)) {
+    require_family(field, Tag::name);
+  }
+};
+
+namespace detail {
+template <typename T> struct is_flux_binding : std::false_type {};
+template <typename Q> struct is_flux_binding<FluxBinding<Q>> : std::true_type {};
+template <typename Q, typename Tag>
+struct is_flux_binding<FamilyFluxBinding<Q, Tag>> : std::true_type {};
+} // namespace detail
+
 template <typename QuantityT> struct SourceBinding {
   using quantity_type = QuantityT;
   Field field;
 
   explicit SourceBinding(Field f) : field(std::move(f)) {
-    if (field.components() != QuantityT::components) {
+    if (!field.family().empty() ||
+        field.components() != QuantityT::components) {
       throw std::invalid_argument(
           "typed source field component count mismatch: " + field.id());
     }
@@ -266,6 +328,17 @@ template <typename QuantityT> struct SourceBinding {
 template <typename QuantityT, Stencil S = Stencil{}>
 [[nodiscard]] ReadBinding<QuantityT, S> read_field(Field field) {
   return ReadBinding<QuantityT, S>(std::move(field));
+}
+
+// `read_field` and `flux_field` for a Field declared with `members<Tag>()`.
+template <typename QuantityT, typename Tag, Stencil S = Stencil{}>
+[[nodiscard]] FamilyReadBinding<QuantityT, Tag, S> read_family(Field field) {
+  return FamilyReadBinding<QuantityT, Tag, S>(std::move(field));
+}
+
+template <typename QuantityT, typename Tag>
+[[nodiscard]] FamilyFluxBinding<QuantityT, Tag> flux_family(Field field) {
+  return FamilyFluxBinding<QuantityT, Tag>(std::move(field));
 }
 
 template <typename QuantityT>
@@ -311,7 +384,8 @@ public:
     static_assert(std::is_same_v<ReadViews, NoViews>,
                   "reads<Views>(...) may only be declared once per task");
     static_assert((detail::is_read_binding<Bindings>::value && ...),
-                  "reads<Views>(...) takes read_field<Q, S>(field) bindings");
+                  "reads<Views>(...) takes read_field<Q, S>(field) or "
+                  "read_family<Q, Tag, S>(field) bindings");
     Task updated = std::move(task_);
     (updated.reads(bindings.field.resource(), Bindings::stencil), ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
@@ -320,9 +394,7 @@ public:
             OperatorInvocation const &invocation) -> NewReadViews {
       return std::apply(
           [&](auto const &...bound_fields) -> NewReadViews {
-            return NewReadViews{detail::InvocationAccess::read_as<
-                typename Bindings::quantity_type, Bindings::stencil>(
-                invocation, bound_fields)...};
+            return NewReadViews{Bindings::bind(invocation, bound_fields)...};
           },
           fields);
     };
@@ -331,9 +403,12 @@ public:
         std::move(bind_sources_));
   }
 
-  template <typename NewFluxViews, typename... Qs>
+  template <typename NewFluxViews, typename... Bindings>
   [[nodiscard]] TypedTaskBuilder<ReadViews, NewFluxViews, SourceViews>
-  contributes_flux(FluxBinding<Qs>... bindings) && {
+  contributes_flux(Bindings... bindings) && {
+    static_assert((detail::is_flux_binding<Bindings>::value && ...),
+                  "contributes_flux<Views>(...) takes flux_field<Q>(field) or "
+                  "flux_family<Q, Tag>(field) bindings");
     static_assert(
         std::is_same_v<FluxViews, NoViews>,
         "contributes_flux<Views>(...) may only be declared once per task");
@@ -345,8 +420,7 @@ public:
             OperatorInvocation const &invocation) -> NewFluxViews {
       return std::apply(
           [&](auto const &...bound_fields) -> NewFluxViews {
-            return NewFluxViews{detail::InvocationAccess::directional_flux_as<Qs>(
-                invocation, bound_fields)...};
+            return NewFluxViews{Bindings::bind(invocation, bound_fields)...};
           },
           fields);
     };

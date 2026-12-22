@@ -112,6 +112,7 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
                              semantic.evolution_value(),
                              field.checkpoint_policy_value(),
                              field.amr_policy_value(),
+                             field.family(),
                              field.interpolation_carrier(),
                              field.interpolation_coefficient(),
                              {}});
@@ -147,7 +148,8 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
             parameter_default(parameter),
             parameter.mutable_at_value().empty()
                 ? std::nullopt
-                : std::optional<std::string>(parameter.mutable_at_value())});
+                : std::optional<std::string>(parameter.mutable_at_value()),
+            parameter.family()});
   }
   for (auto const &exposed : component.exposed_fields()) {
     result.exposed_fields.emplace(exposed.name, exposed.semantic_type_id);

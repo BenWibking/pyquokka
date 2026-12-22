@@ -99,8 +99,47 @@ material EOS path.
   nothing is floored.
 - **Current limitations:** One material. Strong shocks and rarefactions into
   near-vacuum can stop the run, because limiting density and energy separately
-  can leave the valid domain and there is no first-order fallback. LLF smears
-  contacts more than HLLC.
+  can leave the valid domain and there is no first-order fallback. LLF smears contacts more than HLLC.
+
+### `org.pyquokka.hydro.material_mixture:stiffened_gas_llf`
+
+Euler hydrodynamics for any number of stiffened gases that share one velocity,
+pressure and temperature in each cell. The number of materials is the length of
+the parameter lists in the case file; changing it needs no rebuild:
+
+```python
+hydro = simulation.add(
+    "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
+    gamma=[1.4, 4.4],
+    stiffening_pressure=[0.0, 6.0],
+    energy_offset=[0.0, -20.0],
+    specific_heat=[2.0, 0.7],
+)
+```
+
+- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Stencil footprint:** `[-2, 2]` (2 ghost cells).
+- **Exposed Fields:** `.partial_densities` (one component per material, in list
+  order: mass of that material per total cell volume), `.momentum` and
+  `.total_energy`. There is no separate bulk density; it is the sum. With one
+  material, `.partial_densities` is a scalar Field.
+- **Parameters:** `gamma`, `stiffening_pressure`, `energy_offset` and
+  `specific_heat` are lists of equal, nonzero length and are not steerable.
+  `specific_heat` (at constant volume, positive) sets how materials share heat.
+  `cfl` is as above.
+- **Valid states:** every partial density is non-negative, their sum is
+  positive, and the thermal energy per volume exceeds the smallest
+  `stiffening_pressure` among the materials present. Anything else stops the
+  run; nothing is floored.
+- **Guarantees:** each material's mass is conserved to roundoff, and a contact
+  between two materials at equal pressure, temperature and velocity stays so to
+  roundoff.
+- **Current limitations:** Those of the single-material operator. In addition,
+  materials in one cell share a temperature at once, so a moving contact between
+  materials at different temperatures is heated artificially; a pure cell of a
+  stiff material beside a softer one can leave the valid domain; and where three
+  or more materials meet, pressure is uniform only to truncation error. A
+  checkpoint can be restarted only with the same materials in the same order.
 
 ## Time integrators
 

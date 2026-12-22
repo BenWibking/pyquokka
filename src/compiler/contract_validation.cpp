@@ -257,6 +257,54 @@ std::string semantic_type_id_from_resource(std::string resource) {
   return resource;
 }
 
+void resolve_families(ComponentInstance &instance) {
+  struct Extent {
+    std::string parameter;
+    int members = 0;
+  };
+  std::map<std::string, Extent> extents;
+  for (auto const &[name, policy] : instance.contract.parameters) {
+    if (policy.family.empty()) {
+      continue;
+    }
+    auto const value = parameter_value(instance, name);
+    auto const *items = std::get_if<Value::Array>(&value.storage);
+    if (items == nullptr || items->empty()) {
+      throw ContractFailure(instance.instance_id + "." + name +
+                            " must be a non-empty list with one value per "
+                            "member of " +
+                            policy.family);
+    }
+    int const members = static_cast<int>(items->size());
+    auto const [found, inserted] =
+        extents.try_emplace(policy.family, Extent{name, members});
+    if (!inserted && found->second.members != members) {
+      throw ContractFailure(
+          instance.instance_id + " parameters disagree on the number of " +
+          policy.family + ": " + found->second.parameter + " has " +
+          std::to_string(found->second.members) + ", " + name + " has " +
+          std::to_string(members));
+    }
+  }
+  for (auto &field : instance.contract.fields) {
+    if (field.family.empty()) {
+      continue;
+    }
+    auto const extent = extents.find(field.family);
+    if (extent == extents.end()) {
+      throw ContractFailure("field " + field.semantic_type_id +
+                            " has no parameter that sets the number of " +
+                            field.family);
+    }
+    field.components = extent->second.members;
+    for (auto &semantic : instance.contract.semantic_types) {
+      if (semantic.id == field.semantic_type_id) {
+        semantic.shape = {extent->second.members};
+      }
+    }
+  }
+}
+
 void resolve_interpolation(ComponentInstance &instance) {
   auto &fields = instance.contract.fields;
   for (auto &field : fields) {

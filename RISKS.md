@@ -94,9 +94,10 @@ with the wrong wave speed conserves mass and keeps a uniform state uniform.
 Agents optimize for passing the test suite. If the suite does not measure
 accuracy, agents will not deliver it.
 
-The stiffened-gas operator (`plugins/hydro_material.cpp`) is the exception:
-`tests/test_material_hydro.py` measures second-order convergence to an exact
-nonlinear simple wave.
+The stiffened-gas operators (`plugins/hydro_material.cpp` and
+`plugins/hydro_material_mixture.cpp`) are the exception:
+`tests/test_material_hydro.py` and `tests/test_mixture_hydro.py` measure
+second-order convergence to exact nonlinear simple waves.
 
 Mitigations: add convergence-order tests on smooth problems (the acoustic
 wave, advection of a sine, manufactured solutions). Add Riemann-problem tests

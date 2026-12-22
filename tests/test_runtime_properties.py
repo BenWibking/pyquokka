@@ -418,6 +418,138 @@ def test_energy_offset_does_not_change_an_amr_run(seed, offset) -> None:
 
 
 # ---------------------------------------------------------------------------
+# N-material hydro
+# ---------------------------------------------------------------------------
+
+
+@st.composite
+def mixture_cases(draw):
+    """Random mixtures with every material present in every cell.
+
+    Then the softest material is the same everywhere, so each first
+    reconstructed face is in the EOS domain, by the operator's own guarantee.
+    """
+    rng = np.random.default_rng(draw(seeds))
+    count = draw(st.sampled_from([1, 2, 3, 5]))
+    decades = draw(st.floats(0.0, 0.5))
+    mach = 10.0 ** draw(st.floats(-3.0, 0.5))
+    shape = (CELLS, CELLS)
+    gamma = rng.uniform(1.1, 4.4, count)
+    stiffening = rng.uniform(0.0, 5.0, count)
+    offset = draw(st.sampled_from([0.0, 10.0])) * rng.uniform(-1.0, 1.0, count)
+    heat = rng.uniform(0.3, 3.0, count)
+    fractions = 10.0 ** (decades * rng.uniform(-1.0, 1.0, (*shape, count)))
+    fractions /= fractions.sum(axis=-1, keepdims=True)
+    pressure = 10.0 ** (decades * rng.uniform(-1.0, 1.0, (*shape, 1)))
+    temperature = 10.0 ** (decades * rng.uniform(-1.0, 1.0, (*shape, 1)))
+    total = pressure + stiffening
+    partial = fractions * total / ((gamma - 1.0) * heat * temperature)
+    density = partial.sum(axis=-1)
+    # An upper bound on the mixture sound speed.
+    sound = np.sqrt((gamma * total).max(axis=-1) / density)
+    velocity = mach * sound[..., None] * rng.uniform(-1.0, 1.0, (*shape, 3))
+    energy = (
+        fractions * (pressure + gamma * stiffening) / (gamma - 1.0) + partial * offset
+    ).sum(axis=-1) + 0.5 * density * (velocity**2).sum(axis=-1)
+    signal = np.linalg.norm(velocity, axis=-1) + sound
+    return dict(
+        parameters=dict(
+            gamma=gamma.tolist(),
+            stiffening_pressure=stiffening.tolist(),
+            energy_offset=offset.tolist(),
+            specific_heat=heat.tolist(),
+            cfl=CFL,
+        ),
+        partial=partial,
+        momentum=density[..., None] * velocity,
+        energy=energy,
+        mach=mach,
+        stop_time=0.5 * CFL / CELLS / signal.max(),
+        scales=(
+            density.max(),
+            (density * signal).max(),
+            (np.abs(energy) + density * np.abs(offset).max() + total.max(axis=-1)).max(),
+        ),
+    )
+
+
+def run_mixture(case, *, transpose=False, **options):
+    """Final (rho_1 .. rho_N, mx, my, mz, E), or None if the operator stopped."""
+    partial, momentum, energy = (case[k] for k in ("partial", "momentum", "energy"))
+    if transpose:
+        partial = partial.transpose(1, 0, 2)
+        momentum = momentum.transpose(1, 0, 2)[..., [1, 0, 2]]
+        energy = energy.T
+    count = partial.shape[-1]
+    if count == 1:
+        partial = partial[..., 0]
+
+    def configure(simulation):
+        hydro = simulation.add(
+            "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
+            **case["parameters"],
+        )
+        simulation.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        def initialize(field, values):
+            @simulation.initial_condition(field)
+            def fill(ctx):
+                for block in ctx.blocks():
+                    block.array[...] = coarse_lookup(values, block)
+
+        initialize(hydro.partial_densities, partial)
+        initialize(hydro.momentum, momentum)
+        initialize(hydro.total_energy, energy)
+
+    try:
+        data = run_once(configure, stop_time=case["stop_time"], **options)
+    except FatalRuntimeError as error:
+        assert "outside the EOS domain" in str(error)
+        assert case["mach"] > 0.3, "a gentle flow must not leave the EOS domain"
+        return None
+    names = [
+        *sorted(n for n in data if "partial_density" in n),
+        *sorted(n for n in data if "momentum_density" in n),
+        *(n for n in data if "total_energy" in n),
+    ]
+    assert len(names) == count + 4
+    return [data[name] for name in names]
+
+
+@runtime_settings
+@given(case=mixture_cases(), max_grid_size=grid_sizes, max_level=levels)
+def test_mixture_is_transpose_equivariant(case, max_grid_size, max_level) -> None:
+    options = dict(max_level=max_level, max_grid_size=max_grid_size)
+    original = run_mixture(case, **options)
+    transposed = run_mixture(case, transpose=True, **options)
+    assert (original is None) == (transposed is None)
+    if original is None:
+        return
+    count = case["partial"].shape[-1]
+    mass, momentum, energy = case["scales"]
+    scales = [[s] * (max_level + 1) for s in [mass] * count + [momentum] * 3 + [energy]]
+    rtol = 0.0 if max_level == 0 else 64.0 * EPS
+    assert_transposed(
+        original, transposed, swap=(count, count + 1), rtol=rtol, scales=scales
+    )
+
+
+@runtime_settings
+@given(case=mixture_cases(), sizes=st.permutations([4, 8, 16]), max_level=levels)
+def test_mixture_is_independent_of_box_decomposition(case, sizes, max_level) -> None:
+    first, second = (
+        run_mixture(case, max_level=max_level, max_grid_size=size)
+        for size in sizes[:2]
+    )
+    assert (first is None) == (second is None)
+    if first is None:
+        return
+    for left_levels, right_levels in zip(first, second):
+        for left, right in zip(left_levels, right_levels):
+            np.testing.assert_array_equal(left, right)
+
+
+# ---------------------------------------------------------------------------
 # Scalar advection
 # ---------------------------------------------------------------------------
 
