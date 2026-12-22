@@ -85,6 +85,11 @@ from Quokka's material EOS path.
 local Lax-Friedrichs (LLF) flux, which smears shocks more. Use it to compare with
 Quokka's material EOS runs.
 
+`org.pyquokka.hydro.material:stiffened_gas_hllc` is the same operator with the HLLC
+flux. It keeps contacts and shear layers at rest sharp, but adds less dissipation,
+so strong shocks are more likely to stop the run, and shocks along the grid can grow
+carbuncles in 2D.
+
 - **Supported dimensions:** 1D, 2D (CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
 - **Exposed Fields:** `.density`, `.momentum` and `.total_energy`, with the same
@@ -104,7 +109,7 @@ Quokka's material EOS runs.
 - **Current limitations:** One material. Strong shocks and rarefactions into
   near-vacuum can stop the run, because limiting density and energy separately
   can leave the valid domain and there is no first-order
-  fallback. HLLE and LLF both smear contacts more than HLLC, even at rest.
+  fallback. HLLE and LLF both smear contacts, even at rest; HLLC does not.
 
 ### `org.pyquokka.hydro.material_mixture:stiffened_gas`
 
@@ -112,7 +117,7 @@ Euler hydrodynamics for any number of stiffened gases that share one velocity,
 pressure and temperature in each cell. The number of materials is the length of
 the parameter lists in the case file; changing it needs no rebuild. It uses the HLLE
 flux; `org.pyquokka.hydro.material_mixture:stiffened_gas_llf` is the same operator
-with LLF.
+with LLF, and `org.pyquokka.hydro.material_mixture:stiffened_gas_hllc` with HLLC.
 
 ```python
 hydro = simulation.add(

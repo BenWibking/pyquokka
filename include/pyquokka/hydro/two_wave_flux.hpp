@@ -32,13 +32,38 @@ struct TwoWaveWeights {
     return left * flux_left + right * flux_right -
            dissipation * (state_right - state_left);
   }
+
+  // Flux of a density carried with the gas, such as one material's.
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+  carried(amrex::Real state_left, amrex::Real state_right,
+          amrex::Real velocity_left, amrex::Real velocity_right) const noexcept {
+    return flux(state_left * velocity_left, state_right * velocity_right,
+                state_left, state_right);
+  }
+
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
+  euler(PrimitiveState const &l, PrimitiveState const &r,
+        int normal) const noexcept {
+    EulerFlux const fl = physical_flux(l, normal);
+    EulerFlux const fr = physical_flux(r, normal);
+    EulerFlux result{};
+    result.mass = flux(fl.mass, fr.mass, l.density, r.density);
+    for (int component = 0; component < 3; ++component) {
+      result.momentum[component] = flux(
+          fl.momentum[component], fr.momentum[component],
+          l.density * l.velocity[component], r.density * r.velocity[component]);
+    }
+    result.total_energy = flux(fl.total_energy, fr.total_energy,
+                               l.total_energy, r.total_energy);
+    return result;
+  }
 };
 
 // Local Lax-Friedrichs (Rusanov): both waves move at the larger signal speed.
 struct Llf {
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static TwoWaveWeights
-  weights(PrimitiveState const &l, PrimitiveState const &r,
-          amrex::Real /*gruneisen*/, int normal) noexcept {
+  fan(PrimitiveState const &l, PrimitiveState const &r,
+      amrex::Real /*gruneisen*/, int normal) noexcept {
     amrex::Real const speed =
         amrex::max(std::abs(l.velocity[normal]) + l.sound_speed,
                    std::abs(r.velocity[normal]) + r.sound_speed);
@@ -46,13 +71,42 @@ struct Llf {
   }
 };
 
-// HLLE: the outermost of each state's own signal and the Roe average's.
+struct SignalSpeeds {
+  amrex::Real down = 0.0;
+  amrex::Real up = 0.0;
+};
+
+// Outer wave speeds of HLLE and HLLC: the outermost of each state's own signal
+// and the Roe average's. down < up always, because roe_sound > 0.
 //
 // `gruneisen` is dP/d(rho e) at fixed density. The Roe-averaged sound speed is
 //   c^2 = <c^2> + gruneisen / 2 * w_l w_r |u_r - u_l|^2,   w ~ sqrt(rho),
 // which is exact for a stiffened gas and an approximation otherwise. The term
 // in u_r - u_l is Einfeldt's, whose coefficient 1/2 is too small for
 // gamma > 2, as in water.
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE SignalSpeeds
+signal_speeds(PrimitiveState const &l, PrimitiveState const &r,
+              amrex::Real gruneisen, int normal) noexcept {
+  amrex::Real const root_left = std::sqrt(l.density);
+  amrex::Real const root_right = std::sqrt(r.density);
+  amrex::Real const share_left = root_left / (root_left + root_right);
+  amrex::Real const share_right = root_right / (root_left + root_right);
+  amrex::Real const u_left = l.velocity[normal];
+  amrex::Real const u_right = r.velocity[normal];
+  amrex::GpuArray<amrex::Real, 3> const jump{
+      r.velocity[0] - l.velocity[0], r.velocity[1] - l.velocity[1],
+      r.velocity[2] - l.velocity[2]};
+  amrex::Real const roe_velocity = share_left * u_left + share_right * u_right;
+  amrex::Real const roe_sound =
+      std::sqrt(share_left * l.sound_speed * l.sound_speed +
+                share_right * r.sound_speed * r.sound_speed +
+                0.5 * gruneisen * share_left * share_right *
+                    squared_norm(jump));
+  return {amrex::min(u_left - l.sound_speed, roe_velocity - roe_sound),
+          amrex::max(u_right + r.sound_speed, roe_velocity + roe_sound)};
+}
+
+// HLLE: the two waves move at `signal_speeds`.
 //
 // Guarantees
 // - One stiffened gas: an isolated shock at rest gives exactly the physical
@@ -65,50 +119,15 @@ struct Llf {
 // Limitation: like LLF, it smears contacts and shear, even at rest.
 struct Hlle {
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static TwoWaveWeights
-  weights(PrimitiveState const &l, PrimitiveState const &r,
-          amrex::Real gruneisen, int normal) noexcept {
-    amrex::Real const root_left = std::sqrt(l.density);
-    amrex::Real const root_right = std::sqrt(r.density);
-    amrex::Real const share_left = root_left / (root_left + root_right);
-    amrex::Real const share_right = root_right / (root_left + root_right);
-    amrex::Real const u_left = l.velocity[normal];
-    amrex::Real const u_right = r.velocity[normal];
-    amrex::GpuArray<amrex::Real, 3> const jump{
-        r.velocity[0] - l.velocity[0], r.velocity[1] - l.velocity[1],
-        r.velocity[2] - l.velocity[2]};
-    amrex::Real const roe_velocity = share_left * u_left + share_right * u_right;
-    amrex::Real const roe_sound =
-        std::sqrt(share_left * l.sound_speed * l.sound_speed +
-                  share_right * r.sound_speed * r.sound_speed +
-                  0.5 * gruneisen * share_left * share_right *
-                      squared_norm(jump));
-    amrex::Real const down = amrex::min(
-        amrex::min(u_left - l.sound_speed, roe_velocity - roe_sound),
-        amrex::Real(0.0));
-    amrex::Real const up = amrex::max(
-        amrex::max(u_right + r.sound_speed, roe_velocity + roe_sound),
-        amrex::Real(0.0));
-    // Never zero: roe_sound > 0, so the Roe signals cannot both be clipped.
+  fan(PrimitiveState const &l, PrimitiveState const &r, amrex::Real gruneisen,
+      int normal) noexcept {
+    SignalSpeeds const signal = signal_speeds(l, r, gruneisen, normal);
+    amrex::Real const down = amrex::min(signal.down, amrex::Real(0.0));
+    amrex::Real const up = amrex::max(signal.up, amrex::Real(0.0));
+    // Never zero: down < up, so they cannot both be clipped.
     amrex::Real const width = up - down;
     return {up / width, -down / width, -up * (down / width)};
   }
 };
-
-[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
-two_wave_flux(TwoWaveWeights const &weights, PrimitiveState const &l,
-              PrimitiveState const &r, int normal) noexcept {
-  EulerFlux const fl = physical_flux(l, normal);
-  EulerFlux const fr = physical_flux(r, normal);
-  EulerFlux result{};
-  result.mass = weights.flux(fl.mass, fr.mass, l.density, r.density);
-  for (int component = 0; component < 3; ++component) {
-    result.momentum[component] = weights.flux(
-        fl.momentum[component], fr.momentum[component],
-        l.density * l.velocity[component], r.density * r.velocity[component]);
-  }
-  result.total_energy = weights.flux(fl.total_energy, fr.total_energy,
-                                     l.total_energy, r.total_energy);
-  return result;
-}
 
 } // namespace pyquokka::hydro
