@@ -103,7 +103,10 @@ resource binding already carry a Field's component count as a run-time integer.
      a family its owner does not declare. Without this check, a two-entry list
      folded over a three-member Field would be read past its end.
    - A component without per-member lists takes the extent from the Field.
-   - Views taken from an untyped Task are not checked.
+   - Untyped view lookups are private to `detail::InvocationAccess`
+     ([ADR 0003](0003-stronger-physics-contracts.md)), so plugins cannot take
+     family views from an untyped Task; only internal `detail::InvocationAccess`
+     callers bypass this check.
 7. **Auditing covers every member.** `PYQUOKKA_AUDIT_CONTRACTS=1` poisons each
    member's output slot and checks that it is finite afterwards.
 
@@ -139,9 +142,12 @@ pyquokka::fill_family_flux(
 - Kernels that need a dense solve across members, such as implicit radiation
   coupling between groups, are not served by decisions 4 and 5. Design that
   with its consumer.
-- The change touches the `pyquokka/source/v1` headers (build identity) and adds
-  resolved extents to the Execution Plan (restart identity). Fixed-shape Fields
-  should serialize as they do now, so existing plans do not change.
+- The change touches public headers under `include/pyquokka/` (adding
+  `include/pyquokka/family.hpp` and updating `pyquokka/source/v1/`, changing
+  the build identity) and records resolved extents in the Execution Plan's
+  existing `components` and `shape` fields (affecting restart identity for
+  family Fields). Fixed-shape Fields serialize as they do now, so existing
+  plans do not change.
 
 ## Verification plan
 
