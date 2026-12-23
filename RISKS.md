@@ -48,8 +48,11 @@ Patterns in the current plugins that should not spread:
   because scratch is not shared between callbacks. An operator with a more
   expensive EOS or a radiation closure should use the same single pass.
 - **Positional indexing.** User-authored code must not index by position
-  (ADR 0008), but `plugins/diagnostic_conserved_mass.cpp` uses raw `(i, j, k,
-  component)` indices. Diagnostics do not yet have a named alternative.
+  (ADR 0008). All five in-tree plugins now avoid positional indexing (including
+  `plugins/diagnostic_conserved_mass.cpp`, which uses `for_each_level`,
+  `read_scalar`, and `reduce_uncovered`), though loop tokens (`i()`, `j()`,
+  `k()`) and `geometry.hpp` (`operator[]`, `LevelGeometry::dx()`) still expose
+  raw integer accessors.
 - **NaN as an error channel.** `hllc_flux` returns a NaN flux for an
   inadmissible state. Under debug/opt-in contract auditing
   (`PYQUOKKA_AUDIT_CONTRACTS=1`) the runtime aborts on non-finite flux output,

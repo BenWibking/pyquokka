@@ -64,6 +64,10 @@ NO_MATCHING_STORE_DIAGNOSTICS = (
     "no matching function",
     "too many arguments",
 )
+NO_MEMBER_DIAGNOSTICS = (
+    "no member named",
+    "has no member named",
+)
 
 # case macro -> tuple of (all_required_substrings, any_of_substrings)
 # When any_of_substrings is empty, only all_required_substrings are checked.
@@ -124,6 +128,22 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "CASE_CONSTRUCT_CELL_RATE_VIEW": (
         ("CellRateView",),
         PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_DIAGNOSTIC_CELL": (
+        ("DiagnosticCell",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_DIAGNOSTIC_SCALAR_VIEW": (
+        ("DiagnosticScalarView",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_DIAGNOSTIC_LEVEL_BY_POSITION": (
+        ("level",),
+        NO_MEMBER_DIAGNOSTICS,
+    ),
+    "CASE_DIAGNOSTIC_INCLUDED_RAW": (
+        ("included",),
+        NO_MEMBER_DIAGNOSTICS,
     ),
     "CASE_INVALID_SCRATCH_RANGE": ((INVALID_SCRATCH_STENCIL,), ()),
     "CASE_INACTIVE_AXIS_SCRATCH": ((INVALID_SCRATCH_STENCIL,), ()),

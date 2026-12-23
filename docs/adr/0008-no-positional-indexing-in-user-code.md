@@ -38,16 +38,25 @@ replaced them with lookup by quantity type.
    `component_along<A>(vector)` selects a component of a 3-vector, and the Euler
    flux functions take the face normal as a template argument. The consumers are
    both stock operators and the plugin guide's example.
+6. **Diagnostics iterate levels and uncovered cells without raw indices.**
+   `DiagnosticInvocation::for_each_level` visits each `DiagnosticLevel`,
+   `DiagnosticLevel::read_scalar` returns a `DiagnosticScalarView` hiding
+   packed component offsets, and `DiagnosticLevel::reduce_uncovered<ReduceOp>`
+   applies the AMR coverage mask internally and yields an opaque
+   `DiagnosticCell` token. The consumer is `diagnostic_conserved_mass.cpp`.
 
 ## Consequences
 
-The following need new interfaces before the rule can hold:
+All five in-tree plugins comply with the rule. The following public interfaces
+still expose raw integer accessors and need follow-up cleanup before the rule
+is enforced everywhere:
 
-- **Diagnostics.** `diagnostic_conserved_mass.cpp` uses raw `(box, i, j, k,
-  component)` indices, because diagnostics have no typed views or bounded
-  reduction. It also visits levels by index.
 - **Loop tokens.** `i()`, `j()`, and `k()` expose raw indices on cell and face
-  tokens.
+  tokens (`LoopCell`, `LoopFace<A>`, `GrownCell<G>`).
+- **Typed geometry wrappers.** `GlobalCellIndex`, `LocalCellIndex`, and
+  `PhysicalPoint` in `include/pyquokka/source/v1/geometry.hpp` expose
+  `operator[](int axis)`, and `LevelGeometry::dx()` returns `GpuArray` instead
+  of `PerAxis`.
 
-Until those interfaces exist, do not add new uses where a named alternative is
-available.
+Until those interfaces are updated, do not add new uses where a named
+alternative is available.

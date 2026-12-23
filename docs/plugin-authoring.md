@@ -583,10 +583,10 @@ scratch quantity the kernel may return it directly.
   `for_each_cell`, `for_each_face`, and `derive_cells`, which call
   `amrex::ParallelFor` internally, and reduce with `reduce_cells`. Iterate
   coordinate axes with `pyquokka::for_each_axis` rather than
-  `#if AMREX_SPACEDIM` branches. Diagnostics, which do not use these views,
-  reduce locally with AMReX reduction types (`amrex::ReduceOps` /
-  `amrex::ParReduce`); their MPI collectives go through
-  `DiagnosticInvocation`.
+  `#if AMREX_SPACEDIM` branches. Diagnostics visit levels with
+  `invocation.for_each_level(...)` and reduce uncovered cells locally with
+  `level.reduce_uncovered<ReduceOp>(...)` over opaque `DiagnosticCell` tokens;
+  their MPI collectives go through `DiagnosticInvocation`.
 - **No positional indexing:** Name quantities by type and cells and faces by
   loop token. Two kinds of integer are allowed: relative stencil offsets passed
   as template arguments, which the compiler bounds-checks, and the literals
@@ -635,9 +635,12 @@ void expand(pyquokka::plugin::IntegratorContext const &,
 Diagnostic plugins declare `Component::diagnostic_component(...)` with a
 `DiagnosticDefinition` listing result names and any optional opaque POD restart
 state (`load_state<T>()` / `store_state(state)`). Their Task declares
-`Scope::hierarchy` and `.requires_synchronized_hierarchy()` and reads levels,
-coverage masks, and typed level geometry via `DiagnosticInvocation`
-(`invocation.level(i)`, `level.included()`, `level.level_geometry()`).
+`Scope::hierarchy` and `.requires_synchronized_hierarchy()`, visits levels with
+`invocation.for_each_level(...)`, reads scalar fields through
+`level.read_scalar(...)` (`DiagnosticScalarView`), and reduces over uncovered
+cells with `level.reduce_uncovered<ReduceOp>(...)` (which applies the AMR
+coverage mask automatically and yields opaque `DiagnosticCell` tokens) alongside
+`level.level_geometry()`.
 
 A diagnostic computes a rank-local value and hands it to the runtime, which
 owns the MPI collective. Results accept only values produced that way:

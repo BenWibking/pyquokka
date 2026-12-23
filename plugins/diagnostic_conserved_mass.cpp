@@ -1,8 +1,6 @@
 // This prototype is not a canonical style reference.
 // Read RISKS.md and docs/plugin-authoring.md before adapting this code.
 
-#include <AMReX_ParReduce.H>
-
 #include <pyquokka/source/v1/plugin.hpp>
 
 #include <cmath>
@@ -18,27 +16,16 @@ pyquokka::plugin::DiagnosticResults
 evaluate(pyquokka::plugin::DiagnosticInvocation const &invocation,
          pyquokka::plugin::SemanticTypeParameter const &field) {
   amrex::Real local_mass = 0.0;
-  for (std::size_t index = 0; index < invocation.level_count(); ++index) {
-    auto const level = invocation.level(index);
-    auto const values = level.read(field);
-    if (values.components() != 1)
-      amrex::Abort("conserved mass requires a scalar field");
-    auto const data = values.multifab().const_arrays();
-    auto const included = level.included().const_arrays();
-    int const component = values.component_offset();
+  invocation.for_each_level([&](pyquokka::plugin::DiagnosticLevel const &level) {
+    auto const values = level.read_scalar(field);
     local_mass +=
         level.level_geometry().cell_volume() *
-        amrex::ParReduce(amrex::TypeList<amrex::ReduceOpSum>{},
-                         amrex::TypeList<amrex::Real>{}, values.multifab(),
-                         amrex::IntVect(0),
-                         [=] AMREX_GPU_DEVICE(
-                             int box, int i, int j,
-                             int k) noexcept -> amrex::GpuTuple<amrex::Real> {
-                           return {included[box](i, j, k) != 0
-                                       ? data[box](i, j, k, component)
-                                       : 0.0};
-                         });
-  }
+        level.reduce_uncovered<amrex::ReduceOpSum>(
+            [=] AMREX_GPU_DEVICE(
+                pyquokka::plugin::DiagnosticCell cell) noexcept {
+              return values.at(cell);
+            });
+  });
   auto const mass = invocation.reduce_sum(local_mass);
 
   auto state = invocation.load_state<ConservedMassState>();
