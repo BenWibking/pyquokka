@@ -69,7 +69,7 @@ pyquokka::plugin::Plugin definition() {
       .centering(Centering::cell, Sampling::cell_average)
       .persistence(Persistence::checkpointed)
       .evolution(Evolution::conserved);
-  RealVectorParameter<AMREX_SPACEDIM> velocity("velocity", {});
+  PerAxisRealParameter velocity("velocity", {});
   Plugin plugin("org.example.advection", "1.0.0");
   auto &component =
       plugin.add(Component::operator_component("org.example.advection:plm"));

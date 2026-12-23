@@ -28,12 +28,16 @@ replaced them with lookup by quantity type.
    `block.array[..., 0]` on a vector Field. The exception does not cover integer
    variables, or arrays with one entry per simulated dimension such as `dx`:
    those have `AMREX_SPACEDIM` entries, so `[1]` is out of bounds in 1D.
+   Non-axis `RealVectorParameter<N>` lookups (which return
+   `std::array<amrex::Real, N>`, for example per-level parameters or other
+   user-specified vectors) are also allowed to use positional indexing; use
+   `PerAxisRealParameter` for per-axis values.
 4. **New interfaces must not require positional indexing.** If user code cannot
    be written without it, that is a gap in the interface: fix the interface
    instead of adding an exception. Framework internals may index by position.
 5. **Per-axis values are read by axis.** `PerAxis<T, N>` holds one value per axis
    and offers only `along<A>()`, which does not compile for an axis without a
-   value. `RealVectorParameter` lookups and the `dx`, `periodic`, `lower_bound`,
+   value. `PerAxisRealParameter` lookups and the `dx`, `periodic`, `lower_bound`,
    and `upper_bound` members of `TaskContext` return it.
    `component_along<A>(vector)` selects a component of a 3-vector, and the Euler
    flux functions take the face normal as a template argument. The consumers are

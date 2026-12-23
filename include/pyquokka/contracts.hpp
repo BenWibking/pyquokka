@@ -115,10 +115,14 @@ struct Stencil {
   }
 
   // Reach of `radius` cells either way along one axis and none across it.
+  // An out-of-range axis produces an invalid stencil so valid_for_dimension
+  // rejects it instead of silently falling back to a zero stencil.
   static constexpr Stencil along(int axis, int radius) noexcept {
     Stencil result{};
     if (axis >= 0 && axis < 3) {
       result.axes[static_cast<std::size_t>(axis)] = {-radius, radius};
+    } else {
+      result.axes[0] = {1, -1};
     }
     return result;
   }

@@ -49,6 +49,7 @@ INVALID_SCRATCH_STENCIL = (
 HLLC_AXIS = "hllc_flux needs a normal along a simulated axis"
 PHYSICAL_FLUX_AXIS = "physical_flux needs a normal in {x, y, z}"
 COMPONENT_ALONG_AXIS = "component_along<A> needs an axis in {x, y, z}"
+ALONG_AXIS = "CellReadView::along<A, offset> needs a simulated axis"
 CONVERSION_DIAGNOSTICS = (
     "no viable conversion",
     "cannot initialize",
@@ -77,7 +78,11 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "CASE_CELL_TRANSVERSE": ((OFFSET,), ()),
     "CASE_CELL_Z": ((OFFSET,), ()),
     "CASE_ALONG_ABOVE": ((OFFSET,), ()),
-    "CASE_ALONG_OTHER_AXIS": ((OFFSET,), ()),
+    "CASE_ALONG_OTHER_AXIS": ((), (OFFSET, ALONG_AXIS)),
+    "CASE_ALONG_INACTIVE_AXIS": ((ALONG_AXIS,), ()),
+    "CASE_ALONG_NEGATIVE_AXIS": ((ALONG_AXIS,), ()),
+    "CASE_GROWN_ALONG_NEGATIVE_AXIS": ((ALONG_AXIS,), ()),
+    "CASE_INVALID_AXIS_STENCIL": ((INVALID_STENCIL,), ()),
     "CASE_FACE_BELOW": ((FACE_OFFSET,), ()),
     "CASE_FACE_ABOVE": ((FACE_OFFSET,), ()),
     "CASE_FACE_OTHER_AXIS": ((FACE_OFFSET,), ()),

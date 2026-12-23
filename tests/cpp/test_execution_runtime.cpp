@@ -158,7 +158,7 @@ pyquokka::plugin::Component const &test_operator_component() {
               if (face_flux == nullptr || !face_flux->ok()) {
                 return 1;
               }
-              amrex::Real const speed = invocation.get(velocity).along<pyquokka::Axis::x>();
+              amrex::Real const speed = invocation.get(velocity)[0];
               auto const old = old_state.array();
               auto const flux = face_flux->array();
               auto const faces = face_flux->region();

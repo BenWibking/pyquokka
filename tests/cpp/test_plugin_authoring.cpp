@@ -261,6 +261,9 @@ static_assert(!pyquokka::Stencil::cells({{1, 2}}).valid_for_dimension(1));
 static_assert(!pyquokka::Stencil::cells({{-2, -1}}).valid_for_dimension(1));
 static_assert(!pyquokka::Stencil::isotropic(1, 2).valid_for_dimension(1));
 static_assert(!pyquokka::Stencil::isotropic(1, 3).valid_for_dimension(2));
+static_assert(!pyquokka::Stencil::along(-1, 1).valid_for_dimension(AMREX_SPACEDIM));
+static_assert(!pyquokka::Stencil::along(3, 1).valid_for_dimension(AMREX_SPACEDIM));
+static_assert(!pyquokka::Stencil::along(-1, 0).valid_for_dimension(AMREX_SPACEDIM));
 static_assert(test_anisotropic_stencil.contains_cell_offset(-2, 0, 0));
 static_assert(test_anisotropic_stencil.contains_cell_offset(2, 0, 0));
 static_assert(!test_anisotropic_stencil.contains_cell_offset(3, 0, 0));
@@ -303,14 +306,15 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
           test_anisotropic_stencil.axis_ghost_width(0),
           test_anisotropic_stencil.axis_ghost_width(1),
           test_anisotropic_stencil.axis_ghost_width(2))));
+  amrex::Box const unit_box = amrex::grow(valid_box, 1);
   amrex::Box const xface_box = amrex::surroundingNodes(valid_box, 0);
 #if AMREX_SPACEDIM >= 2
   amrex::Box const yface_box = amrex::surroundingNodes(valid_box, 1);
 #endif
 
   amrex::FArrayBox rho_fab(cell_box, 1);
-  amrex::FArrayBox mom_fab(cell_box, 3);
-  amrex::FArrayBox etot_fab(cell_box, 1);
+  amrex::FArrayBox mom_fab(unit_box, 3);
+  amrex::FArrayBox etot_fab(valid_box, 1);
   amrex::FArrayBox xflux_fab(xface_box, 1);
 #if AMREX_SPACEDIM >= 2
   amrex::FArrayBox yflux_fab(yface_box, 1);
@@ -346,9 +350,9 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
   std::array<NamedCellReadView, 3> reads{{
       {"density", pyquokka::RealCellReadView(cell_box, rho_fab.const_array(), 1)},
       {"momentum",
-       pyquokka::RealCellReadView(cell_box, mom_fab.const_array(), 3)},
+       pyquokka::RealCellReadView(unit_box, mom_fab.const_array(), 3)},
       {"total_energy",
-       pyquokka::RealCellReadView(cell_box, etot_fab.const_array(), 1)},
+       pyquokka::RealCellReadView(valid_box, etot_fab.const_array(), 1)},
   }};
 #if AMREX_SPACEDIM == 1
   std::array<NamedFaceFluxView, 1> fluxes{{
@@ -463,6 +467,31 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
 
   TaskContext typed_ctx{};
   typed_ctx.task_id = "typed_op";
+  if (failure == "typed_read_box_mismatch") {
+    amrex::FArrayBox bad_etot_fab(cell_box, 1);
+    std::array<NamedCellReadView, 3> bad_reads = reads;
+    bad_reads[2] = {
+        "total_energy",
+        pyquokka::RealCellReadView(cell_box, bad_etot_fab.const_array(), 1)};
+    (void)typed_component.invoke_timestep(bad_reads, typed_ctx, {});
+  }
+  if (failure == "typed_flux_box_mismatch") {
+    amrex::Box const bad_xface_box = amrex::grow(xface_box, 1);
+    amrex::FArrayBox bad_xflux_fab(bad_xface_box, 1);
+    auto bad_fluxes = fluxes;
+    bad_fluxes[0] = {
+        "density",
+        pyquokka::RealFaceFluxView(bad_xface_box, bad_xflux_fab.array(), 1, 0)};
+    (void)typed_component.invoke_rhs(reads, bad_fluxes, sources, typed_ctx, {});
+  }
+  if (failure == "typed_source_box_mismatch") {
+    amrex::FArrayBox bad_rate_fab(unit_box, 1);
+    std::array<NamedCellSourceView, 1> bad_sources{{
+        {"total_energy",
+         pyquokka::RealCellWriteView(unit_box, bad_rate_fab.array(), 1)},
+    }};
+    (void)typed_component.invoke_rhs(reads, fluxes, bad_sources, typed_ctx, {});
+  }
   assert(typed_component.invoke_timestep(reads, typed_ctx, {}) == 0.5);
   assert(typed_component.invoke_rhs(reads, fluxes, sources, typed_ctx, {}) == 0);
   constexpr int j_valid = AMREX_SPACEDIM >= 2 ? 2 : 0;
@@ -676,7 +705,7 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
 
   // Kinetic energy exceeds total energy -> invalid internal energy recovery.
   etot_fab.setVal<amrex::RunOn::Host>(0.5);
-  pyquokka::for_each_cell(rho_view, [&](pyquokka::LoopCell probe) {
+  pyquokka::for_each_cell(etot_view, [&](pyquokka::LoopCell probe) {
     auto const bad_eint = pyquokka::hydro::recover_internal_energy(
         etot_view.at(probe), mom_view.at(probe), rho_view.at(probe));
     assert(!bad_eint.ok());
@@ -781,6 +810,60 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
     assert(std::abs(sum - expected_sum) < 1e-12);
     assert(std::abs(min_val - 2.0) < 1e-12);
     assert(std::abs(max_val - 10.0) < 1e-12);
+
+    // An all-covered level returns the reduction identities without observing
+    // any covered cell values.
+    mask_mf.setVal(0);
+    diag.for_each_level([&](DiagnosticLevel const &level) {
+      auto const scalar = level.read_scalar(target);
+      assert(level.reduce_uncovered<amrex::ReduceOpSum>(
+                 [=] AMREX_GPU_DEVICE(DiagnosticCell cell) noexcept {
+                   return scalar.at(cell);
+                 }) == 0.0);
+      assert(level.reduce_uncovered<amrex::ReduceOpMin>(
+                 [=] AMREX_GPU_DEVICE(DiagnosticCell cell) noexcept {
+                   return scalar.at(cell);
+                 }) == std::numeric_limits<amrex::Real>::max());
+      assert(level.reduce_uncovered<amrex::ReduceOpMax>(
+                 [=] AMREX_GPU_DEVICE(DiagnosticCell cell) noexcept {
+                   return scalar.at(cell);
+                 }) == std::numeric_limits<amrex::Real>::lowest());
+    });
+  }
+
+  // Verify RealVectorParameter<N> supports arbitrary lengths (e.g. per-level
+  // values) and positional indexing, while PerAxisRealParameter returns
+  // PerAxis<Real> indexed by coordinate axis.
+  {
+    RealVectorParameter<4> const per_level("per_level", {1.0, 2.0, 3.0, 4.0});
+    PerAxisRealParameter const axis_vel(
+        "axis_vel", {AMREX_D_DECL(1.5, -2.5, 3.5)});
+    std::array<amrex::Real, 4> const level_vals{10.0, 20.0, 30.0, 40.0};
+    std::array<amrex::Real, AMREX_SPACEDIM> const vel_vals{
+        AMREX_D_DECL(1.5, -2.5, 3.5)};
+    RuntimeParameterValue p0{};
+    p0.name = "per_level";
+    p0.kind = ParameterKind::real_vector;
+    p0.real_vector = level_vals;
+    RuntimeParameterValue p1{};
+    p1.name = "axis_vel";
+    p1.kind = ParameterKind::real_vector;
+    p1.real_vector = vel_vals;
+    std::array<RuntimeParameterValue, 2> const vec_params{p0, p1};
+    ParameterLookup const lookup(vec_params);
+
+    auto const got_levels = lookup.get(per_level);
+    static_assert(std::is_same_v<decltype(got_levels),
+                                 std::array<amrex::Real, 4> const>);
+    assert(got_levels[0] == 10.0 && got_levels[3] == 40.0);
+
+    auto const got_vel = lookup.get(axis_vel);
+    static_assert(std::is_same_v<decltype(got_vel),
+                                 pyquokka::PerAxis<amrex::Real> const>);
+    assert(got_vel.along<pyquokka::Axis::x>() == 1.5);
+#if AMREX_SPACEDIM >= 2
+    assert(got_vel.along<pyquokka::Axis::y>() == -2.5);
+#endif
   }
 }
 

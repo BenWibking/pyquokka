@@ -16,6 +16,7 @@ static_assert(PYQUOKKA_SOURCE_INTERFACE_VERSION == 1,
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -280,17 +281,73 @@ template <typename QuantityT>
 
 struct NoViews {};
 
+namespace detail {
+inline void require_matching_valid_box(std::optional<amrex::Box> &expected,
+                                       amrex::Box const &actual,
+                                       char const *message) {
+  if (!actual.ok() || !actual.cellCentered()) {
+    amrex::Abort(message);
+  }
+  if (!expected) {
+    expected = actual;
+  } else if (*expected != actual) {
+    amrex::Abort(message);
+  }
+}
+
+template <typename QuantityT, pyquokka::Stencil S>
+[[nodiscard]] pyquokka::CellReadView<QuantityT, S>
+bind_checked_read(OperatorInvocation const &invocation, Field const &field,
+                  std::optional<amrex::Box> &expected) {
+  auto view = InvocationAccess::read_as<QuantityT, S>(invocation, field);
+  require_matching_valid_box(expected, view.valid_box(),
+                             "typed read views must share one valid box");
+  return view;
+}
+
+template <typename QuantityT>
+[[nodiscard]] pyquokka::DirectionalFluxView<QuantityT>
+bind_checked_flux(OperatorInvocation const &invocation, Field const &field,
+                  std::optional<amrex::Box> &expected) {
+  auto view =
+      InvocationAccess::directional_flux_as<QuantityT>(invocation, field);
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    constexpr pyquokka::Axis A = axis_tag.value;
+    constexpr int dir = static_cast<int>(A);
+    auto const &region = view.template axis<A>().region();
+    amrex::Box const cells = amrex::enclosedCells(region, dir);
+    require_matching_valid_box(
+        expected, cells, "typed flux views must match the valid box faces");
+    if (region != amrex::surroundingNodes(*expected, dir)) {
+      amrex::Abort("typed flux views must match the valid box faces");
+    }
+  });
+  return view;
+}
+
+template <typename QuantityT>
+[[nodiscard]] pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>
+bind_checked_source(OperatorInvocation const &invocation, Field const &field,
+                    std::optional<amrex::Box> &expected) {
+  auto view = InvocationAccess::source_as<QuantityT>(invocation, field);
+  require_matching_valid_box(expected, view.region(),
+                             "typed source views must match the valid box");
+  return view;
+}
+} // namespace detail
+
 template <typename ReadViews = NoViews, typename FluxViews = NoViews,
           typename SourceViews = NoViews>
 class TypedTaskBuilder {
 public:
-  explicit TypedTaskBuilder(Task task,
-                            std::function<ReadViews(OperatorInvocation const &)>
-                                bind_reads = {},
-                            std::function<FluxViews(OperatorInvocation const &)>
-                                bind_fluxes = {},
-                            std::function<SourceViews(OperatorInvocation const &)>
-                                bind_sources = {})
+  template <typename Views>
+  using ViewBinder =
+      std::function<Views(OperatorInvocation const &,
+                          std::optional<amrex::Box> &)>;
+
+  explicit TypedTaskBuilder(Task task, ViewBinder<ReadViews> bind_reads = {},
+                            ViewBinder<FluxViews> bind_fluxes = {},
+                            ViewBinder<SourceViews> bind_sources = {})
       : task_(std::move(task)), bind_reads_(std::move(bind_reads)),
         bind_fluxes_(std::move(bind_fluxes)),
         bind_sources_(std::move(bind_sources)) {}
@@ -315,14 +372,15 @@ public:
     Task updated = std::move(task_);
     (updated.reads(bindings.field.resource(), Bindings::stencil), ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
-    std::function<NewReadViews(OperatorInvocation const &)> binder =
+    ViewBinder<NewReadViews> binder =
         [fields = std::move(field_tuple)](
-            OperatorInvocation const &invocation) -> NewReadViews {
+            OperatorInvocation const &invocation,
+            std::optional<amrex::Box> &expected_valid_box) -> NewReadViews {
       return std::apply(
           [&](auto const &...bound_fields) -> NewReadViews {
-            return NewReadViews{detail::InvocationAccess::read_as<
+            return NewReadViews{detail::bind_checked_read<
                 typename Bindings::quantity_type, Bindings::stencil>(
-                invocation, bound_fields)...};
+                invocation, bound_fields, expected_valid_box)...};
           },
           fields);
     };
@@ -340,13 +398,14 @@ public:
     Task updated = std::move(task_);
     (updated.contributes_flux({bindings.field.flux()}), ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
-    std::function<NewFluxViews(OperatorInvocation const &)> binder =
+    ViewBinder<NewFluxViews> binder =
         [fields = std::move(field_tuple)](
-            OperatorInvocation const &invocation) -> NewFluxViews {
+            OperatorInvocation const &invocation,
+            std::optional<amrex::Box> &expected_valid_box) -> NewFluxViews {
       return std::apply(
           [&](auto const &...bound_fields) -> NewFluxViews {
-            return NewFluxViews{detail::InvocationAccess::directional_flux_as<Qs>(
-                invocation, bound_fields)...};
+            return NewFluxViews{detail::bind_checked_flux<Qs>(
+                invocation, bound_fields, expected_valid_box)...};
           },
           fields);
     };
@@ -364,13 +423,14 @@ public:
     Task updated = std::move(task_);
     (updated.contributes_source({bindings.field.local_source()}), ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
-    std::function<NewSourceViews(OperatorInvocation const &)> binder =
+    ViewBinder<NewSourceViews> binder =
         [fields = std::move(field_tuple)](
-            OperatorInvocation const &invocation) -> NewSourceViews {
+            OperatorInvocation const &invocation,
+            std::optional<amrex::Box> &expected_valid_box) -> NewSourceViews {
       return std::apply(
           [&](auto const &...bound_fields) -> NewSourceViews {
-            return NewSourceViews{detail::InvocationAccess::source_as<Qs>(
-                invocation, bound_fields)...};
+            return NewSourceViews{detail::bind_checked_source<Qs>(
+                invocation, bound_fields, expected_valid_box)...};
           },
           fields);
     };
@@ -390,7 +450,8 @@ public:
       task_.timestep([callback = std::forward<Fn>(fn),
                       binder = std::move(binder)](
                          OperatorInvocation const &invocation) -> amrex::Real {
-        ReadViews const views = binder(invocation);
+        std::optional<amrex::Box> expected_valid_box;
+        ReadViews const views = binder(invocation, expected_valid_box);
         return callback(invocation.context(), invocation.parameters(), views);
       });
     }
@@ -409,28 +470,37 @@ public:
       constexpr bool has_reads = !std::is_same_v<ReadViews, NoViews>;
       constexpr bool has_fluxes = !std::is_same_v<FluxViews, NoViews>;
       constexpr bool has_sources = !std::is_same_v<SourceViews, NoViews>;
+      std::optional<amrex::Box> expected_valid_box;
       if constexpr (has_reads && has_fluxes && has_sources) {
-        return callback(invocation.context(), invocation.parameters(),
-                        r_binder(invocation), f_binder(invocation),
-                        s_binder(invocation));
+        auto const reads = r_binder(invocation, expected_valid_box);
+        auto const fluxes = f_binder(invocation, expected_valid_box);
+        auto const sources = s_binder(invocation, expected_valid_box);
+        return callback(invocation.context(), invocation.parameters(), reads,
+                        fluxes, sources);
       } else if constexpr (has_reads && has_fluxes) {
-        return callback(invocation.context(), invocation.parameters(),
-                        r_binder(invocation), f_binder(invocation));
+        auto const reads = r_binder(invocation, expected_valid_box);
+        auto const fluxes = f_binder(invocation, expected_valid_box);
+        return callback(invocation.context(), invocation.parameters(), reads,
+                        fluxes);
       } else if constexpr (has_reads && has_sources) {
-        return callback(invocation.context(), invocation.parameters(),
-                        r_binder(invocation), s_binder(invocation));
+        auto const reads = r_binder(invocation, expected_valid_box);
+        auto const sources = s_binder(invocation, expected_valid_box);
+        return callback(invocation.context(), invocation.parameters(), reads,
+                        sources);
       } else if constexpr (has_fluxes && has_sources) {
-        return callback(invocation.context(), invocation.parameters(),
-                        f_binder(invocation), s_binder(invocation));
+        auto const fluxes = f_binder(invocation, expected_valid_box);
+        auto const sources = s_binder(invocation, expected_valid_box);
+        return callback(invocation.context(), invocation.parameters(), fluxes,
+                        sources);
       } else if constexpr (has_reads) {
-        return callback(invocation.context(), invocation.parameters(),
-                        r_binder(invocation));
+        auto const reads = r_binder(invocation, expected_valid_box);
+        return callback(invocation.context(), invocation.parameters(), reads);
       } else if constexpr (has_fluxes) {
-        return callback(invocation.context(), invocation.parameters(),
-                        f_binder(invocation));
+        auto const fluxes = f_binder(invocation, expected_valid_box);
+        return callback(invocation.context(), invocation.parameters(), fluxes);
       } else if constexpr (has_sources) {
-        return callback(invocation.context(), invocation.parameters(),
-                        s_binder(invocation));
+        auto const sources = s_binder(invocation, expected_valid_box);
+        return callback(invocation.context(), invocation.parameters(), sources);
       } else {
         return callback(invocation.context(), invocation.parameters());
       }
@@ -443,9 +513,9 @@ public:
 
 private:
   Task task_;
-  std::function<ReadViews(OperatorInvocation const &)> bind_reads_;
-  std::function<FluxViews(OperatorInvocation const &)> bind_fluxes_;
-  std::function<SourceViews(OperatorInvocation const &)> bind_sources_;
+  ViewBinder<ReadViews> bind_reads_;
+  ViewBinder<FluxViews> bind_fluxes_;
+  ViewBinder<SourceViews> bind_sources_;
 };
 
 [[nodiscard]] inline TypedTaskBuilder<> typed_task(std::string id) {

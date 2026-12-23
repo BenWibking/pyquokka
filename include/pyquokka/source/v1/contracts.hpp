@@ -384,6 +384,21 @@ public:
   }
 };
 
+// Per-axis real parameter (one value per simulated coordinate axis), serialized
+// as a real_vector of length AMREX_SPACEDIM and looked up as PerAxis<Real>.
+class PerAxisRealParameter : public Parameter {
+public:
+  PerAxisRealParameter(std::string n,
+                       std::array<amrex::Real, AMREX_SPACEDIM> v)
+      : Parameter(std::move(n), ParameterKind::real_vector, 0, 0.0) {
+    default_vector().assign(v.begin(), v.end());
+  }
+  PerAxisRealParameter &mutable_at(std::string v) {
+    Parameter::mutable_at(std::move(v));
+    return *this;
+  }
+};
+
 class SemanticTypeParameter : public Parameter {
 public:
   explicit SemanticTypeParameter(std::string n, std::string v = {})
@@ -434,15 +449,26 @@ public:
     return 0.0;
   }
   template <std::size_t N>
-  [[nodiscard]] pyquokka::PerAxis<amrex::Real, N>
+  [[nodiscard]] std::array<amrex::Real, N>
   get(RealVectorParameter<N> const &p) const {
     auto const &v = find(p.name());
     if (v.kind != ParameterKind::real_vector || v.real_vector.size() != N) {
       amrex::Abort("parameter vector mismatch");
     }
-    amrex::GpuArray<amrex::Real, N> result{};
+    std::array<amrex::Real, N> result{};
     std::copy_n(v.real_vector.data(), N, result.data());
-    return pyquokka::PerAxis<amrex::Real, N>{result};
+    return result;
+  }
+  [[nodiscard]] pyquokka::PerAxis<amrex::Real>
+  get(PerAxisRealParameter const &p) const {
+    auto const &v = find(p.name());
+    if (v.kind != ParameterKind::real_vector ||
+        v.real_vector.size() != AMREX_SPACEDIM) {
+      amrex::Abort("parameter vector mismatch");
+    }
+    amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> result{};
+    std::copy_n(v.real_vector.data(), AMREX_SPACEDIM, result.data());
+    return pyquokka::PerAxis<amrex::Real>{result};
   }
   [[nodiscard]] std::string_view get(SemanticTypeParameter const &p) const {
     auto const &v = find(p.name());

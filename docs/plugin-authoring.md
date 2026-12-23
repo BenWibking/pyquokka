@@ -229,9 +229,9 @@ use each.
 
 **Step 3: register it.** This replaces the driver code that fills ghost cells,
 allocates the flux arrays, and calls the kernel on each box. `scalar` is the
-`Field` for the advected quantity and `velocity` is a
-`RealVectorParameter<AMREX_SPACEDIM>`, which the kernel receives as a
-`PerAxis<amrex::Real>`: one value per axis, read with `along<A>()`.
+`Field` for the advected quantity and `velocity` is a `PerAxisRealParameter`,
+which the kernel receives as a `PerAxis<amrex::Real>`: one value per axis, read
+with `along<A>()`.
 
 ```cpp
 component.field(scalar)
@@ -588,11 +588,13 @@ scratch quantity the kernel may return it directly.
   `level.reduce_uncovered<ReduceOp>(...)` over opaque `DiagnosticCell` tokens;
   their MPI collectives go through `DiagnosticInvocation`.
 - **No positional indexing:** Name quantities by type and cells and faces by
-  loop token. Two kinds of integer are allowed: relative stencil offsets passed
-  as template arguments, which the compiler bounds-checks, and the literals
-  `[0]`, `[1]`, and `[2]` on a 3-vector. Read a value for the current axis with
-  `context.dx.along<A>()` or `parameters.get(velocity).along<A>()`, and the
-  component of a 3-vector along it with `component_along<A>(vector)`
+  loop token. Positional integers are allowed only for relative stencil offsets
+  passed as template arguments (which the compiler bounds-checks), the literals
+  `[0]`, `[1]`, and `[2]` on a 3-vector, and non-axis `RealVectorParameter<N>`
+  vectors (such as per-level parameters). Read a value for the current axis with
+  `context.dx.along<A>()` or `parameters.get(velocity).along<A>()` (from a
+  `PerAxisRealParameter`), and the component of a 3-vector along it with
+  `component_along<A>(vector)`
   ([ADR 0008](adr/0008-no-positional-indexing-in-user-code.md)).
 - **Callback-scoped views:** Borrowed views and hierarchy aliases are valid only
   for the duration of the callback.
