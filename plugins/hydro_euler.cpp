@@ -50,28 +50,48 @@ using PrimitiveVelocity = pyquokka::Vec3Quantity<PrimitiveVelocityTag>;
 using PrimitivePressure = pyquokka::Quantity<PrimitivePressureTag>;
 using PrimitiveSoundSpeed = pyquokka::Quantity<PrimitiveSoundSpeedTag>;
 
-struct PrimitiveViews {
-  CellReadView<Density, hydro_stencil> density;
-  CellReadView<PrimitiveVelocity, hydro_stencil> velocity;
-  CellReadView<PrimitivePressure, hydro_stencil> pressure;
-  CellReadView<PrimitiveSoundSpeed, hydro_stencil> sound_speed;
-  CellReadView<TotalEnergy, hydro_stencil> total_energy;
+// One PrimitiveState per cell, stored as separate quantities.
+template <pyquokka::Stencil S> struct PrimitiveViews {
+  CellReadView<Density, S> density;
+  CellReadView<PrimitiveVelocity, S> velocity;
+  CellReadView<PrimitivePressure, S> pressure;
+  CellReadView<PrimitiveSoundSpeed, S> sound_speed;
+  CellReadView<TotalEnergy, S> total_energy;
 };
 
-// Primitive state of the cell at (face index + normal) along the face's axis.
-template <int normal, Axis A>
+// Assembles the PrimitiveState that `read` finds in each view.
+template <pyquokka::Stencil S, typename Read>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
     pyquokka::hydro::PrimitiveState
-    primitive_beside(PrimitiveViews const &views,
-                     pyquokka::LoopFace<A> face) noexcept {
+    read_primitive(PrimitiveViews<S> const &views, Read const &read) noexcept {
   pyquokka::hydro::PrimitiveState result{};
-  result.density = views.density.template neighbor<normal>(face).raw();
-  result.velocity = views.velocity.template neighbor<normal>(face).raw();
-  result.pressure = views.pressure.template neighbor<normal>(face).raw();
-  result.sound_speed = views.sound_speed.template neighbor<normal>(face).raw();
-  result.total_energy =
-      views.total_energy.template neighbor<normal>(face).raw();
+  result.density = read(views.density).raw();
+  result.velocity = read(views.velocity).raw();
+  result.pressure = read(views.pressure).raw();
+  result.sound_speed = read(views.sound_speed).raw();
+  result.total_energy = read(views.total_energy).raw();
   return result;
+}
+
+// Primitive state of the cell `offset` steps along axis A.
+template <Axis A, int offset, pyquokka::Stencil S, typename Cell>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+    pyquokka::hydro::PrimitiveState
+    primitive_along(PrimitiveViews<S> const &views, Cell cell) noexcept {
+  return read_primitive(views, [=](auto const &view) noexcept {
+    return view.template along<A, offset>(cell);
+  });
+}
+
+// Primitive state of the cell at (face index + normal) along the face's axis.
+template <int normal, pyquokka::Stencil S, Axis A>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+    pyquokka::hydro::PrimitiveState
+    primitive_beside(PrimitiveViews<S> const &views,
+                     pyquokka::LoopFace<A> face) noexcept {
+  return read_primitive(views, [=](auto const &view) noexcept {
+    return view.template neighbor<normal>(face);
+  });
 }
 
 bool periodic_domain(pyquokka::plugin::TaskContext const &context) {
@@ -167,7 +187,7 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
             pyquokka::QuantityAccess::make<PrimitiveSoundSpeed>(
                 primitive.sound_speed));
       });
-  PrimitiveViews const primitives{
+  PrimitiveViews<hydro_stencil> const primitives{
       density_view, primitive_scratch.view<0>(), primitive_scratch.view<1>(),
       primitive_scratch.view<2>(), energy_view};
 
@@ -185,19 +205,50 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
       amrex::Abort("invalid hydro face-flux views");
     }
 
+    // Reconstruct each cell once along this axis, storing the states just
+    // inside its low and high faces. One cell beyond the update box is needed
+    // so that every face has a cell on both sides.
+    constexpr auto reach = pyquokka::plugin::axis_stencil(A, 1);
+    auto const edges = pyquokka::derive_cells<
+        reach, Density, PrimitiveVelocity, PrimitivePressure,
+        PrimitiveSoundSpeed, TotalEnergy, Density, PrimitiveVelocity,
+        PrimitivePressure, PrimitiveSoundSpeed, TotalEnergy>(
+        density_view,
+        [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<reach> cell) noexcept {
+          auto const minus = primitive_along<A, -1>(primitives, cell);
+          auto const center = primitive_along<A, 0>(primitives, cell);
+          auto const plus = primitive_along<A, 1>(primitives, cell);
+          auto const low =
+              pyquokka::hydro::reconstruct_plm(minus, center, plus, -1, gamma);
+          auto const high =
+              pyquokka::hydro::reconstruct_plm(minus, center, plus, +1, gamma);
+          using pyquokka::QuantityAccess;
+          return amrex::makeTuple(
+              QuantityAccess::make<Density>(low.density),
+              QuantityAccess::make<PrimitiveVelocity>(low.velocity),
+              QuantityAccess::make<PrimitivePressure>(low.pressure),
+              QuantityAccess::make<PrimitiveSoundSpeed>(low.sound_speed),
+              QuantityAccess::make<TotalEnergy>(low.total_energy),
+              QuantityAccess::make<Density>(high.density),
+              QuantityAccess::make<PrimitiveVelocity>(high.velocity),
+              QuantityAccess::make<PrimitivePressure>(high.pressure),
+              QuantityAccess::make<PrimitiveSoundSpeed>(high.sound_speed),
+              QuantityAccess::make<TotalEnergy>(high.total_energy));
+        });
+    PrimitiveViews<reach> const low_edge{
+        edges.template view<0>(), edges.template view<1>(),
+        edges.template view<2>(), edges.template view<3>(),
+        edges.template view<4>()};
+    PrimitiveViews<reach> const high_edge{
+        edges.template view<5>(), edges.template view<6>(),
+        edges.template view<7>(), edges.template view<8>(),
+        edges.template view<9>()};
+
     pyquokka::for_each_face(
         density_flux,
         [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
-          auto const left_minus = primitive_beside<-2>(primitives, face);
-          auto const left_center = primitive_beside<-1>(primitives, face);
-          auto const right_center = primitive_beside<0>(primitives, face);
-          auto const right_plus = primitive_beside<1>(primitives, face);
-
-          auto const primitive_left = pyquokka::hydro::reconstruct_plm(
-              left_minus, left_center, right_center, +1, gamma);
-          auto const primitive_right = pyquokka::hydro::reconstruct_plm(
-              left_center, right_center, right_plus, -1, gamma);
-
+          auto const primitive_left = primitive_beside<-1>(high_edge, face);
+          auto const primitive_right = primitive_beside<0>(low_edge, face);
           EulerFaceFlux const flux = pyquokka::hydro::euler_hllc_flux(
               primitive_left, primitive_right, gamma, A);
 

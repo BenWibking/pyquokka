@@ -41,8 +41,9 @@ Patterns in the current plugins that should not spread:
 - **Redundant work in the inner loop.** The hydro face kernel used to convert
   four conserved states to primitives for every face in every direction,
   about 4 × `AMREX_SPACEDIM` conversions per cell per stage. It now converts
-  each cell once per stage in a `pyquokka::derive_cells` pass (ADR 0007), as
-  Quokka does. Its `.timestep()` callback still converts every cell again,
+  each cell once per stage in a `pyquokka::derive_cells` pass, and
+  reconstructs each cell once per axis in another (ADR 0007), as Quokka does.
+  Its `.timestep()` callback still converts every cell again,
   because scratch is not shared between callbacks. An operator with a more
   expensive EOS or a radiation closure should use the same single pass.
 - **NaN as an error channel.** `hllc_flux` returns a NaN flux for an

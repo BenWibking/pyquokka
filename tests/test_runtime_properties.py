@@ -145,14 +145,14 @@ def euler_stop_time(state) -> float:
     return 0.5 * CFL * (1.0 / CELLS) / signal.max()
 
 
-def euler_case(state):
+def euler_case(state, integrator="ssprk2"):
     density, velocity, pressure = state
     momentum = density[..., None] * velocity
     energy = pressure / (GAMMA - 1.0) + 0.5 * density * np.sum(velocity**2, axis=-1)
 
     def configure(simulation):
         hydro = simulation.add("org.pyquokka.hydro:euler_hllc", gamma=GAMMA, cfl=CFL)
-        simulation.set_integrator("org.pyquokka.integrator:ssprk2")
+        simulation.set_integrator(f"org.pyquokka.integrator:{integrator}")
 
         @simulation.initial_condition(hydro.density)
         def initialize_density(ctx):
@@ -299,6 +299,56 @@ def test_euler_is_independent_of_box_decomposition(state, sizes, max_level) -> N
                 f"variable {index} on level {level} depends on the box decomposition "
                 f"at {len(mismatch)} cells, first at {tuple(mismatch[0])}"
             )
+
+
+def euler_reference_step(state, dt: float) -> list[np.ndarray]:
+    """One forward-Euler step from the pointwise kernels, indexed with np.roll."""
+    density, velocity, pressure = state
+    momentum = density[..., None] * velocity
+    energy = pressure / (GAMMA - 1.0) + 0.5 * density * np.sum(velocity**2, axis=-1)
+    conserved = np.stack([density, *np.moveaxis(momentum, -1, 0), energy], axis=-1)
+    rows = np.ascontiguousarray(conserved.reshape(-1, 5))
+    primitive = testing.conserved_to_primitive(rows, GAMMA).reshape(conserved.shape)
+    updated = conserved.copy()
+    for axis in (0, 1):
+        stencil = np.stack(
+            [np.roll(primitive, 1, axis), primitive, np.roll(primitive, -1, axis)],
+            axis=2,
+        ).reshape(-1, 3, 5)
+        low, high = (
+            testing.reconstruct_plm(stencil, side, GAMMA).reshape(conserved.shape)
+            for side in (-1, 1)
+        )
+        # flux[i] is at the low face of cell i, between cells i - 1 and i.
+        left = np.ascontiguousarray(np.roll(high, 1, axis).reshape(-1, 5))
+        right = np.ascontiguousarray(low.reshape(-1, 5))
+        flux = testing.hllc_flux(left, right, GAMMA, axis).reshape(conserved.shape)
+        updated -= dt * CELLS * (np.roll(flux, -1, axis) - flux)
+    return list(np.moveaxis(updated, -1, 0))
+
+
+@runtime_settings
+@given(state=euler_states(), max_grid_size=grid_sizes)
+def test_euler_step_matches_the_pointwise_kernels(state, max_grid_size) -> None:
+    """Each face takes its left state from the cell below and right from above.
+
+    Catches a wiring error that keeps every other property here: reading the
+    wrong edge or the wrong cell, or using one side's state twice.
+    """
+    dt = euler_stop_time(state)
+    expected = euler_reference_step(state, dt)
+    actual = euler_variables(
+        run_once(
+            euler_case(state, "subcycled_forward_euler"),
+            max_level=0,
+            max_grid_size=max_grid_size,
+            stop_time=dt,
+        )
+    )
+    scales = euler_scales([[values] for values in expected])
+    for index, (want, got) in enumerate(zip(expected, actual)):
+        error = np.max(np.abs(got[0] - want)) / scales[index][0]
+        assert error <= 1.0e-12, f"variable {index} differs by {error:.3e}"
 
 
 # ---------------------------------------------------------------------------
