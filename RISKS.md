@@ -22,12 +22,13 @@ the bad patterns get harder to remove.
 
 Patterns in the current plugins that should not spread:
 
-- **Contract checking inside physics callbacks.** View validity and component
-  counts have moved into typed views (`CellReadView` / `FaceFluxView`, ADR
-  0003), but `plugins/hydro_euler.cpp` still re-checks matching view regions,
-  periodicity, `gamma`, and CFL in both `dt_constraint` and `evaluate_rhs`, and
-  `plugins/advection_upwind.cpp` still checks region containment, face
-  geometry, `dx`, and CFL. Distinguish structural guarantees from physical
+- **Contract checking inside physics callbacks.** Structural checks (view
+  validity, component counts, matching view regions, and face geometry) are
+  enforced by typed views and the runtime binder (ADR 0003, ADR 0007), so the
+  stock plugins no longer re-check view regions or face boxes. However,
+  `plugins/hydro_euler.cpp` still checks periodicity, `gamma`, and CFL in both
+  `dt_constraint` and `evaluate_rhs`, and `plugins/advection_upwind.cpp` still
+  checks `dx` and CFL. Distinguish structural guarantees from physical
   restrictions: remove a check only after proving that the compiler or runtime
   enforces it, including after steering. Otherwise copying or deleting these
   checks can both be wrong.
