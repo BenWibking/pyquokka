@@ -67,8 +67,16 @@ function(pyquokka_add_native_tests suffix core amrex_target)
       "invalid typed CellReadView binding")
   set(_expected_typed_flux_component_mismatch
       "invalid typed FaceFluxView binding")
+  set(_expected_typed_read_box_mismatch
+      "typed read views must share one valid box")
+  set(_expected_typed_flux_box_mismatch
+      "typed flux views must match the valid box faces")
+  set(_expected_typed_source_box_mismatch
+      "typed source views must match the valid box")
   foreach(_scenario unknown_task missing_task parameter_kind diagnostic_state
-      typed_read_component_mismatch typed_flux_component_mismatch)
+      typed_read_component_mismatch typed_flux_component_mismatch
+      typed_read_box_mismatch typed_flux_box_mismatch
+      typed_source_box_mismatch)
     pyquokka_abort_test(abort-plugin-${_scenario} ${authoring}
       ${_scenario} "${_expected_${_scenario}}")
   endforeach()

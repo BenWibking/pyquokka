@@ -208,8 +208,9 @@ struct LoopIndexAccess {
 // oversized box.
 //
 // Limitations: the guarantee assumes all views passed to one callback share
-// the same underlying update box (enforced by `invoke_operator`; views handed
-// out by a `CellScratch` share it by construction). `neighbor`
+// the same underlying update box (enforced by `invoke_operator` and the
+// typed-task binder; views handed out by a `CellScratch` share it by
+// construction). `neighbor`
 // covers offsets along the face normal only. An offset chosen at run time must
 // be written as a selection between statically checked reads. Run-time
 // auditing of ghost reads (PYQUOKKA_AUDIT_CONTRACTS) remains an independent
@@ -270,6 +271,8 @@ public:
   template <Axis A, int offset>
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
   along(LoopCell cell) const noexcept {
+    static_assert(static_cast<std::size_t>(A) < AMREX_SPACEDIM,
+                  "CellReadView::along<A, offset> needs a simulated axis");
     return at<(A == Axis::x ? offset : 0), (A == Axis::y ? offset : 0),
               (A == Axis::z ? offset : 0)>(cell);
   }
@@ -277,6 +280,8 @@ public:
   template <Axis A, int offset, Stencil G>
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
   along(GrownCell<G> cell) const noexcept {
+    static_assert(static_cast<std::size_t>(A) < AMREX_SPACEDIM,
+                  "CellReadView::along<A, offset> needs a simulated axis");
     return at<(A == Axis::x ? offset : 0), (A == Axis::y ? offset : 0),
               (A == Axis::z ? offset : 0)>(cell);
   }

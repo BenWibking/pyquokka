@@ -72,8 +72,9 @@ PyQuokka uses value-indexed type families across its callback boundary
   `face`) and access mode (`read`, `create`, `contribute`), with `static_assert`
   enforcing `const T` for reads and mutable `T` for writes.
 - **`RealVectorParameter<N>`**: a length-indexed vector parameter whose lookup
-  returns `PerAxis<amrex::Real, N>` (the standard dependent `Vec n` family
-  restricted to compile-time `N`).
+  returns `std::array<amrex::Real, N>` (the standard dependent `Vec n` family
+  restricted to compile-time `N`), alongside **`PerAxisRealParameter`**, whose
+  lookup returns `PerAxis<amrex::Real>`.
 
 Alongside value indices, **Canonical Physical Quantities**
 (`Quantity<Meaning, Measure>` and `Vec3Quantity<Meaning, Measure>` in
@@ -187,7 +188,8 @@ duplication.
 ([`source/v1/contracts.hpp`](https://github.com/BenWibking/pyquokka/blob/main/include/pyquokka/source/v1/contracts.hpp))
 similarly maps each typed parameter handle to its value-indexed return type
 (`IntegerParameter → std::int64_t`, `RealParameter → amrex::Real`,
-`RealVectorParameter<N> → PerAxis<amrex::Real, N>`,
+`RealVectorParameter<N> → std::array<amrex::Real, N>`,
+`PerAxisRealParameter → PerAxis<amrex::Real>`,
 `SemanticTypeParameter → std::string_view`).
 
 ### 3. Single-declaration lockstep binding

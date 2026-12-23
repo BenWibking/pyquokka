@@ -40,13 +40,15 @@ those tests exist and pass. See "Testing physics operators" in
 
 User-authored code (plugins, simulation scripts, and documentation examples)
 must not index by position. Name quantities by type, per-axis values by axis,
-and cells and faces by loop token. There are two exceptions: relative stencil
+and cells and faces by loop token. There are three exceptions: relative stencil
 offsets passed as non-type template parameters, such as `along<A, -1>(cell)`,
-which are bounds-checked at compile time; and the literals `[0]`, `[1]`, and
-`[2]` on a 3-vector. If an interface forces positional
-indexing, report the gap instead of working around it. Remaining interface
-gaps are listed in `docs/adr/0008-no-positional-indexing-in-user-code.md`; do
-not use them where a named alternative exists.
+which are bounds-checked at compile time; the literals `[0]`, `[1]`, and `[2]`
+on a 3-vector; and non-axis `RealVectorParameter<N>` arrays (such as per-level
+or user-defined index tables—use `PerAxisRealParameter` for per-axis values).
+If an interface forces positional indexing, report the gap instead of working
+around it. Remaining interface gaps are listed in
+`docs/adr/0008-no-positional-indexing-in-user-code.md`; do not use them where a
+named alternative exists.
 
 ### Architecture and review
 

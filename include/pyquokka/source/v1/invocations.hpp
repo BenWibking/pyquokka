@@ -256,6 +256,10 @@ class DiagnosticScalarView;
 namespace detail {
 struct DiagnosticAccess;
 
+// Reduction identities matching AMReX's ReduceOpSum / ReduceOpMin /
+// ReduceOpMax accumulator initialization. For floating-point T, max() and
+// lowest() match AMReX's ParReduce initialization (so covered cells mask +/-inf
+// the same way AMReX's ReduceOpMin / ReduceOpMax do).
 template <typename ReduceOp, typename T>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr T
 reduce_identity() noexcept {
@@ -293,6 +297,11 @@ private:
 
 // Read-only view over a single-component field on one AMR level, indexed only
 // by a DiagnosticCell produced by `DiagnosticLevel::reduce_uncovered`.
+//
+// Limitations: a DiagnosticScalarView borrows the MultiFab of the
+// DiagnosticLevel it came from and must only be indexed by a DiagnosticCell
+// produced by that same level's `reduce_uncovered` (not by a cell token from a
+// different AMR level).
 class DiagnosticScalarView {
 public:
   [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real

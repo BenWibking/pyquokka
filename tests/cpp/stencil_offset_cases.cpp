@@ -164,6 +164,26 @@ amrex::Real rejected(WideView const &view, LoopCell cell) {
 amrex::Real rejected(WideView const &view, LoopCell cell) {
   return view.along<Axis::y, 2>(cell).raw();
 }
+#elif defined(CASE_ALONG_INACTIVE_AXIS)
+// Inactive axis is rejected even at zero offset.
+amrex::Real rejected(WideView const &view, LoopCell cell) {
+  return view.along<Axis::z, 0>(cell).raw();
+}
+#elif defined(CASE_ALONG_NEGATIVE_AXIS)
+// Out-of-range Axis values cast from integers must not fall back to offset 0.
+amrex::Real rejected(WideView const &view, LoopCell cell) {
+  return view.along<static_cast<Axis>(-1), 0>(cell).raw();
+}
+#elif defined(CASE_GROWN_ALONG_NEGATIVE_AXIS)
+amrex::Real rejected(WideView const &view, NarrowCell cell) {
+  return view.along<static_cast<Axis>(-1), 0>(cell).raw();
+}
+#elif defined(CASE_INVALID_AXIS_STENCIL)
+// Stencil::along with an out-of-range axis is rejected as an invalid stencil.
+using BadAxisStencilView = CellReadView<Density, Stencil::along(3, 1)>;
+amrex::Real rejected(BadAxisStencilView const &view, LoopCell cell) {
+  return view.at(cell).raw();
+}
 #elif defined(CASE_FACE_BELOW)
 amrex::Real rejected(WideView const &view, LoopFace<Axis::x> face) {
   return view.neighbor<-3>(face).raw();

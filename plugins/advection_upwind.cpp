@@ -48,8 +48,7 @@ amrex::Real
 dt_constraint(pyquokka::plugin::TaskContext const &context,
               pyquokka::plugin::ParameterLookup const &parameters,
               AdvectionViews const &,
-              pyquokka::plugin::RealVectorParameter<AMREX_SPACEDIM> const
-                  &velocity_parameter,
+              pyquokka::plugin::PerAxisRealParameter const &velocity_parameter,
               pyquokka::plugin::RealParameter const &cfl_parameter) {
   auto const velocity = parameters.get(velocity_parameter);
   auto const cfl = parameters.get(cfl_parameter);
@@ -74,7 +73,7 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
 int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
                  pyquokka::plugin::ParameterLookup const &parameters,
                  AdvectionViews const &views, AdvectionFluxes const &fluxes,
-                 pyquokka::plugin::RealVectorParameter<AMREX_SPACEDIM> const
+                 pyquokka::plugin::PerAxisRealParameter const
                      &velocity_parameter,
                  pyquokka::plugin::RealParameter const &cfl_parameter) {
   auto const velocity = parameters.get(velocity_parameter);
@@ -121,9 +120,9 @@ pyquokka::plugin::Plugin plugin_definition() {
   RealParameter cfl("cfl", 0.8);
   cfl.mutable_at("AFTER_COARSE_STEP");
 #if (AMREX_SPACEDIM == 1)
-  RealVectorParameter<AMREX_SPACEDIM> velocity("velocity", {1.0});
+  PerAxisRealParameter velocity("velocity", {1.0});
 #else
-  RealVectorParameter<AMREX_SPACEDIM> velocity("velocity", {1.0, 0.0});
+  PerAxisRealParameter velocity("velocity", {1.0, 0.0});
 #endif
 
   Plugin plugin("org.pyquokka.advection", "0.1.0");

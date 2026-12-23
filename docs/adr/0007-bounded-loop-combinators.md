@@ -138,7 +138,8 @@ allocation setup that runs once per box and varies between compilers.
 - Combined with [ADR 0005](0005-static-stencil-offsets.md), both the visited
   update box / face box and every relative stencil read offset are now enforced
   at compile time, assuming all views passed to one callback share the same
-  underlying update box (which `invoke_operator` guarantees).
+  underlying update box (enforced by both `invoke_operator` and the typed-task
+  binder).
 - The same holds for a loop that fills plugin-private scratch and for every
   later read of that scratch. An
   interface-normal estimate that reads `at<1>` while filling scratch of
