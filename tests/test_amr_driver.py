@@ -42,17 +42,9 @@ def test_cell_centers_are_named_by_axis(components: tuple[int, ...]) -> None:
     block = AMReXBlock(np.zeros((2, 3, *components)), (x, y), box, generation)
     tagging = AMReXTaggingBlock(None, (x, y), box, generation)
 
-    trailing = (1,) * len(components)
-    np.testing.assert_array_equal(
-        block.cell_centers("x"), x.reshape(2, 1, *trailing)
-    )
-    np.testing.assert_array_equal(
-        block.cell_centers("y"), y.reshape(1, 3, *trailing)
-    )
-    np.testing.assert_array_equal(tagging.cell_centers("x"), x.reshape(2, 1))
-    np.testing.assert_array_equal(tagging.cell_centers("y"), y.reshape(1, 3))
-
     for each in (block, tagging):
+        np.testing.assert_array_equal(each.cell_centers("x"), x.reshape(2, 1))
+        np.testing.assert_array_equal(each.cell_centers("y"), y.reshape(1, 3))
         with pytest.raises(TypeError, match='axis name, "x" or "y", not 0'):
             each.cell_centers(0)
         with pytest.raises(ValueError, match="not 'z'"):

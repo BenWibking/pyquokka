@@ -49,7 +49,7 @@ def initialize_density(ctx):
 @sim.initial_condition(hydro.momentum)
 def initialize_momentum(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers("x")[..., 0]
+        x = block.cell_centers("x")
         block.array[...] = 0.0
         block.array[..., 0] = amplitude * sound_speed * ctx.xp.sin(
             2.0 * math.pi * x

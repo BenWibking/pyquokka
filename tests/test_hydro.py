@@ -146,7 +146,7 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
     @simulation.initial_condition(hydro.momentum)
     def initialize_momentum(ctx):
         for block in ctx.blocks():
-            x = block.cell_centers("x")[..., 0]
+            x = block.cell_centers("x")
             density = 1.0 + density_amplitude * ctx.xp.sin(
                 2.0 * ctx.xp.pi * x
             )
@@ -272,7 +272,7 @@ def test_stock_operators_pass_contract_audit(
         @sim.initial_condition(hydro.momentum)
         def init_mom(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers("x")[..., 0]
+                x = block.cell_centers("x")
                 rho = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
                 block.array[...] = 0.0
                 block.array[..., 0] = rho * 0.4
