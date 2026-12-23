@@ -87,8 +87,19 @@ def check_per_cell_overhead(asm_text: str, label: str, spacedim: str) -> bool:
     if not raw_loops or not typed_loops:
         print(f"[{label}] Could not find the kernel loops", file=sys.stderr)
         return False
-    raw_calls = count_calls([text for kind, text in raw if kind == "insn"])
-    typed_calls = count_calls([text for kind, text in typed if kind == "insn"])
+    raw_insns = [text for kind, text in raw if kind == "insn"]
+    typed_insns = [text for kind, text in typed if kind == "insn"]
+    wrapper_calls = [
+        insn for insn in typed_insns if "pyquokka" in insn or "Quantity" in insn
+    ]
+    if wrapper_calls:
+        print(
+            f"[{label}] Found un-inlined wrapper references: {wrapper_calls}",
+            file=sys.stderr,
+        )
+        return False
+    raw_calls = count_calls(raw_insns)
+    typed_calls = count_calls(typed_insns)
     same_loops = len(typed_loops) == len(raw_loops) and all(
         typed_size <= raw_size + 1
         for raw_size, typed_size in zip(raw_loops, typed_loops)

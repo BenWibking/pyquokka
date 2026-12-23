@@ -202,16 +202,22 @@ def diagnostic_matches(
 def precompile_headers(
     base: list[str], source: str, directory: Path
 ) -> tuple[list[str], str]:
-    """Precompile the headers ``source`` includes; return flags that use them.
+    """Precompile unconditional top-level headers ``source`` includes.
 
     Both GCC and Clang replace ``-include prefix.hpp`` by ``prefix.hpp.gch``
-    when it exists beside the header and matches the command line.
+    when it exists beside the header and matches the command line. Headers
+    inside ``#if`` blocks are left to each case's own compile.
     """
-    includes = [
-        line
-        for line in Path(source).read_text().splitlines()
-        if line.startswith("#include")
-    ]
+    includes: list[str] = []
+    depth = 0
+    for line in Path(source).read_text().splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("#if", "#ifdef", "#ifndef")):
+            depth += 1
+        elif stripped.startswith("#endif"):
+            depth = max(0, depth - 1)
+        elif depth == 0 and stripped.startswith("#include"):
+            includes.append(line)
     prefix = directory / "prefix.hpp"
     prefix.write_text("#pragma once\n" + "\n".join(includes) + "\n")
     compiler, *flags = base
