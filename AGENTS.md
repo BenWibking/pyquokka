@@ -44,9 +44,9 @@ and cells and faces by loop token. There are two exceptions: relative stencil
 offsets passed as non-type template parameters, such as `along<A, -1>(cell)`,
 which are bounds-checked at compile time; and the literals `[0]`, `[1]`, and
 `[2]` on a 3-vector. If an interface forces positional
-indexing, report the gap instead of working around it. Existing violations are
-listed in `docs/adr/0008-no-positional-indexing-in-user-code.md`; do not copy
-them.
+indexing, report the gap instead of working around it. Remaining interface
+gaps are listed in `docs/adr/0008-no-positional-indexing-in-user-code.md`; do
+not use them where a named alternative exists.
 
 ### Architecture and review
 

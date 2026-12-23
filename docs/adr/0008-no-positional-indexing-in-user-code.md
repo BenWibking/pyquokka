@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted as a project rule. Existing code does not fully comply, and the
-interface does not yet enforce it everywhere; see Consequences.
+Accepted as a project rule. All in-tree plugins and examples comply, though a
+few public interfaces still expose raw integer accessors; see Consequences.
 
 ## Context
 
