@@ -540,7 +540,8 @@ store_scratch_tuple(amrex::Array4<amrex::Real> const &array, int i, int j,
 // Plugin-private scratch filled by `derive_cells<G, Q...>`: one value of each
 // quantity Q for every cell of the update box grown by Stencil G.
 //
-// Guarantee: `view<I>()` is a CellReadView<Q_I, G>, so every later read of the
+// Guarantee: quantities have distinct types and are read by type, never by
+// position. `view<Q>()` is a CellReadView<Q, G>, so every later read of the
 // scratch is checked against G exactly as a read of a runtime-bound Field is
 // checked against its declared Stencil. Every cell was written by
 // `derive_cells`; none is uninitialized.
@@ -555,6 +556,15 @@ public:
   static_assert(sizeof...(QuantityTs) >= 1,
                 "CellScratch needs at least one quantity");
 
+private:
+  template <typename Q>
+  static constexpr int count =
+      (static_cast<int>(std::is_same_v<Q, QuantityTs>) + ...);
+
+public:
+  static_assert(((count<QuantityTs> == 1) && ...),
+                "CellScratch quantities must have distinct types");
+
   static constexpr Stencil extent = G;
   static constexpr int components = (QuantityTs::components + ...);
 
@@ -563,22 +573,31 @@ public:
   CellScratch(CellScratch const &) = delete;
   CellScratch &operator=(CellScratch const &) = delete;
 
-  template <std::size_t Index>
-  using quantity_type =
-      std::tuple_element_t<Index, std::tuple<QuantityTs...>>;
-
-  template <std::size_t Index>
-  [[nodiscard]] CellReadView<quantity_type<Index>, G> view() const & {
-    return detail::ViewAccess::scratch_cell_read<quantity_type<Index>, G>(
+  // The view of quantity Q, named by its type.
+  template <typename Q> [[nodiscard]] CellReadView<Q, G> view() const & {
+    static_assert(count<Q> == 1,
+                  "CellScratch::view<Q> needs a quantity stored in this scratch");
+    return detail::ViewAccess::scratch_cell_read<Q, G>(
         data_.box(),
         data_.const_array(
-            detail::scratch_component_offset<Index, QuantityTs...>));
+            detail::scratch_component_offset<index_of<Q>(), QuantityTs...>));
   }
 
-  template <std::size_t Index> void view() const && = delete;
+  template <typename Q> void view() const && = delete;
 
 private:
   friend struct detail::ScratchAccess;
+
+  // Position of Q, or the last position if Q is absent, which view<Q> rejects.
+  template <typename Q>
+  [[nodiscard]] static constexpr std::size_t index_of() noexcept {
+    constexpr bool matches[] = {std::is_same_v<Q, QuantityTs>...};
+    std::size_t index = 0;
+    while (index + 1 < sizeof...(QuantityTs) && !matches[index]) {
+      ++index;
+    }
+    return index;
+  }
 
   explicit CellScratch(amrex::Box const &box)
       : data_(box, components, amrex::The_Async_Arena()) {}

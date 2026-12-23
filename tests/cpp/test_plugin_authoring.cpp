@@ -588,9 +588,9 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
                   transverse));
         });
     assert(scratch_visits == 3);
-    auto const scratch_density = scratch.view<0>();
-    auto const scratch_momentum = scratch.view<1>();
-    auto const scratch_energy = scratch.view<2>();
+    auto const scratch_density = scratch.view<pyquokka::hydro::Density>();
+    auto const scratch_momentum = scratch.view<pyquokka::hydro::Momentum>();
+    auto const scratch_energy = scratch.view<pyquokka::hydro::TotalEnergy>();
     static_assert(std::is_same_v<
                   decltype(scratch_momentum),
                   pyquokka::CellReadView<pyquokka::hydro::Momentum,
@@ -640,7 +640,7 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
               scratch_density.at<-1>(cell).raw() -
               scratch_density.at<1>(cell).raw());
         });
-    auto const chained_density = chained.view<0>();
+    auto const chained_density = chained.view<pyquokka::hydro::Density>();
     assert(chained_density.region() == center_box);
     pyquokka::for_each_cell(chained_density, [&](pyquokka::LoopCell center) {
       assert(chained_density.at(center).raw() ==

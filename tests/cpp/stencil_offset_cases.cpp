@@ -44,6 +44,11 @@ constexpr Stencil narrow = Stencil::cells({{-1, 1}});
 using NarrowCell = GrownCell<narrow>;
 using PointCell = GrownCell<Stencil{}>;
 
+struct LowDensityTag {};
+struct HighDensityTag {};
+using LowDensity = pyquokka::Quantity<LowDensityTag>;
+using HighDensity = pyquokka::Quantity<HighDensityTag>;
+
 [[nodiscard]] AMREX_GPU_HOST_DEVICE inline Density
 make_density(amrex::Real value) noexcept {
   return pyquokka::QuantityAccess::make<Density>(value);
@@ -107,13 +112,16 @@ allowed(WideView const &view, PointView const &point, XFluxView const &xflux,
 #endif
         return make_density(sum);
       });
-  auto const derived = scratch.view<0>();
-  auto const second = pyquokka::derive_cells<Stencil{}, Density, Density>(
+  auto const derived = scratch.view<Density>();
+  auto const second = pyquokka::derive_cells<Stencil{}, LowDensity, HighDensity>(
       derived, [=] AMREX_GPU_DEVICE(PointCell cell) noexcept {
-        return amrex::makeTuple(derived.at<-1>(cell), derived.at<1>(cell));
+        return amrex::makeTuple(pyquokka::QuantityAccess::make<LowDensity>(
+                                    derived.at<-1>(cell).raw()),
+                                pyquokka::QuantityAccess::make<HighDensity>(
+                                    derived.at<1>(cell).raw()));
       });
-  auto const low = second.view<0>();
-  auto const high = second.view<1>();
+  auto const low = second.view<LowDensity>();
+  auto const high = second.view<HighDensity>();
   pyquokka::for_each_cell(rate, [=] AMREX_GPU_DEVICE(LoopCell cell) noexcept {
     rate.store(cell,
                RateOf<Density>::from_raw(derived.at<-1>(cell).raw() +
@@ -268,7 +276,20 @@ auto rejected(WideView const &view) {
              view, [=] AMREX_GPU_DEVICE(NarrowCell cell) noexcept {
                return view.at(cell);
              })
-      .view<0>();
+      .view<Density>();
+}
+#elif defined(CASE_SCRATCH_VIEW_MISSING)
+auto rejected(pyquokka::CellScratch<narrow, Density> const &scratch) {
+  return scratch.view<pyquokka::hydro::Pressure>();
+}
+#elif defined(CASE_SCRATCH_REPEATED_QUANTITY)
+// Density stored twice could be told apart only by position.
+auto rejected(pyquokka::CellScratch<narrow, Density, Density> const &scratch) {
+  return scratch.view<Density>();
+}
+#elif defined(CASE_SCRATCH_VIEW_BY_POSITION)
+auto rejected(pyquokka::CellScratch<narrow, Density> const &scratch) {
+  return scratch.view<0>();
 }
 #elif defined(CASE_SCRATCH_FACE_ABOVE)
 // Scratch of x extent 1 lets a face read only its two adjacent cells.
@@ -279,7 +300,8 @@ amrex::Real rejected(CellReadView<Density, narrow> const &derived,
 #elif defined(CASE_DERIVE_WRONG_RESULT)
 // The kernel must return exactly the scratch quantities, in order.
 void rejected(WideView const &view) {
-  auto const scratch = pyquokka::derive_cells<narrow, Density, Density>(
+  auto const scratch =
+      pyquokka::derive_cells<narrow, Density, pyquokka::hydro::Pressure>(
       view, [=] AMREX_GPU_DEVICE(NarrowCell cell) noexcept {
         return view.at(cell);
       });

@@ -50,20 +50,54 @@ using PrimitiveVelocity = pyquokka::Vec3Quantity<PrimitiveVelocityTag>;
 using PrimitivePressure = pyquokka::Quantity<PrimitivePressureTag>;
 using PrimitiveSoundSpeed = pyquokka::Quantity<PrimitiveSoundSpeedTag>;
 
-// One PrimitiveState per cell, stored as separate quantities.
-template <pyquokka::Stencil S> struct PrimitiveViews {
-  CellReadView<Density, S> density;
-  CellReadView<PrimitiveVelocity, S> velocity;
-  CellReadView<PrimitivePressure, S> pressure;
-  CellReadView<PrimitiveSoundSpeed, S> sound_speed;
-  CellReadView<TotalEnergy, S> total_energy;
+// The quantities that make up a PrimitiveState at a cell center.
+struct CellState {
+  using density = Density;
+  using velocity = PrimitiveVelocity;
+  using pressure = PrimitivePressure;
+  using sound_speed = PrimitiveSoundSpeed;
+  using total_energy = TotalEnergy;
 };
 
+// The same quantities reconstructed just inside a cell's low or high face.
+// Each edge has its own types, so its views are looked up by name.
+enum class Edge { low, high };
+template <Edge E, typename Q> struct EdgeTag {};
+template <Edge E> struct EdgeState {
+  using density = pyquokka::Quantity<EdgeTag<E, Density>>;
+  using velocity = pyquokka::Vec3Quantity<EdgeTag<E, PrimitiveVelocity>>;
+  using pressure = pyquokka::Quantity<EdgeTag<E, PrimitivePressure>>;
+  using sound_speed = pyquokka::Quantity<EdgeTag<E, PrimitiveSoundSpeed>>;
+  using total_energy = pyquokka::Quantity<EdgeTag<E, TotalEnergy>>;
+};
+using LowEdge = EdgeState<Edge::low>;
+using HighEdge = EdgeState<Edge::high>;
+
+// One PrimitiveState per cell, stored as separate quantities.
+template <typename State, pyquokka::Stencil S> struct PrimitiveViews {
+  CellReadView<typename State::density, S> density;
+  CellReadView<typename State::velocity, S> velocity;
+  CellReadView<typename State::pressure, S> pressure;
+  CellReadView<typename State::sound_speed, S> sound_speed;
+  CellReadView<typename State::total_energy, S> total_energy;
+};
+
+template <typename State, pyquokka::Stencil S, typename... Qs>
+[[nodiscard]] PrimitiveViews<State, S>
+edge_views(pyquokka::CellScratch<S, Qs...> const &scratch) {
+  return {scratch.template view<typename State::density>(),
+          scratch.template view<typename State::velocity>(),
+          scratch.template view<typename State::pressure>(),
+          scratch.template view<typename State::sound_speed>(),
+          scratch.template view<typename State::total_energy>()};
+}
+
 // Assembles the PrimitiveState that `read` finds in each view.
-template <pyquokka::Stencil S, typename Read>
+template <typename State, pyquokka::Stencil S, typename Read>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
     pyquokka::hydro::PrimitiveState
-    read_primitive(PrimitiveViews<S> const &views, Read const &read) noexcept {
+    read_primitive(PrimitiveViews<State, S> const &views,
+                   Read const &read) noexcept {
   pyquokka::hydro::PrimitiveState result{};
   result.density = read(views.density).raw();
   result.velocity = read(views.velocity).raw();
@@ -74,20 +108,22 @@ template <pyquokka::Stencil S, typename Read>
 }
 
 // Primitive state of the cell `offset` steps along axis A.
-template <Axis A, int offset, pyquokka::Stencil S, typename Cell>
+template <Axis A, int offset, typename State, pyquokka::Stencil S,
+          typename Cell>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
     pyquokka::hydro::PrimitiveState
-    primitive_along(PrimitiveViews<S> const &views, Cell cell) noexcept {
+    primitive_along(PrimitiveViews<State, S> const &views,
+                    Cell cell) noexcept {
   return read_primitive(views, [=](auto const &view) noexcept {
     return view.template along<A, offset>(cell);
   });
 }
 
 // Primitive state of the cell at (face index + normal) along the face's axis.
-template <int normal, pyquokka::Stencil S, Axis A>
+template <int normal, typename State, pyquokka::Stencil S, Axis A>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
     pyquokka::hydro::PrimitiveState
-    primitive_beside(PrimitiveViews<S> const &views,
+    primitive_beside(PrimitiveViews<State, S> const &views,
                      pyquokka::LoopFace<A> face) noexcept {
   return read_primitive(views, [=](auto const &view) noexcept {
     return view.template neighbor<normal>(face);
@@ -187,9 +223,10 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
             pyquokka::QuantityAccess::make<PrimitiveSoundSpeed>(
                 primitive.sound_speed));
       });
-  PrimitiveViews<hydro_stencil> const primitives{
-      density_view, primitive_scratch.view<0>(), primitive_scratch.view<1>(),
-      primitive_scratch.view<2>(), energy_view};
+  PrimitiveViews<CellState, hydro_stencil> const primitives{
+      density_view, primitive_scratch.view<PrimitiveVelocity>(),
+      primitive_scratch.view<PrimitivePressure>(),
+      primitive_scratch.view<PrimitiveSoundSpeed>(), energy_view};
 
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
@@ -210,9 +247,10 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
     // so that every face has a cell on both sides.
     constexpr auto reach = pyquokka::plugin::axis_stencil(A, 1);
     auto const edges = pyquokka::derive_cells<
-        reach, Density, PrimitiveVelocity, PrimitivePressure,
-        PrimitiveSoundSpeed, TotalEnergy, Density, PrimitiveVelocity,
-        PrimitivePressure, PrimitiveSoundSpeed, TotalEnergy>(
+        reach, LowEdge::density, LowEdge::velocity, LowEdge::pressure,
+        LowEdge::sound_speed, LowEdge::total_energy, HighEdge::density,
+        HighEdge::velocity, HighEdge::pressure, HighEdge::sound_speed,
+        HighEdge::total_energy>(
         density_view,
         [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<reach> cell) noexcept {
           auto const minus = primitive_along<A, -1>(primitives, cell);
@@ -224,25 +262,19 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
               pyquokka::hydro::reconstruct_plm(minus, center, plus, +1, gamma);
           using pyquokka::QuantityAccess;
           return amrex::makeTuple(
-              QuantityAccess::make<Density>(low.density),
-              QuantityAccess::make<PrimitiveVelocity>(low.velocity),
-              QuantityAccess::make<PrimitivePressure>(low.pressure),
-              QuantityAccess::make<PrimitiveSoundSpeed>(low.sound_speed),
-              QuantityAccess::make<TotalEnergy>(low.total_energy),
-              QuantityAccess::make<Density>(high.density),
-              QuantityAccess::make<PrimitiveVelocity>(high.velocity),
-              QuantityAccess::make<PrimitivePressure>(high.pressure),
-              QuantityAccess::make<PrimitiveSoundSpeed>(high.sound_speed),
-              QuantityAccess::make<TotalEnergy>(high.total_energy));
+              QuantityAccess::make<LowEdge::density>(low.density),
+              QuantityAccess::make<LowEdge::velocity>(low.velocity),
+              QuantityAccess::make<LowEdge::pressure>(low.pressure),
+              QuantityAccess::make<LowEdge::sound_speed>(low.sound_speed),
+              QuantityAccess::make<LowEdge::total_energy>(low.total_energy),
+              QuantityAccess::make<HighEdge::density>(high.density),
+              QuantityAccess::make<HighEdge::velocity>(high.velocity),
+              QuantityAccess::make<HighEdge::pressure>(high.pressure),
+              QuantityAccess::make<HighEdge::sound_speed>(high.sound_speed),
+              QuantityAccess::make<HighEdge::total_energy>(high.total_energy));
         });
-    PrimitiveViews<reach> const low_edge{
-        edges.template view<0>(), edges.template view<1>(),
-        edges.template view<2>(), edges.template view<3>(),
-        edges.template view<4>()};
-    PrimitiveViews<reach> const high_edge{
-        edges.template view<5>(), edges.template view<6>(),
-        edges.template view<7>(), edges.template view<8>(),
-        edges.template view<9>()};
+    auto const low_edge = edge_views<LowEdge>(edges);
+    auto const high_edge = edge_views<HighEdge>(edges);
 
     pyquokka::for_each_face(
         density_flux,

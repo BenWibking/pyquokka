@@ -73,9 +73,11 @@ produced by iterating over the valid domain.
    the update box. The kernel returns values and never indexes the storage,
    so no scratch cell is left unset. The returned `CellScratch` owns the
    storage and hands out one `CellReadView<Q, G>` per quantity through
-   `view<I>()`, so later loops read the scratch under the ADR 0005 checks, and
-   a second `derive_cells` may read the first under the rule in decision 4.
-   `CellScratch` is move-only, has no public constructor, and its `view<I>()`
+   `view<Q>()`. The quantities must have distinct types, and there is no access
+   by position: swapping two positions would compile and silently exchange
+   values. Later loops read the scratch under the ADR 0005 checks, and a second
+   `derive_cells` may read the first under the rule in decision 4.
+   `CellScratch` is move-only, has no public constructor, and its `view`
    is deleted on temporaries.
 
    ```cpp
@@ -89,7 +91,7 @@ produced by iterating over the valid domain.
              return closure(density.at(cell), momentum.at(cell),
                             total_energy.at(cell)); // GpuTuple<Pressure, SoundSpeed>
            });
-   auto const pressure = primitives.view<0>();
+   auto const pressure = primitives.view<Pressure>();
    // pressure.neighbor<-2>(face) ... pressure.neighbor<1>(face) compile;
    // pressure.neighbor<2>(face) does not.
    ```

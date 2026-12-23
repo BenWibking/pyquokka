@@ -204,8 +204,8 @@ int advection_rhs(AdvectionReads const &reads, AdvectionFluxes const &fluxes,
               pyquokka::QuantityAccess::make<LowEdge>(q0 - 0.5 * slope),
               pyquokka::QuantityAccess::make<HighEdge>(q0 + 0.5 * slope));
         });
-    auto const low_edge = edges.template view<0>();
-    auto const high_edge = edges.template view<1>();
+    auto const low_edge = edges.template view<LowEdge>();
+    auto const high_edge = edges.template view<HighEdge>();
 
     // Loop 2, over faces: neighbor<-1> is the cell below the face and
     // neighbor<0> the cell above it.
@@ -527,8 +527,8 @@ int closure_rhs(Reads const &reads, TransportFluxes const &fluxes) {
       [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<reach> cell) noexcept {
         return closure(density.at(cell), energy.at(cell));
       });
-  auto const pressure = scratch.view<0>();    // CellReadView<Pressure, reach>
-  auto const sound_speed = scratch.view<1>(); // CellReadView<SoundSpeed, reach>
+  auto const pressure = scratch.view<Pressure>();
+  auto const sound_speed = scratch.view<SoundSpeed>();
 
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr pyquokka::Axis A = axis_tag.value;
@@ -549,7 +549,7 @@ Here `closure` returns `amrex::GpuTuple<Pressure, SoundSpeed>`; with a single
 scratch quantity the kernel may return it directly.
 
 - **The scratch extent is a Stencil.** `derive_cells<G, Q...>` fills the update
-  box grown by `G`'s ghost width on each axis, and `view<I>()` is a
+  box grown by `G`'s ghost width on each axis, and `view<Q>()` is a
   `CellReadView<Q, G>`, so reads of the scratch are checked against `G` like
   any other read.
 - **Reads during the fill are checked against extent plus offset.** A read
@@ -557,6 +557,10 @@ scratch quantity the kernel may return it directly.
   by the offset stays inside the input's declared Stencil. To fill scratch of
   extent 2 with a stencil that reaches one cell further, declare the input
   Field with a 3-cell Stencil.
+- **Ask for a quantity by its type.** `view<Q>()` compiles only if the scratch
+  holds a `Q`, and every quantity in one scratch must have a different type.
+  Values with different meanings therefore need different names, as `LowEdge`
+  and `HighEdge` have in the example above.
 - **Scratch can be chained.** A scratch view is an ordinary read view, so a
   second `derive_cells` may read the first under the same rule.
 - **Keep the `CellScratch` alive** until every loop that reads its views has
