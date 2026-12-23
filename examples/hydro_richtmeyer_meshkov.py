@@ -39,8 +39,8 @@ sim.set_integrator("org.pyquokka.integrator:ssprk2")
 @sim.initial_condition(hydro.density)
 def initialize_density(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers(0)
-        y = block.cell_centers(1)
+        x = block.cell_centers("x")
+        y = block.cell_centers("y")
         inside = ctx.xp.abs(x) + ctx.xp.abs(y) <= interface_position
         block.array[...] = ctx.xp.where(inside, inner_density, outer_density)
 
@@ -54,8 +54,8 @@ def initialize_momentum(ctx):
 @sim.initial_condition(hydro.total_energy)
 def initialize_total_energy(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers(0)
-        y = block.cell_centers(1)
+        x = block.cell_centers("x")
+        y = block.cell_centers("y")
         inside = ctx.xp.abs(x) + ctx.xp.abs(y) <= interface_position
         pressure = ctx.xp.where(inside, inner_pressure, outer_pressure)
         block.array[...] = pressure / (gamma - 1.0)

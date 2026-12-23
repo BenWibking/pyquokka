@@ -9,6 +9,7 @@ import pyquokka as qk
 from pyquokka import amr_driver
 from pyquokka._backend import native_backend
 from pyquokka.amr_driver import (
+    AMReXBlock,
     AMReXTaggingBlock,
     AMReXTaggingContext,
     _LeaseGeneration,
@@ -32,6 +33,32 @@ def test_policy_context_is_removed() -> None:
     assert not hasattr(amr_driver, "_PolicyContext")
 
 
+@pytest.mark.parametrize("components", [(), (3,)])
+def test_cell_centers_are_named_by_axis(components: tuple[int, ...]) -> None:
+    generation = _LeaseGeneration()
+    # Unequal sizes, so that exchanging the axes changes the shapes.
+    x, y = np.array([0.25, 0.75]), np.array([1.0, 2.0, 3.0])
+    box = ((0, 0), (1, 2))
+    block = AMReXBlock(np.zeros((2, 3, *components)), (x, y), box, generation)
+    tagging = AMReXTaggingBlock(None, (x, y), box, generation)
+
+    trailing = (1,) * len(components)
+    np.testing.assert_array_equal(
+        block.cell_centers("x"), x.reshape(2, 1, *trailing)
+    )
+    np.testing.assert_array_equal(
+        block.cell_centers("y"), y.reshape(1, 3, *trailing)
+    )
+    np.testing.assert_array_equal(tagging.cell_centers("x"), x.reshape(2, 1))
+    np.testing.assert_array_equal(tagging.cell_centers("y"), y.reshape(1, 3))
+
+    for each in (block, tagging):
+        with pytest.raises(TypeError, match='axis name, "x" or "y", not 0'):
+            each.cell_centers(0)
+        with pytest.raises(ValueError, match="not 'z'"):
+            each.cell_centers("z")
+
+
 def test_coordinate_only_tagging_block_omits_array_and_expires_lease() -> None:
     generation = _LeaseGeneration()
     centers = (np.array([0.125, 0.375, 0.625, 0.875]),)
@@ -42,7 +69,7 @@ def test_coordinate_only_tagging_block_omits_array_and_expires_lease() -> None:
     with pytest.raises(AttributeError, match="unavailable unless refinement_policy binds a field"):
         _ = block.array
 
-    x = block.cell_centers(0)
+    x = block.cell_centers("x")
     assert x.shape == (4,)
     block.tag_where(x < 0.25)
     block.tag_where(x > 0.75)
@@ -55,7 +82,7 @@ def test_coordinate_only_tagging_block_omits_array_and_expires_lease() -> None:
     with pytest.raises(LeaseExpiredError):
         _ = block.array
     with pytest.raises(LeaseExpiredError):
-        block.cell_centers(0)
+        block.cell_centers("x")
     with pytest.raises(LeaseExpiredError):
         block.tag_where(np.zeros((4,), dtype=np.bool_))
     with pytest.raises(LeaseExpiredError):
@@ -103,7 +130,7 @@ def test_field_based_tagging_exposes_readonly_array(tmp_path) -> None:
     @sim.initial_condition(advection.scalar)
     def initialize(ctx):
         for block in ctx.blocks():
-            x = block.cell_centers(0)
+            x = block.cell_centers("x")
             block.array[...] = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
 
     observed = []
@@ -113,7 +140,7 @@ def test_field_based_tagging_exposes_readonly_array(tmp_path) -> None:
         for block in ctx.blocks():
             arr = block.array
             observed.append((arr.shape, arr.flags.writeable))
-            assert arr.shape == block.cell_centers(0).shape
+            assert arr.shape == block.cell_centers("x").shape
             assert not arr.flags.writeable
             block.tag_where(arr > 1.05)
 

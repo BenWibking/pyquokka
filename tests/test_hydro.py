@@ -138,7 +138,7 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
     @simulation.initial_condition(hydro.density)
     def initialize_density(ctx):
         for block in ctx.blocks():
-            x = block.cell_centers(0)
+            x = block.cell_centers("x")
             block.array[...] = 1.0 + density_amplitude * ctx.xp.sin(
                 2.0 * ctx.xp.pi * x
             )
@@ -146,7 +146,7 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
     @simulation.initial_condition(hydro.momentum)
     def initialize_momentum(ctx):
         for block in ctx.blocks():
-            x = block.cell_centers(0)[..., 0]
+            x = block.cell_centers("x")[..., 0]
             density = 1.0 + density_amplitude * ctx.xp.sin(
                 2.0 * ctx.xp.pi * x
             )
@@ -157,7 +157,7 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
     @simulation.initial_condition(hydro.total_energy)
     def initialize_energy(ctx):
         for block in ctx.blocks():
-            x = block.cell_centers(0)
+            x = block.cell_centers("x")
             density = 1.0 + density_amplitude * ctx.xp.sin(
                 2.0 * ctx.xp.pi * x
             )
@@ -167,10 +167,10 @@ def test_euler_density_is_conserved_across_amr_interface(tmp_path: Path) -> None
     @simulation.refinement_policy
     def fixed_refinement(ctx):
         for block in ctx.blocks():
-            x = block.cell_centers(0)
+            x = block.cell_centers("x")
             mask = (x >= 0.25) & (x < 0.75)
-            for direction in range(1, dimension):
-                coordinate = block.cell_centers(direction)
+            for axis in ("x", "y")[1:dimension]:
+                coordinate = block.cell_centers(axis)
                 mask = mask & (coordinate >= 0.25) & (coordinate < 0.75)
             block.tag_where(mask)
 
@@ -226,16 +226,16 @@ def test_stock_operators_pass_contract_audit(
         @sim.initial_condition(advection.scalar)
         def init_scalar(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 block.array[...] = 1.0 + 0.2 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
 
         @sim.refinement_policy
         def refine_center(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 mask = (x >= 0.25) & (x < 0.75)
-                for direction in range(1, dimension):
-                    coordinate = block.cell_centers(direction)
+                for axis in ("x", "y")[1:dimension]:
+                    coordinate = block.cell_centers(axis)
                     mask = mask & (coordinate >= 0.25) & (coordinate < 0.75)
                 block.tag_where(mask)
 
@@ -266,13 +266,13 @@ def test_stock_operators_pass_contract_audit(
         @sim.initial_condition(hydro.density)
         def init_rho(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 block.array[...] = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
 
         @sim.initial_condition(hydro.momentum)
         def init_mom(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)[..., 0]
+                x = block.cell_centers("x")[..., 0]
                 rho = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
                 block.array[...] = 0.0
                 block.array[..., 0] = rho * 0.4
@@ -280,17 +280,17 @@ def test_stock_operators_pass_contract_audit(
         @sim.initial_condition(hydro.total_energy)
         def init_energy(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 rho = 1.0 + 0.1 * ctx.xp.sin(2.0 * ctx.xp.pi * x)
                 block.array[...] = 1.0 / (gamma - 1.0) + 0.5 * rho * 0.16
 
         @sim.refinement_policy
         def refine_center(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 mask = (x >= 0.25) & (x < 0.75)
-                for direction in range(1, dimension):
-                    coordinate = block.cell_centers(direction)
+                for axis in ("x", "y")[1:dimension]:
+                    coordinate = block.cell_centers(axis)
                     mask = mask & (coordinate >= 0.25) & (coordinate < 0.75)
                 block.tag_where(mask)
 

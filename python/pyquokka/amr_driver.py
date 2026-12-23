@@ -1,11 +1,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 import numpy as np
 
 from .errors import LeaseExpiredError
+
+
+AxisName = Literal["x", "y", "z"]
+_AXIS_NAMES = ("x", "y", "z")
+
+
+def _centers_along(
+    axis: AxisName, centers: tuple[np.ndarray, ...], ndim: int
+) -> np.ndarray:
+    """Coordinates along a named axis, shaped to broadcast over ndim axes."""
+    names = _AXIS_NAMES[: len(centers)]
+    if axis not in names:
+        choices = " or ".join(f'"{name}"' for name in names)
+        message = f"cell_centers takes an axis name, {choices}, not {axis!r}"
+        if isinstance(axis, str):
+            raise ValueError(message)
+        raise TypeError(message)
+    position = names.index(axis)
+    shape = [1] * ndim
+    shape[position] = centers[position].size
+    return centers[position].reshape(shape)
 
 
 class _LeaseGeneration:
@@ -32,13 +53,9 @@ class AMReXBlock:
         self._generation.check()
         return self._array
 
-    def cell_centers(self, direction: int) -> np.ndarray:
+    def cell_centers(self, axis: AxisName) -> np.ndarray:
         self._generation.check()
-        if direction < 0 or direction >= len(self._centers):
-            raise IndexError("cell-center direction is outside the dimension")
-        shape = [1] * self._array.ndim
-        shape[direction] = self._centers[direction].size
-        return self._centers[direction].reshape(shape)
+        return _centers_along(axis, self._centers, self._array.ndim)
 
 
 class AMReXInitializationContext:
@@ -83,13 +100,9 @@ class AMReXTaggingBlock:
         view.flags.writeable = False
         return view
 
-    def cell_centers(self, direction: int) -> np.ndarray:
+    def cell_centers(self, axis: AxisName) -> np.ndarray:
         self._generation.check()
-        if direction < 0 or direction >= len(self._centers):
-            raise IndexError("cell-center direction is outside the dimension")
-        shape = [1] * self._tags.ndim
-        shape[direction] = self._centers[direction].size
-        return self._centers[direction].reshape(shape)
+        return _centers_along(axis, self._centers, self._tags.ndim)
 
     def tag_where(self, mask: np.ndarray) -> None:
         self._generation.check()

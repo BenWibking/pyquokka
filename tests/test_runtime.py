@@ -67,7 +67,7 @@ def test_restart_reads_tiny_values(tmp_path: Path, value: float) -> None:
 
         def initialize(ctx):
             for block in ctx.blocks(include_ghosts=False):
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 block.array[...] = ctx.xp.where(x < 0.4, value, 1.0)
 
         simulation._initial_conditions[0] = (field, initialize)
@@ -192,7 +192,7 @@ def test_diagnostic_batches_follow_regridded_layouts(tmp_path, integrator):
     @simulation.refinement_policy
     def moving_region(ctx):
         for block in ctx.blocks():
-            x = block.cell_centers(0)
+            x = block.cell_centers("x")
             block.tag_where((x >= region[0]) & (x < region[1]))
 
     @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
@@ -307,7 +307,7 @@ def test_dynamic_regrid_restart_equivalence_and_mesh_epoch(tmp_path: Path) -> No
         @simulation.refinement_policy
         def moving_region(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 block.tag_where((x >= region[0]) & (x < region[1]))
 
         @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
