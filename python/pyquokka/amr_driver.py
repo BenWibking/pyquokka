@@ -13,9 +13,9 @@ _AXIS_NAMES = ("x", "y", "z")
 
 
 def _centers_along(
-    axis: AxisName, centers: tuple[np.ndarray, ...], ndim: int
+    axis: AxisName, centers: tuple[np.ndarray, ...]
 ) -> np.ndarray:
-    """Coordinates along a named axis, shaped to broadcast over ndim axes."""
+    """Coordinates along a named axis, shaped to broadcast over spatial axes."""
     names = _AXIS_NAMES[: len(centers)]
     if axis not in names:
         choices = " or ".join(f'"{name}"' for name in names)
@@ -24,7 +24,7 @@ def _centers_along(
             raise ValueError(message)
         raise TypeError(message)
     position = names.index(axis)
-    shape = [1] * ndim
+    shape = [1] * len(centers)
     shape[position] = centers[position].size
     return centers[position].reshape(shape)
 
@@ -55,7 +55,7 @@ class AMReXBlock:
 
     def cell_centers(self, axis: AxisName) -> np.ndarray:
         self._generation.check()
-        return _centers_along(axis, self._centers, self._array.ndim)
+        return _centers_along(axis, self._centers)
 
 
 class AMReXInitializationContext:
@@ -102,7 +102,7 @@ class AMReXTaggingBlock:
 
     def cell_centers(self, axis: AxisName) -> np.ndarray:
         self._generation.check()
-        return _centers_along(axis, self._centers, self._tags.ndim)
+        return _centers_along(axis, self._centers)
 
     def tag_where(self, mask: np.ndarray) -> None:
         self._generation.check()

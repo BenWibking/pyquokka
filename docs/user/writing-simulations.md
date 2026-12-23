@@ -186,22 +186,21 @@ Inside the callback:
   Fields append the component axis (for example, `(nx, 3)` in 1D or
   `(nx, ny, 3)` in 2D for `hydro.momentum`).
 - `block.cell_centers(axis)`: 1D cell-center coordinates along `"x"` or, in 2D,
-  `"y"`, reshaped to broadcast cleanly against
-  `block.array`.
+  `"y"`, reshaped to broadcast across the block's spatial grid (`(nx,)` in 1D;
+  `(nx, 1)` and `(1, ny)` in 2D, without a trailing component axis).
 - `block.valid_box`: tuple of `(lo, hi)` cell index tuples for the block.
 
 ### Initializing multi-component Fields
 
 For a vector Field such as 3-component `hydro.momentum`, `block.array` has shape
-`(nx, 3)` in 1D or `(nx, ny, 3)` in 2D. Because `block.cell_centers("x")` carries
-a trailing singleton axis to broadcast with `block.array`, index `[..., 0]` when
-assigning a single component slice:
+`(nx, 3)` in 1D or `(nx, ny, 3)` in 2D. Because `block.cell_centers("x")` has
+spatial shape only, it broadcasts directly onto a component slice:
 
 ```python
 @sim.initial_condition(hydro.momentum)
 def initialize_momentum(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers("x")[..., 0]
+        x = block.cell_centers("x")
         block.array[...] = 0.0
         block.array[..., 0] = 0.01 * ctx.xp.sin(2.0 * math.pi * x)
 ```
