@@ -148,10 +148,12 @@ void AdvectionFlux(amrex::Array4<amrex::Real const> const &q_in,
 
 ### The PyQuokka version
 
-**Step 1: declare what the kernel touches.** These structs replace the
-`Array4` arguments. The Stencil replaces the ghost-cell count: face `i` needs
-the slopes of cells `i - 1` and `i`, so it reads cells `i - 2` through `i + 1`,
-which is a two-cell stencil.
+**Step 1: declare what the kernel touches.** `AdvectionReads` and
+`AdvectionFluxes` replace the `q_in` and `flux_in` arguments. The Stencil
+replaces the ghost-cell count: the kernel reconstructs one cell beyond the
+update box, and each reconstruction reads one cell further, so it needs two.
+`LowEdge` and `HighEdge` name the two values that the kernel stores per cell in
+place of `right_in` and `left_in`.
 
 ```cpp
 using pyquokka::Axis;
@@ -166,30 +168,61 @@ struct AdvectionReads {
 struct AdvectionFluxes {
   pyquokka::DirectionalFluxView<AdvectedScalar> q;
 };
+
+// The reconstructed values just inside a cell's low and high faces.
+struct LowEdgeTag {};
+struct HighEdgeTag {};
+using LowEdge = pyquokka::Quantity<LowEdgeTag>;
+using HighEdge = pyquokka::Quantity<HighEdgeTag>;
+
+// One cell of reach along axis A and none across it.
+template <Axis A>
+constexpr pyquokka::Stencil one_cell_along =
+    A == Axis::x   ? pyquokka::Stencil::cells({{-1, 1}})
+    : A == Axis::y ? pyquokka::Stencil::cells({{0, 0}, {-1, 1}})
+                   : pyquokka::Stencil::cells({{0, 0}, {0, 0}, {-1, 1}});
 ```
 
-**Step 2: write the kernel.** `for_each_axis` replaces the per-direction calls,
-and `for_each_face` replaces `ParallelFor` together with its `Box`.
+**Step 2: write the kernel.** It keeps Quokka's two loops. `derive_cells`
+replaces the loop over the grown box and allocates the temporary;
+`for_each_face` replaces the loop over faces; and `for_each_axis` replaces the
+per-direction calls.
 
 ```cpp
 int advection_rhs(AdvectionReads const &reads, AdvectionFluxes const &fluxes,
                   std::array<amrex::Real, AMREX_SPACEDIM> const &velocity) {
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
+    // (di, dj, dk) is one step along axis A.
+    constexpr int di = A == Axis::x ? 1 : 0;
+    constexpr int dj = A == Axis::y ? 1 : 0;
+    constexpr int dk = A == Axis::z ? 1 : 0;
     auto const q = reads.q;
     auto const flux = fluxes.q.template axis<A>();
     amrex::Real const v = velocity[static_cast<int>(A)];
 
+    // Loop 1, over cells: each cell returns the values at both of its edges.
+    using Cell = pyquokka::GrownCell<one_cell_along<A>>;
+    auto const edges =
+        pyquokka::derive_cells<one_cell_along<A>, LowEdge, HighEdge>(
+            q, [=] AMREX_GPU_DEVICE(Cell cell) noexcept {
+              amrex::Real const qm = q.template at<-di, -dj, -dk>(cell).raw();
+              amrex::Real const q0 = q.at(cell).raw();
+              amrex::Real const qp = q.template at<di, dj, dk>(cell).raw();
+              amrex::Real const slope = minmod(qp - q0, q0 - qm);
+              return amrex::makeTuple(
+                  pyquokka::QuantityAccess::make<LowEdge>(q0 - 0.5 * slope),
+                  pyquokka::QuantityAccess::make<HighEdge>(q0 + 0.5 * slope));
+            });
+    auto const low_edge = edges.template view<0>();
+    auto const high_edge = edges.template view<1>();
+
+    // Loop 2, over faces: neighbor<-1> is the cell below the face and
+    // neighbor<0> the cell above it.
     pyquokka::for_each_face(
         flux, [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
-          amrex::Real const qmm = q.template neighbor<-2>(face).raw(); // i - 2
-          amrex::Real const qm = q.template neighbor<-1>(face).raw();  // i - 1
-          amrex::Real const qp = q.template neighbor<0>(face).raw();   // i
-          amrex::Real const qpp = q.template neighbor<1>(face).raw();  // i + 1
-
-          amrex::Real const left = qm + 0.5 * minmod(qp - qm, qm - qmm);
-          amrex::Real const right = qp - 0.5 * minmod(qpp - qp, qp - qm);
-
+          amrex::Real const left = high_edge.template neighbor<-1>(face).raw();
+          amrex::Real const right = low_edge.template neighbor<0>(face).raw();
           flux.store(face, pyquokka::FluxOf<AdvectedScalar>::from_raw(
                                v * (v < 0.0 ? right : left)));
         });
@@ -225,14 +258,18 @@ component.field(scalar)
 
 ### What changed
 
-**A kernel writes only to the cell or face it is visiting.** Quokka's first
-loop scatters: cell `i` writes `left(i + 1)` and `right(i)`. PyQuokka has no way
-to write to a neighbor, so turn the loop around: visit each face and gather the
-cells it needs. The `left` and `right` arrays then become local variables. The
-cost is that each slope is computed twice, once for each face of the cell. That
-is fine for a cheap limiter; when the per-cell work is expensive, such as an
-equation of state, compute it once with
-[`derive_cells`](#plugin-private-scratch).
+**A cell stores its own results, and faces look them up.** In Quokka, cell `i`
+writes `right(i)` and `left(i + 1)`. A PyQuokka kernel cannot write to a
+neighbor, so cell `i` returns both edge values and `derive_cells` stores them at
+index `i`. The face loop then finds its left state in the cell below and its
+right state in the cell above. The algorithm is the same: one reconstruction per
+cell and two stored values. Only the index of the left state differs.
+
+**Reconstruct per cell, not per face.** A face loop could read the four cells
+around it and compute both slopes itself, but then every cell is reconstructed
+twice per axis. Use the pattern above for any reconstruction, especially an
+expensive one such as PPM. See [Plugin-private scratch](#plugin-private-scratch)
+for the rules on `derive_cells`.
 
 **There is no update loop.** Return the flux and stop. The runtime applies the
 flux divergence, the Runge-Kutta combination, and the AMR reflux, so there is
@@ -248,14 +285,15 @@ no counterpart to Quokka's `PredictStep` or `AddFluxesRK2`.
 | `q(i + 1, j - 1, k)` in a cell loop | `q.at<1, -1>(cell)` |
 | `q(i - 1, j, k)`, `q(i, j, k)` in a face loop, permuted by `DIR` | `q.neighbor<-1>(face)`, `q.neighbor<0>(face)` |
 | `template <FluxDir DIR>`, `Array4View`, `reorderMultiIndex` | `for_each_axis` and `LoopFace<A>` |
+| `left(i + 1, j, k) = a; right(i, j, k) = b` | Return both from `derive_cells`; read them with `neighbor<-1>` and `neighbor<0>` |
 | `flux(i, j, k) = f` | `flux.store(face, FluxOf<Q>::from_raw(f))` |
 | Component index, `cons(i, j, k, energy_index)` | One named view per Field |
 | Ghost-cell count `nghost` | The Stencil in the view type and in `read_field` |
 
 Offsets are template arguments so that the compiler can check them against the
-Stencil: `neighbor<2>(face)` above does not compile. Inside a generic lambda or
-template, C++ also requires the `template` keyword before them, as in
-`q.template neighbor<-1>(face)`. It has no effect on what the call does.
+Stencil: `low_edge.neighbor<1>(face)` above does not compile. Inside a generic
+lambda or template, C++ also requires the `template` keyword before them, as in
+`low_edge.template neighbor<0>(face)`. It has no effect on what the call does.
 
 ## Writing physics operators
 
