@@ -586,6 +586,13 @@ scratch quantity the kernel may return it directly.
   reduce locally with AMReX reduction types (`amrex::ReduceOps` /
   `amrex::ParReduce`); their MPI collectives go through
   `DiagnosticInvocation`.
+- **No positional indexing:** Name quantities by type and cells and faces by
+  loop token. Two kinds of integer are allowed: relative stencil offsets passed
+  as template arguments, which the compiler bounds-checks, and the literals
+  `[0]`, `[1]`, and `[2]` on a 3-vector. Values selected by the current axis,
+  such as `velocity[static_cast<int>(A)]`, still need an integer because the
+  interface has no named access yet
+  ([ADR 0008](adr/0008-no-positional-indexing-in-user-code.md)).
 - **Callback-scoped views:** Borrowed views and hierarchy aliases are valid only
   for the duration of the callback.
 - **CPU targets today:** Target the supported 1D and 2D CPU backends. GPU

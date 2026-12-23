@@ -46,6 +46,11 @@ Patterns in the current plugins that should not spread:
   Its `.timestep()` callback still converts every cell again,
   because scratch is not shared between callbacks. An operator with a more
   expensive EOS or a radiation closure should use the same single pass.
+- **Positional indexing.** User-authored code must not index by position
+  (ADR 0008), but both stock operators index `dx`, `velocity`, or `periodic` by
+  integer, and `plugins/diagnostic_conserved_mass.cpp` uses raw `(i, j, k,
+  component)` indices. The interface does not yet offer named alternatives for
+  these.
 - **NaN as an error channel.** `hllc_flux` returns a NaN flux for an
   inadmissible state. Under debug/opt-in contract auditing
   (`PYQUOKKA_AUDIT_CONTRACTS=1`) the runtime aborts on non-finite flux output,
