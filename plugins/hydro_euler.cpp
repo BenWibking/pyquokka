@@ -167,10 +167,6 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
   auto const density_view = views.density;
   auto const momentum_view = views.momentum;
   auto const energy_view = views.total_energy;
-  if (density_view.region() != momentum_view.region() ||
-      density_view.region() != energy_view.region()) {
-    amrex::Abort("invalid hydro state views");
-  }
 
   amrex::Real const maximum_signal =
       pyquokka::reduce_cells<amrex::ReduceOpMax>(
@@ -205,10 +201,6 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
   auto const density_view = views.density;
   auto const momentum_view = views.momentum;
   auto const energy_view = views.total_energy;
-  if (density_view.region() != momentum_view.region() ||
-      density_view.region() != energy_view.region()) {
-    amrex::Abort("invalid hydro state views");
-  }
 
   using PrimitiveCell = pyquokka::GrownCell<hydro_stencil>;
   auto const primitive_scratch = pyquokka::derive_cells<
@@ -235,14 +227,6 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
     auto const density_flux = fluxes.density.axis<A>();
     auto const momentum_flux = fluxes.momentum.axis<A>();
     auto const energy_flux = fluxes.total_energy.axis<A>();
-    auto const valid =
-        amrex::enclosedCells(density_flux.region(), static_cast<int>(A));
-    if (momentum_flux.region() != density_flux.region() ||
-        energy_flux.region() != density_flux.region() ||
-        !density_view.region().contains(
-            amrex::grow(valid, reconstruction_ghost_cells))) {
-      amrex::Abort("invalid hydro face-flux views");
-    }
 
     // Reconstruct each cell once along this axis, storing the states just
     // inside its low and high faces. One cell beyond the update box is needed

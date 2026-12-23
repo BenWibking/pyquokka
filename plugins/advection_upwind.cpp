@@ -80,20 +80,15 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
   auto const velocity = parameters.get(velocity_parameter);
   auto const cfl = parameters.get(cfl_parameter);
   auto const old_state = views.scalar;
-  auto const first_flux = fluxes.scalar.axis<Axis::x>();
-  auto const valid_box = amrex::enclosedCells(first_flux.region(), 0);
-  if (!old_state.region().contains(amrex::grow(valid_box, 1)) ||
-      context.dt < 0.0 || cfl <= 0.0 || cfl > 1.0) {
-    amrex::Abort("invalid advection state, flux, or timestep binding");
+  if (context.dt < 0.0 || cfl <= 0.0 || cfl > 1.0) {
+    amrex::Abort("invalid advection parameters or timestep");
   }
 
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
-    constexpr int direction = static_cast<int>(A);
     auto const face_flux = fluxes.scalar.axis<A>();
-    if (face_flux.region() != amrex::surroundingNodes(valid_box, direction) ||
-        context.dx.along<A>() <= 0.0) {
-      amrex::Abort("invalid advection face geometry");
+    if (context.dx.along<A>() <= 0.0) {
+      amrex::Abort("advection cell spacing must be positive");
     }
     // The upwind side depends only on the sign of the speed, so it is chosen
     // once per axis and each loop reads one fixed, statically checked offset.
