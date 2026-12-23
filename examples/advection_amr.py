@@ -42,14 +42,14 @@ mass = sim.add_diagnostic(
 def initialize_scalar(ctx):
     xp = ctx.xp
     for block in ctx.blocks(include_ghosts=False):
-        x = block.cell_centers(0)
+        x = block.cell_centers("x")
         block.array[...] = 1.0 + 0.1 * xp.sin(2.0 * math.pi * x)
 
 
 @sim.refinement_policy
 def fixed_refinement(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers(0)
+        x = block.cell_centers("x")
         block.tag_where((x >= 0.25) & (x < 0.75))
 
 

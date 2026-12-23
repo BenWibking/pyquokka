@@ -33,7 +33,7 @@ def test_inactive_subcycles_match_shallow_plan(tmp_path, method, finest):
         @sim.initial_condition(op.scalar)
         def initialize(ctx):
             for block in ctx.blocks():
-                block.array[...] = 1.0 + 0.1 * ctx.xp.sin(6.0 * block.cell_centers(0))
+                block.array[...] = 1.0 + 0.1 * ctx.xp.sin(6.0 * block.cell_centers("x"))
 
         @sim.refinement_policy(field=op.scalar)
         def refine(ctx):
@@ -42,9 +42,9 @@ def test_inactive_subcycles_match_shallow_plan(tmp_path, method, finest):
                 return
             radius = 0.25 / 2**ctx.level
             for block in ctx.blocks():
-                inside = abs(block.cell_centers(0) - 0.5) < radius
+                inside = abs(block.cell_centers("x") - 0.5) < radius
                 if dimension == 2:
-                    inside = inside & (abs(block.cell_centers(1) - 0.5) < radius)
+                    inside = inside & (abs(block.cell_centers("y") - 0.5) < radius)
                 block.tag_where(inside)
 
         return sim.run(stop_time=0.02)
@@ -94,9 +94,9 @@ def test_coordinate_only_tagging_is_sparse_at_high_depth(tmp_path):
         radius = 0.25 / 2**ctx.level
         for block in ctx.blocks():
             assert not hasattr(block, "array")
-            inside = abs(block.cell_centers(0) - 0.5) < radius
+            inside = abs(block.cell_centers("x") - 0.5) < radius
             if dimension == 2:
-                inside = inside & (abs(block.cell_centers(1) - 0.5) < radius)
+                inside = inside & (abs(block.cell_centers("y") - 0.5) < radius)
             block.tag_where(inside)
 
     compiled = sim.compile()

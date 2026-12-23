@@ -40,7 +40,7 @@ sim.add_diagnostic(
 @sim.initial_condition(hydro.density)
 def initialize_density(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers(0)
+        x = block.cell_centers("x")
         block.array[...] = background_density + amplitude * ctx.xp.sin(
             2.0 * math.pi * x
         )
@@ -49,7 +49,7 @@ def initialize_density(ctx):
 @sim.initial_condition(hydro.momentum)
 def initialize_momentum(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers(0)[..., 0]
+        x = block.cell_centers("x")[..., 0]
         block.array[...] = 0.0
         block.array[..., 0] = amplitude * sound_speed * ctx.xp.sin(
             2.0 * math.pi * x
@@ -59,7 +59,7 @@ def initialize_momentum(ctx):
 @sim.initial_condition(hydro.total_energy)
 def initialize_total_energy(ctx):
     for block in ctx.blocks():
-        x = block.cell_centers(0)
+        x = block.cell_centers("x")
         perturbation = amplitude * ctx.xp.sin(2.0 * math.pi * x)
         density = background_density + perturbation
         momentum = amplitude * sound_speed * ctx.xp.sin(2.0 * math.pi * x)

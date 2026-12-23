@@ -243,12 +243,12 @@ authors and verified by tests:
   `ElementwiseKernel` (and `.T` the result back), ensuring adjacent GPU threads
   issue coalesced stride-1 accesses along `x` on both NVIDIA warps and AMD
   64-lane wavefronts while user code stays in natural `(x, y, z)` order.
-- **Lazy device-side `cell_centers(direction)`:** Currently
+- **Lazy device-side `cell_centers(axis)`:** Currently
   `make_centers_array` in `src/python/amr_driver_bindings.cpp` allocates a
   host `double[]` for every axis of every box up front, even when a callback
   never calls `cell_centers`. Under this proposal, C++ passes only the scalar
   box metadata (`valid_box`, `prob_lo`, `dx`) to the block object, and
-  `block.cell_centers(direction)` computes the 1D coordinate array lazily on
+  `block.cell_centers(axis)` computes the 1D coordinate array lazily on
   the active backend:
 
   ```python
@@ -544,7 +544,7 @@ def tag_disk_and_shock(rho, x, y, rho_min, r_max):
 def refine_disk(ctx):
     for block in ctx.blocks():
         mask = tag_disk_and_shock(
-            block.array, block.cell_centers(0), block.cell_centers(1), 10.0, 0.4
+            block.array, block.cell_centers("x"), block.cell_centers("y"), 10.0, 0.4
         )
         block.tag_where(mask)
 ```
@@ -617,7 +617,7 @@ initial conditions completely on the GPU:
 
 ```python
 def inside_interface(block, dimension):
-    l1_radius = sum(xp.abs(block.cell_centers(axis)) for axis in range(dimension))
+    l1_radius = sum(xp.abs(block.cell_centers(axis)) for axis in "xyz"[:dimension])
     return l1_radius <= interface_position
 
 @sim.initial_condition(hydro.density)
@@ -805,7 +805,7 @@ Inside `DiagnosticRunner::record`:
    - `block.uncovered_mask`: a read-only zero-copy DLPack view of
      `batch.mask(level)` (`int32` on device/host), avoiding redundant mask
      computation and preventing double-counting across AMR levels;
-   - lazy `block.cell_centers(direction)` and `block.valid_box`;
+   - lazy `block.cell_centers(axis)` and `block.valid_box`;
    - level metadata (`level.level`, `level.cell_volume`, `level.dx`,
      `level.time`, `level.coarse_step`).
 

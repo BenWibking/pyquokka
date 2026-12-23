@@ -60,8 +60,8 @@ levels = st.sampled_from([0, 1])
 
 def coarse_lookup(values: np.ndarray, block) -> np.ndarray:
     """Values at a block's cells, from coarse-cell data, at any AMR level."""
-    i = np.floor(np.ravel(block.cell_centers(0)) * CELLS).astype(int)
-    j = np.floor(np.ravel(block.cell_centers(1)) * CELLS).astype(int)
+    i = np.floor(np.ravel(block.cell_centers("x")) * CELLS).astype(int)
+    j = np.floor(np.ravel(block.cell_centers("y")) * CELLS).astype(int)
     return values[np.ix_(i, j)]
 
 
@@ -92,7 +92,7 @@ def run_once(configure, *, max_level: int, max_grid_size: int, stop_time: float)
             @simulation.refinement_policy
             def refine_center(ctx):
                 for block in ctx.blocks():
-                    x, y = block.cell_centers(0), block.cell_centers(1)
+                    x, y = block.cell_centers("x"), block.cell_centers("y")
                     block.tag_where(
                         (x >= 0.25) & (x < 0.75) & (y >= 0.25) & (y < 0.75)
                     )
