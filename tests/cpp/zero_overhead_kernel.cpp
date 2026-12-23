@@ -140,7 +140,7 @@ extern "C" void typed_scratch_kernel(UpwindState state) noexcept {
             return pyquokka::QuantityAccess::make<pyquokka::hydro::Density>(
                 2.0 * state.at(cell).raw());
           });
-  consume_scratch_view(scratch.view<0>());
+  consume_scratch_view(scratch.view<pyquokka::hydro::Density>());
 }
 
 extern "C" void typed_flux_view_kernel(UpwindState state, XDensityFlux flux,

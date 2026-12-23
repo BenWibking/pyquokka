@@ -32,6 +32,8 @@ DERIVE_RESULT = (
     "derive_cells kernel must return amrex::GpuTuple of the scratch "
     "quantities, in order"
 )
+SCRATCH_VIEW = "CellScratch::view<Q> needs a quantity stored in this scratch"
+REPEATED_QUANTITY = "CellScratch quantities must have distinct types"
 DELETED_DIAGNOSTICS = (
     "deleted function",
     "explicitly deleted",
@@ -116,6 +118,12 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "CASE_SCRATCH_VIEW_FROM_TEMPORARY": (
         ("view",),
         DELETED_DIAGNOSTICS,
+    ),
+    "CASE_SCRATCH_VIEW_MISSING": ((SCRATCH_VIEW,), ()),
+    "CASE_SCRATCH_REPEATED_QUANTITY": ((REPEATED_QUANTITY,), ()),
+    "CASE_SCRATCH_VIEW_BY_POSITION": (
+        ("view",),
+        NO_MATCHING_STORE_DIAGNOSTICS,
     ),
     "CASE_SCRATCH_FACE_ABOVE": ((FACE_OFFSET,), ()),
     "CASE_DERIVE_WRONG_RESULT": ((DERIVE_RESULT,), ()),
