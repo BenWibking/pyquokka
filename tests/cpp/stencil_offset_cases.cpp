@@ -8,6 +8,7 @@
 // with the diagnostic named in check_stencil_offsets.py.
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/resolved_view.hpp>
+#include <pyquokka/source/v1/invocations.hpp>
 #if defined(CASE_BINDING_STENCIL_MISMATCH)
 #include <pyquokka/source/v1/plugin.hpp>
 #endif
@@ -273,6 +274,27 @@ XFluxView rejected(pyquokka::RealFaceFluxView const &raw) {
 // Kernels cannot wrap their own box in a rate view to forge LoopCell.
 DensityRateView rejected(pyquokka::RealCellWriteView const &raw) {
   return DensityRateView(raw);
+}
+#elif defined(CASE_CONSTRUCT_DIAGNOSTIC_CELL)
+// Diagnostics cannot forge a DiagnosticCell from raw integers.
+pyquokka::plugin::DiagnosticCell rejected() {
+  return pyquokka::plugin::DiagnosticCell(0, 0, 0, 0);
+}
+#elif defined(CASE_CONSTRUCT_DIAGNOSTIC_SCALAR_VIEW)
+// Diagnostics cannot wrap raw MultiArray4 storage in a DiagnosticScalarView.
+pyquokka::plugin::DiagnosticScalarView
+rejected(amrex::MultiArray4<amrex::Real const> arrays) {
+  return pyquokka::plugin::DiagnosticScalarView(arrays, 0);
+}
+#elif defined(CASE_DIAGNOSTIC_LEVEL_BY_POSITION)
+// Diagnostics visit levels with for_each_level, not by integer index.
+auto rejected(pyquokka::plugin::DiagnosticInvocation const &invocation) {
+  return invocation.level(0);
+}
+#elif defined(CASE_DIAGNOSTIC_INCLUDED_RAW)
+// Diagnostics use reduce_uncovered rather than indexing raw coverage masks.
+auto const &rejected(pyquokka::plugin::DiagnosticLevel const &level) {
+  return level.included();
 }
 #elif defined(CASE_INVALID_SCRATCH_RANGE)
 // A scratch extent excluding 0 is rejected even if the kernel reads no views.

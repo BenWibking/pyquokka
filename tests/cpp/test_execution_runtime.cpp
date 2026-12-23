@@ -247,45 +247,31 @@ pyquokka::plugin::Component const &test_diagnostic_component() {
                .requires_synchronized_hierarchy()
                .evaluate([](DiagnosticInvocation const &invocation) {
                  if (check_mask_reuse) {
+                   std::vector<amrex::iMultiFab const *> current_masks;
+                   invocation.for_each_level(
+                       [&](DiagnosticLevel const &level) {
+                         current_masks.push_back(
+                             &detail::DiagnosticAccess::included(level));
+                       });
                    if (previous_masks.empty()) {
-                     for (std::size_t level = 0;
-                          level < invocation.level_count(); ++level) {
-                       previous_masks.push_back(
-                           &invocation.level(level).included());
-                     }
+                     previous_masks = std::move(current_masks);
                    } else {
-                     assert(previous_masks.size() == invocation.level_count());
-                     for (std::size_t level = 0;
-                          level < invocation.level_count(); ++level) {
-                       assert(previous_masks[level] ==
-                              &invocation.level(level).included());
-                     }
+                     assert(previous_masks == current_masks);
                      previous_masks.clear();
                    }
                  }
                  amrex::Real local_mass = 0.0;
-                 for (std::size_t level_index = 0;
-                      level_index < invocation.level_count(); ++level_index) {
-                   auto const entry = invocation.level(level_index);
-                   assert(entry.reads().size() == 1);
-                   auto const &read = entry.reads()[0];
-                   auto const data = read.values->const_arrays();
-                   auto const included = entry.included().const_arrays();
-                   int const component_offset = read.component_offset;
+                 invocation.for_each_level([&](DiagnosticLevel const &entry) {
+                   auto const values =
+                       detail::DiagnosticAccess::scalar_read(entry, "scalar");
                    local_mass +=
                        entry.cell_volume() *
-                       amrex::ParReduce(
-                           amrex::TypeList<amrex::ReduceOpSum>{},
-                           amrex::TypeList<amrex::Real>{}, *read.values,
-                           amrex::IntVect(0),
-                           [=] AMREX_GPU_DEVICE(int box, int i, int j,
-                                                int k) noexcept
-                               -> amrex::GpuTuple<amrex::Real> {
-                             return {included[box](i, j, k) != 0
-                                         ? data[box](i, j, k, component_offset)
-                                         : 0.0};
+                       entry.reduce_uncovered<amrex::ReduceOpSum>(
+                           [=] AMREX_GPU_DEVICE(
+                               DiagnosticCell cell) noexcept {
+                             return values.at(cell);
                            });
-                 }
+                 });
                  auto const mass = invocation.reduce_sum(local_mass);
                  auto evaluations = invocation.load_state<amrex::Real>();
                  evaluations += 1.0;

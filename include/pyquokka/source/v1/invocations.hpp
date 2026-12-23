@@ -5,6 +5,7 @@
 #include <AMReX_Geometry.H>
 #include <AMReX_GpuContainers.H>
 #include <AMReX_MultiFab.H>
+#include <AMReX_ParReduce.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_iMultiFab.H>
 
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -247,29 +249,132 @@ struct DiagnosticHierarchy {
   int refinement_ratio = 1;
 };
 
-class MultiFabRead {
+class DiagnosticInvocation;
+class DiagnosticLevel;
+class DiagnosticScalarView;
+
+namespace detail {
+struct DiagnosticAccess;
+
+template <typename ReduceOp, typename T>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr T
+reduce_identity() noexcept {
+  if constexpr (std::is_same_v<ReduceOp, amrex::ReduceOpSum>) {
+    return T{0};
+  } else if constexpr (std::is_same_v<ReduceOp, amrex::ReduceOpMin>) {
+    return std::numeric_limits<T>::max();
+  } else if constexpr (std::is_same_v<ReduceOp, amrex::ReduceOpMax>) {
+    return std::numeric_limits<T>::lowest();
+  } else {
+    static_assert(std::is_same_v<ReduceOp, amrex::ReduceOpSum>,
+                  "reduce_uncovered supports amrex::ReduceOpSum, "
+                  "amrex::ReduceOpMin, and amrex::ReduceOpMax");
+    return T{};
+  }
+}
+} // namespace detail
+
+// An uncovered valid cell visited by `DiagnosticLevel::reduce_uncovered`.
+// Carries no public constructor, no arithmetic, and no raw coordinate getters.
+class DiagnosticCell {
+private:
+  friend class DiagnosticScalarView;
+  friend struct detail::DiagnosticAccess;
+
+  AMREX_GPU_HOST_DEVICE constexpr DiagnosticCell(int box, int i, int j,
+                                                 int k) noexcept
+      : box_(box), i_(i), j_(j), k_(k) {}
+
+  int box_;
+  int i_;
+  int j_;
+  int k_;
+};
+
+// Read-only view over a single-component field on one AMR level, indexed only
+// by a DiagnosticCell produced by `DiagnosticLevel::reduce_uncovered`.
+class DiagnosticScalarView {
 public:
-  explicit MultiFabRead(NamedMultiFabRead const &read) : read_(&read) {
-    if (read.values == nullptr || read.component_offset < 0 ||
-        read.components <= 0 ||
-        read.component_offset + read.components > read.values->nComp()) {
-      amrex::Abort("invalid diagnostic MultiFab read");
-    }
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+  at(DiagnosticCell cell) const noexcept {
+    return arrays_[cell.box_](cell.i_, cell.j_, cell.k_, component_offset_);
   }
-  [[nodiscard]] amrex::MultiFab const &multifab() const {
-    return *read_->values;
-  }
-  [[nodiscard]] int component_offset() const noexcept {
-    return read_->component_offset;
-  }
-  [[nodiscard]] int components() const noexcept { return read_->components; }
 
 private:
-  NamedMultiFabRead const *read_;
+  friend struct detail::DiagnosticAccess;
+
+  DiagnosticScalarView(amrex::MultiArray4<amrex::Real const> arrays,
+                       int component_offset) noexcept
+      : arrays_(arrays), component_offset_(component_offset) {}
+
+  amrex::MultiArray4<amrex::Real const> arrays_;
+  int component_offset_ = 0;
 };
+
+namespace detail {
+struct DiagnosticAccess {
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static constexpr
+      DiagnosticCell
+      cell(int box, int i, int j, int k) noexcept {
+    return DiagnosticCell(box, i, j, k);
+  }
+
+  [[nodiscard]] static DiagnosticScalarView
+  scalar_view(amrex::MultiArray4<amrex::Real const> arrays,
+              int component_offset) noexcept {
+    return DiagnosticScalarView(arrays, component_offset);
+  }
+
+  [[nodiscard]] static amrex::iMultiFab const &
+  included(DiagnosticLevel const &level);
+
+  [[nodiscard]] static DiagnosticScalarView
+  scalar_read(DiagnosticLevel const &level, std::string_view semantic_type_id);
+};
+} // namespace detail
 
 class DiagnosticLevel {
 public:
+  [[nodiscard]] int level() const noexcept { return level_->level; }
+
+  [[nodiscard]] DiagnosticScalarView
+  read_scalar(SemanticTypeParameter const &p) const {
+    return read_scalar_by_id(parameters_.get(p));
+  }
+
+  [[nodiscard]] DiagnosticScalarView read_scalar(Field const &field) const {
+    return read_scalar_by_id(field.id());
+  }
+
+  // Reduces `fn(DiagnosticCell)` over every uncovered valid cell on this level.
+  // Covered coarse cells contribute the reduction identity and are skipped.
+  template <typename ReduceOp, typename Fn>
+  [[nodiscard]] auto reduce_uncovered(Fn fn) const {
+    using ResultT = std::invoke_result_t<Fn, DiagnosticCell>;
+    auto const included = level_->included->const_arrays();
+    return amrex::ParReduce(
+        amrex::TypeList<ReduceOp>{}, amrex::TypeList<ResultT>{},
+        *level_->included, amrex::IntVect(0),
+        [=] AMREX_GPU_DEVICE(int box, int i, int j,
+                             int k) noexcept -> amrex::GpuTuple<ResultT> {
+          if (included[box](i, j, k) == 0) {
+            return {detail::reduce_identity<ReduceOp, ResultT>()};
+          }
+          return {fn(detail::DiagnosticAccess::cell(box, i, j, k))};
+        });
+  }
+
+  [[nodiscard]] pyquokka::LevelGeometry level_geometry() const noexcept {
+    return pyquokka::LevelGeometry(*level_->geometry);
+  }
+  [[nodiscard]] amrex::Real cell_volume() const noexcept {
+    return level_->cell_volume;
+  }
+
+private:
+  friend class DiagnosticInvocation;
+  friend struct detail::DiagnosticAccess;
+
   DiagnosticLevel(DiagnosticLevelData const &level,
                   RuntimeParameterSpan parameters)
       : level_(&level), parameters_(parameters) {
@@ -278,9 +383,9 @@ public:
       amrex::Abort("invalid diagnostic level");
     }
   }
-  [[nodiscard]] int level() const noexcept { return level_->level; }
-  [[nodiscard]] MultiFabRead read(SemanticTypeParameter const &p) const {
-    auto const id = parameters_.get(p);
+
+  [[nodiscard]] DiagnosticScalarView
+  read_scalar_by_id(std::string_view id) const {
     NamedMultiFabRead const *found = nullptr;
     for (auto const &entry : level_->reads) {
       if (entry.semantic_type_id == id) {
@@ -293,28 +398,34 @@ public:
     if (found == nullptr) {
       amrex::Abort("missing diagnostic read");
     }
-    return MultiFabRead(*found);
-  }
-  [[nodiscard]] std::span<NamedMultiFabRead const> reads() const noexcept {
-    return level_->reads;
-  }
-  [[nodiscard]] amrex::iMultiFab const &included() const {
-    return *level_->included;
-  }
-  [[nodiscard]] amrex::Geometry const &geometry() const {
-    return *level_->geometry;
-  }
-  [[nodiscard]] pyquokka::LevelGeometry level_geometry() const noexcept {
-    return pyquokka::LevelGeometry(*level_->geometry);
-  }
-  [[nodiscard]] amrex::Real cell_volume() const noexcept {
-    return level_->cell_volume;
+    if (found->values == nullptr || found->component_offset < 0 ||
+        found->components != 1 ||
+        found->component_offset + found->components > found->values->nComp() ||
+        found->values->boxArray() != level_->included->boxArray() ||
+        found->values->DistributionMap() !=
+            level_->included->DistributionMap()) {
+      amrex::Abort("invalid diagnostic scalar read");
+    }
+    return detail::DiagnosticAccess::scalar_view(found->values->const_arrays(),
+                                                 found->component_offset);
   }
 
-private:
   DiagnosticLevelData const *level_;
   ParameterLookup parameters_;
 };
+
+namespace detail {
+inline amrex::iMultiFab const &
+DiagnosticAccess::included(DiagnosticLevel const &level) {
+  return *level.level_->included;
+}
+
+inline DiagnosticScalarView
+DiagnosticAccess::scalar_read(DiagnosticLevel const &level,
+                              std::string_view semantic_type_id) {
+  return level.read_scalar_by_id(semantic_type_id);
+}
+} // namespace detail
 
 // Typed hierarchy-global diagnostic values. Diagnostics cannot return raw
 // rank-local scalars; values must originate from a runtime-owned MPI reduction
@@ -323,7 +434,6 @@ struct Sum {};
 struct Min {};
 struct Max {};
 
-class DiagnosticInvocation;
 class GlobalDiagnosticValue;
 
 template <typename T, typename Op> class HierarchyReduction {
@@ -409,14 +519,10 @@ public:
       amrex::Abort("invalid diagnostic hierarchy");
     }
   }
-  [[nodiscard]] std::size_t level_count() const noexcept {
-    return hierarchy_->levels.size();
-  }
-  [[nodiscard]] DiagnosticLevel level(std::size_t index) const {
-    if (index >= level_count()) {
-      amrex::Abort("diagnostic level index");
+  template <typename Fn> void for_each_level(Fn &&fn) const {
+    for (auto const &level_data : hierarchy_->levels) {
+      fn(DiagnosticLevel(level_data, parameters_.view()));
     }
-    return DiagnosticLevel(hierarchy_->levels[index], parameters_.view());
   }
   [[nodiscard]] int refinement_ratio() const noexcept {
     return hierarchy_->refinement_ratio;

@@ -216,6 +216,18 @@ static_assert(!std::is_constructible_v<HierarchyReduction<amrex::Real, Sum>,
 static_assert(!std::is_default_constructible_v<IoProcessorResult<amrex::Real>>);
 static_assert(
     !std::is_constructible_v<IoProcessorResult<amrex::Real>, amrex::Real>);
+// Diagnostic tokens and views are opaque and cannot be constructed directly
+// or indexed by level position or raw coverage mask.
+static_assert(!std::is_constructible_v<DiagnosticCell, int, int, int, int>);
+static_assert(!std::is_constructible_v<DiagnosticScalarView,
+                                       amrex::MultiArray4<amrex::Real const>,
+                                       int>);
+template <typename T>
+concept HasDiagnosticLevelByIndex = requires(T const &inv) { inv.level(0); };
+template <typename T>
+concept HasDiagnosticRawIncluded = requires(T const &lvl) { lvl.included(); };
+static_assert(!HasDiagnosticLevelByIndex<DiagnosticInvocation>);
+static_assert(!HasDiagnosticRawIncluded<DiagnosticLevel>);
 
 // Index and ownership types cannot be implicitly confused.
 static_assert(
@@ -700,6 +712,76 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
   auto const center =
       level_geom.cell_center(pyquokka::GlobalCellIndex{amrex::IntVect(0)});
   assert(std::abs(center[0] - 0.0625) < 1e-12);
+
+  // Verify bounded diagnostic level iteration and uncovered-cell reductions
+  // (Sum, Min, Max) exclude covered coarse cells.
+  {
+    amrex::BoxArray const boxes(domain_box);
+    amrex::DistributionMapping const dmap(boxes);
+    amrex::MultiFab field_mf(boxes, dmap, 2, 0);
+    amrex::iMultiFab mask_mf(boxes, dmap, 1, 0);
+    field_mf.setVal(999.0, 0, 1);
+    field_mf.setVal(2.0, 1, 1);
+    mask_mf.setVal(1);
+    // Mark cell (0, ...) as covered and plant extreme values there; none of
+    // Sum, Min, or Max may observe them.
+    for (amrex::MFIter mfi(field_mf); mfi.isValid(); ++mfi) {
+      auto const arr = field_mf.array(mfi);
+      auto const mask = mask_mf.array(mfi);
+      auto const origin = domain_box.smallEnd();
+      auto const high = domain_box.bigEnd();
+      arr(origin, 1) = -1.0e6;
+      mask(origin, 0) = 0;
+      arr(high, 1) = 10.0;
+    }
+
+    SemanticTypeParameter const target("field", "density");
+    RuntimeParameterValue param{};
+    param.name = "field";
+    param.kind = ParameterKind::semantic_type;
+    param.semantic_type = "density";
+    std::array<RuntimeParameterValue, 1> const params{param};
+    std::array<NamedMultiFabRead, 1> const diag_reads{
+        NamedMultiFabRead{"density", &field_mf, 1, 1}};
+    std::array<DiagnosticLevelData, 1> const diag_levels{DiagnosticLevelData{
+        0, diag_reads, &mask_mf, &amrex_geom, level_geom.cell_volume()}};
+    DiagnosticHierarchy const hierarchy{diag_levels, 2};
+    DiagnosticInvocation const diag(hierarchy, params, {});
+
+    int visited_levels = 0;
+    amrex::Real sum = 0.0;
+    amrex::Real min_val = std::numeric_limits<amrex::Real>::max();
+    amrex::Real max_val = std::numeric_limits<amrex::Real>::lowest();
+    diag.for_each_level([&](DiagnosticLevel const &level) {
+      ++visited_levels;
+      assert(level.level() == 0);
+      auto const scalar = level.read_scalar(target);
+      sum += level.reduce_uncovered<amrex::ReduceOpSum>(
+          [=] AMREX_GPU_DEVICE(DiagnosticCell cell) noexcept {
+            return scalar.at(cell);
+          });
+      min_val = std::min(
+          min_val,
+          level.reduce_uncovered<amrex::ReduceOpMin>(
+              [=] AMREX_GPU_DEVICE(DiagnosticCell cell) noexcept {
+                return scalar.at(cell);
+              }));
+      max_val = std::max(
+          max_val,
+          level.reduce_uncovered<amrex::ReduceOpMax>(
+              [=] AMREX_GPU_DEVICE(DiagnosticCell cell) noexcept {
+                return scalar.at(cell);
+              }));
+    });
+    assert(visited_levels == 1);
+    auto const total_cells = static_cast<amrex::Real>(domain_box.numPts());
+    // 1 covered cell, 1 cell with value 10.0, remaining (total_cells - 2) cells
+    // with value 2.0.
+    amrex::Real const expected_sum = 10.0 + 2.0 * (total_cells - 2.0);
+    assert(std::abs(sum - expected_sum) < 1e-12);
+    assert(std::abs(min_val - 2.0) < 1e-12);
+    assert(std::abs(max_val - 10.0) < 1e-12);
+  }
 }
 
 bool throw_rhs = false;
