@@ -187,19 +187,20 @@ OutputRealArray hllc_flux(InputRealArray const &left,
   auto const *left_rows = left.data();
   auto const *right_rows = right.data();
   auto *output = result.data();
-  for (std::size_t n = 0; n < count; ++n) {
-    auto const left_state =
-        primitive_from_row(left_rows + n * state_width, gamma);
-    auto const right_state =
-        primitive_from_row(right_rows + n * state_width, gamma);
-    pyquokka::for_each_axis([&](auto axis_tag) {
-      if (static_cast<int>(axis_tag.value) == normal) {
-        write_flux(pyquokka::hydro::hllc_flux<axis_tag.value>(
-                       left_state, right_state, gamma),
-                   output + n * state_width);
-      }
-    });
-  }
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    if (static_cast<int>(axis_tag.value) != normal) {
+      return;
+    }
+    for (std::size_t n = 0; n < count; ++n) {
+      auto const left_state =
+          primitive_from_row(left_rows + n * state_width, gamma);
+      auto const right_state =
+          primitive_from_row(right_rows + n * state_width, gamma);
+      write_flux(pyquokka::hydro::hllc_flux<axis_tag.value>(
+                     left_state, right_state, gamma),
+                 output + n * state_width);
+    }
+  });
   return result;
 }
 
@@ -225,13 +226,13 @@ OutputRealArray physical_flux(InputRealArray const &primitive,
   auto result = new_rows(count);
   auto const *input = primitive.data();
   auto *output = result.data();
-  for (std::size_t n = 0; n < count; ++n) {
-    auto const state = primitive_from_row(input + n * state_width, gamma);
-    with_axis(normal, [&](auto axis_tag) {
+  with_axis(normal, [&](auto axis_tag) {
+    for (std::size_t n = 0; n < count; ++n) {
+      auto const state = primitive_from_row(input + n * state_width, gamma);
       write_flux(pyquokka::hydro::physical_flux<axis_tag.value>(state),
                  output + n * state_width);
-    });
-  }
+    }
+  });
   return result;
 }
 

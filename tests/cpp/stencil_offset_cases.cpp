@@ -347,6 +347,11 @@ amrex::Real rejected(pyquokka::PerAxis<amrex::Real> const &spacing) {
 amrex::Real rejected(pyquokka::PerAxis<amrex::Real, 1> const &spacing) {
   return spacing.along<Axis::y>();
 }
+#elif defined(CASE_PER_AXIS_TOO_MANY)
+// PerAxis holds at most one entry per coordinate axis (x, y, z).
+amrex::Real rejected(pyquokka::PerAxis<amrex::Real, 4> const &spacing) {
+  return spacing.along<Axis::x>();
+}
 #elif defined(CASE_SCRATCH_FACE_ABOVE)
 // Scratch of x extent 1 lets a face read only its two adjacent cells.
 amrex::Real rejected(CellReadView<Density, narrow> const &derived,
