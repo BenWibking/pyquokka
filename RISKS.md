@@ -213,10 +213,13 @@ compiled with `-UNDEBUG`) and opt-in via `PYQUOKKA_AUDIT_CONTRACTS=1` in release
 builds (`tests/test_hydro.py::test_stock_operators_pass_contract_audit` covers
 both stock operators).
 
-The remaining risk is coverage discipline: release builds run with auditing off
-by default, so a new operator or path that lacks an explicit audited test (or a
-debug-preset run) can still overread a ghost stencil or miss an output cell
-silently on a single-box periodic run.
+The remaining risk is coverage discipline: static stencil offsets and bounded
+loop combinators (ADR 0005, ADR 0007) now catch ghost-stencil overreads through
+typed views at compile time, but release builds run with auditing off by
+default, so a new operator or path that lacks an explicit audited test (or a
+debug-preset run) can still miss an output cell, emit a non-finite value, or
+bypass typed views with a raw `amrex::Array4` silently on a single-box periodic
+run.
 
 Mitigations: require every new or modified physics operator to pass an explicit
 `PYQUOKKA_AUDIT_CONTRACTS=1` test comparing bit-identical results against an
