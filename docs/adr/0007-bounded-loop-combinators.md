@@ -111,8 +111,13 @@ produced by iterating over the valid domain.
    `axis_stencil(A, r)` declares the matching reach. `neighbor` already served
    faces; without a cell counterpart, a per-cell reconstruction inside
    `for_each_axis` had to spell out `at<di, dj, dk>` with per-axis constants.
-   The first user is the tested PLM example in `docs/plugin-authoring.md`; no
-   stock operator uses it yet.
+   The consumer is the stock Euler operator (decision 9).
+9. **Reconstruct once per cell in the stock Euler operator.** `hydro_euler`
+   used to run PLM in the face loop, so each cell was reconstructed twice per
+   axis. It now fills scratch with both edge states of each cell in one
+   `derive_cells` pass per axis, and the face loop only evaluates HLLC. This is
+   Quokka's loop structure, and the one a costlier method such as PPM needs.
+   The pass stores 14 values per cell. The arithmetic is unchanged.
 
 All combinators and `derive_cells` wrap `amrex::ParallelFor` /
 `amrex::ReduceOps` directly and inline away under `-O2` (verified by
@@ -142,12 +147,16 @@ allocation setup that runs once per box and varies between compilers.
 - Contract sentinel auditing does not poison scratch, which the runtime never
   sees. `derive_cells` writes every scratch cell, and the values it stores are
   checked for finiteness only where they reach a declared output.
-- Decision 7 does not change the Euler operator's arithmetic, only how often
-  the primitive conversion runs. Results were bit-for-bit identical to the
-  previous build on the tested configuration (Clang, arm64). A compiler that
+- Decisions 7 and 9 do not change the Euler operator's arithmetic, only how
+  often the primitive conversion and the reconstruction run. Results were
+  bit-for-bit identical to the previous build on the tested configuration
+  (Clang, arm64). A compiler that
   contracts floating-point expressions across statements could fuse
-  operations differently now that the conversion and the reconstruction are
-  in separate loops.
+  operations differently now that the conversion, the reconstruction and the
+  flux are in separate loops.
+- Decision 9 trades memory traffic for arithmetic. On that configuration,
+  whole runs were about 10% faster in 2D (256 x 256 cells) and about 8%
+  slower in 1D (65536 cells). GPU performance has not been measured.
 - Debug / opt-in contract sentinel auditing (`PYQUOKKA_AUDIT_CONTRACTS=1`)
   remains in place as independent defense in depth (for example, catching
   unwritten output cells or non-finite values).
