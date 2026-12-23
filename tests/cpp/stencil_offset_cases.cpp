@@ -264,6 +264,53 @@ NarrowCell rejected() { return NarrowCell(0, 0, 0); }
 WideView rejected(pyquokka::RealCellReadView const &raw) {
   return WideView(raw);
 }
+#elif defined(CASE_CONSTRUCT_FACE_FLUX_VIEW)
+// Kernels cannot wrap their own box in a flux view to forge LoopFace<A>.
+XFluxView rejected(pyquokka::RealFaceFluxView const &raw) {
+  return XFluxView(raw);
+}
+#elif defined(CASE_CONSTRUCT_CELL_RATE_VIEW)
+// Kernels cannot wrap their own box in a rate view to forge LoopCell.
+DensityRateView rejected(pyquokka::RealCellWriteView const &raw) {
+  return DensityRateView(raw);
+}
+#elif defined(CASE_INVALID_SCRATCH_RANGE)
+// A scratch extent excluding 0 is rejected even if the kernel reads no views.
+void rejected(WideView const &view) {
+  constexpr Stencil bad = Stencil::cells({{1, 2}});
+  auto const scratch = pyquokka::derive_cells<bad, Density>(
+      view, [=] AMREX_GPU_DEVICE(auto) noexcept { return make_density(1.0); });
+  (void)scratch;
+}
+#elif defined(CASE_INACTIVE_AXIS_SCRATCH)
+// Stencil::isotropic(1) defaults to dims=3, leaving inactive axes non-zero.
+void rejected(WideView const &view) {
+  constexpr Stencil bad = Stencil::isotropic(1);
+  auto const scratch = pyquokka::derive_cells<bad, Density>(
+      view, [=] AMREX_GPU_DEVICE(auto) noexcept { return make_density(1.0); });
+  (void)scratch;
+}
+#elif defined(CASE_HLLC_INACTIVE_AXIS)
+// hllc_flux rejects a face normal outside the simulated dimensions.
+pyquokka::hydro::EulerFlux
+rejected(pyquokka::hydro::PrimitiveState const &state) {
+  return pyquokka::hydro::hllc_flux<Axis::z>(state, state, 1.4);
+}
+#elif defined(CASE_HLLC_NEGATIVE_AXIS)
+// hllc_flux rejects negative Axis values cast from integers.
+pyquokka::hydro::EulerFlux
+rejected(pyquokka::hydro::PrimitiveState const &state) {
+  return pyquokka::hydro::hllc_flux<static_cast<Axis>(-1)>(state, state, 1.4);
+}
+#elif defined(CASE_PHYSICAL_FLUX_INVALID_AXIS)
+pyquokka::hydro::EulerFlux
+rejected(pyquokka::hydro::PrimitiveState const &state) {
+  return pyquokka::hydro::physical_flux<static_cast<Axis>(3)>(state);
+}
+#elif defined(CASE_COMPONENT_ALONG_INVALID_AXIS)
+amrex::Real rejected(amrex::GpuArray<amrex::Real, 3> const &vec) {
+  return pyquokka::component_along<static_cast<Axis>(-1)>(vec);
+}
 #elif defined(CASE_CONSTRUCT_CELL_SCRATCH)
 // Scratch comes only from derive_cells, which fills every cell.
 pyquokka::CellScratch<narrow, Density> rejected(amrex::Box const &box) {

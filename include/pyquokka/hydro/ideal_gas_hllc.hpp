@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 namespace pyquokka::hydro {
@@ -172,6 +173,8 @@ reconstruct_plm(PrimitiveState const &minus, PrimitiveState const &center,
 template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
 physical_flux(PrimitiveState const &state) noexcept {
+  static_assert(static_cast<std::size_t>(Normal) < 3,
+                "physical_flux needs a normal in {x, y, z}");
   constexpr int normal = static_cast<int>(Normal);
   EulerFlux result{};
   amrex::Real const velocity_normal = component_along<Normal>(state.velocity);
@@ -191,9 +194,9 @@ template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
 hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
           amrex::Real gamma) noexcept {
-  constexpr int normal = static_cast<int>(Normal);
-  static_assert(normal < AMREX_SPACEDIM,
+  static_assert(static_cast<std::size_t>(Normal) < AMREX_SPACEDIM,
                 "hllc_flux needs a normal along a simulated axis");
+  constexpr int normal = static_cast<int>(Normal);
   EulerFlux invalid_flux{};
   amrex::Real const nan = std::numeric_limits<amrex::Real>::quiet_NaN();
   invalid_flux.mass = nan;

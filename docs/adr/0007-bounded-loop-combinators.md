@@ -96,10 +96,12 @@ produced by iterating over the valid domain.
    // pressure.neighbor<2>(face) does not.
    ```
 
-6. **Make `CellReadView(RealCellReadView const &)` private.** Only
-   `pyquokka::detail::ViewAccess` constructs a typed read view; the typed-task
-   binder and `CellScratch` go through it. A plugin can no longer wrap storage
-   it allocated itself in a typed view and bypass decisions 4 and 5.
+6. **Make typed view constructors private.** Only `pyquokka::detail::ViewAccess`
+   constructs `CellReadView`, `FaceFluxView`, `DirectionalFluxView`, and
+   `CellRateView`; the typed-task binder and `CellScratch` go through it. A
+   plugin can no longer wrap storage it allocated itself in a typed read, flux,
+   or rate view to bypass decisions 1, 4, and 5 or forge bounded loop tokens
+   over an arbitrary box.
 7. **Move the stock Euler operator's primitive conversion into one
    `derive_cells` pass.** `hydro_euler` now converts each cell once per stage
    and reads velocity, pressure and sound speed from scratch at the four cells
@@ -166,4 +168,4 @@ allocation setup that runs once per box and varies between compilers.
   operator sources, so the build identity changes and existing checkpoints are
   rejected. The canonical Execution Plan is unchanged. External plugins must
   migrate from `loop_cell` / `loop_face` to `for_each_cell` / `for_each_face` /
-  `reduce_cells`, and can no longer construct a `CellReadView` directly.
+  `reduce_cells`, and can no longer construct typed views directly.

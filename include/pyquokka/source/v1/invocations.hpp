@@ -180,7 +180,8 @@ struct InvocationAccess {
   template <typename QuantityT, pyquokka::Axis A>
   [[nodiscard]] static pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>
   flux_as(OperatorInvocation const &invocation, Field const &field) {
-    return pyquokka::FaceFluxView<pyquokka::FluxOf<QuantityT>, A>(
+    return pyquokka::detail::ViewAccess::face_flux<
+        pyquokka::FluxOf<QuantityT>, A>(
         invocation.flux(field, static_cast<int>(A)));
   }
 
@@ -189,14 +190,14 @@ struct InvocationAccess {
   directional_flux_as(OperatorInvocation const &invocation,
                       Field const &field) {
 #if AMREX_SPACEDIM == 1
-    return pyquokka::DirectionalFluxView<QuantityT>(
+    return pyquokka::detail::ViewAccess::directional_flux<QuantityT>(
         flux_as<QuantityT, pyquokka::Axis::x>(invocation, field));
 #elif AMREX_SPACEDIM == 2
-    return pyquokka::DirectionalFluxView<QuantityT>(
+    return pyquokka::detail::ViewAccess::directional_flux<QuantityT>(
         flux_as<QuantityT, pyquokka::Axis::x>(invocation, field),
         flux_as<QuantityT, pyquokka::Axis::y>(invocation, field));
 #elif AMREX_SPACEDIM == 3
-    return pyquokka::DirectionalFluxView<QuantityT>(
+    return pyquokka::detail::ViewAccess::directional_flux<QuantityT>(
         flux_as<QuantityT, pyquokka::Axis::x>(invocation, field),
         flux_as<QuantityT, pyquokka::Axis::y>(invocation, field),
         flux_as<QuantityT, pyquokka::Axis::z>(invocation, field));
@@ -206,7 +207,7 @@ struct InvocationAccess {
   template <typename QuantityT>
   [[nodiscard]] static pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>
   source_as(OperatorInvocation const &invocation, Field const &field) {
-    return pyquokka::CellRateView<pyquokka::RateOf<QuantityT>>(
+    return pyquokka::detail::ViewAccess::cell_rate<pyquokka::RateOf<QuantityT>>(
         invocation.source(field));
   }
 
