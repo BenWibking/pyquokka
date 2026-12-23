@@ -68,7 +68,7 @@ resource binding already carry a Field's component count as a run-time integer.
    - The resolved extent is recorded in the canonical Execution Plan.
 2. **Opaque member tokens.** `FamilyIndex<Tag>` has no public constructor and no
    integer arithmetic, like `LoopCell` and `LoopFace<A>` in
-   ADR 0007 ([#44](https://github.com/BenWibking/pyquokka/pull/44)). Family views and per-member
+   [ADR 0007](0007-bounded-loop-combinators.md). Family views and per-member
    parameters accept only a `FamilyIndex` with their own tag, never an `int`.
 3. **Total fill for outputs.** Family flux and rate views have no public
    `store`. `fill_family_flux(view, face, fn)` owns the loop over members, and
