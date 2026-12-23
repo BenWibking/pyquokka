@@ -6,6 +6,7 @@
 #include <AMReX_REAL.H>
 
 #include <pyquokka/contracts.hpp>
+#include <pyquokka/source/v1/quantity.hpp>
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,12 @@ using pyquokka::ValueType;
 [[nodiscard]] constexpr Stencil isotropic_stencil(int lower,
                                                   int upper) noexcept {
   return Stencil::isotropic_range(lower, upper, AMREX_SPACEDIM);
+}
+
+// Reach along one axis only, for one pass of a dimension-by-dimension kernel.
+[[nodiscard]] constexpr Stencil axis_stencil(pyquokka::Axis axis,
+                                             int radius) noexcept {
+  return Stencil::along(static_cast<int>(axis), radius);
 }
 
 enum class ComponentKind : std::uint8_t {

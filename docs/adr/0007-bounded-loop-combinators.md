@@ -105,6 +105,15 @@ produced by iterating over the valid domain.
    planned general-EOS material operator, whose mixed-cell closure is an
    iterative solve, is the consumer that makes the single pass necessary.
 
+8. **Add axis-relative cell reads.** `CellReadView<Q, S>::along<A, n>(cell)`
+   reads the cell `n` steps along axis `A` from a `LoopCell` or `GrownCell<G>`.
+   It forwards to `at`, so decision 4 and ADR 0005 check it unchanged.
+   `axis_stencil(A, r)` declares the matching reach. `neighbor` already served
+   faces; without a cell counterpart, a per-cell reconstruction inside
+   `for_each_axis` had to spell out `at<di, dj, dk>` with per-axis constants.
+   The first user is the tested PLM example in `docs/plugin-authoring.md`; no
+   stock operator uses it yet.
+
 All combinators and `derive_cells` wrap `amrex::ParallelFor` /
 `amrex::ReduceOps` directly and inline away under `-O2` (verified by
 `zero-overhead-codegen`). For `derive_cells` the check compares the loops and

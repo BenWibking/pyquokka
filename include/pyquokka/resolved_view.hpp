@@ -194,7 +194,8 @@ struct LoopIndexAccess {
 //
 // Guarantee: every read names its offset from the visited cell or face as a
 // template argument, and an offset outside S is a compile error. `at` reads
-// relative to an update cell; `neighbor` reads relative to a face. The same S
+// relative to a cell, `along` reads relative to a cell along one axis, and
+// `neighbor` reads relative to a face. The same S
 // is the stencil recorded in the Task contract, because `read_field<Q, S>`
 // supplies both. Because `LoopCell` and `LoopFace<A>` are constructed only by
 // the bounded loop combinators (`for_each_cell`, `for_each_face`,
@@ -257,6 +258,22 @@ public:
                   "read offset plus the GrownCell extent is outside the "
                   "Stencil declared for this CellReadView");
     return load(cell.i() + di, cell.j() + dj, cell.k() + dk);
+  }
+
+  // The cell `offset` steps along axis A from the visited cell, for kernels
+  // written once for every axis. Same checks as `at`.
+  template <Axis A, int offset>
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
+  along(LoopCell cell) const noexcept {
+    return at<(A == Axis::x ? offset : 0), (A == Axis::y ? offset : 0),
+              (A == Axis::z ? offset : 0)>(cell);
+  }
+
+  template <Axis A, int offset, Stencil G>
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE QuantityT
+  along(GrownCell<G> cell) const noexcept {
+    return at<(A == Axis::x ? offset : 0), (A == Axis::y ? offset : 0),
+              (A == Axis::z ? offset : 0)>(cell);
   }
 
   // The cell at (face index + normal) along the face's axis: neighbor<-1> is
