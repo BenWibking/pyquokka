@@ -174,46 +174,36 @@ struct LowEdgeTag {};
 struct HighEdgeTag {};
 using LowEdge = pyquokka::Quantity<LowEdgeTag>;
 using HighEdge = pyquokka::Quantity<HighEdgeTag>;
-
-// One cell of reach along axis A and none across it.
-template <Axis A>
-constexpr pyquokka::Stencil one_cell_along =
-    A == Axis::x   ? pyquokka::Stencil::cells({{-1, 1}})
-    : A == Axis::y ? pyquokka::Stencil::cells({{0, 0}, {-1, 1}})
-                   : pyquokka::Stencil::cells({{0, 0}, {0, 0}, {-1, 1}});
 ```
 
 **Step 2: write the kernel.** It keeps Quokka's two loops. `derive_cells`
 replaces the loop over the grown box and allocates the temporary;
 `for_each_face` replaces the loop over faces; and `for_each_axis` replaces the
-per-direction calls.
+per-direction calls. In place of permuted indices, `q.along<A, n>(cell)` reads
+the cell `n` steps along the current axis.
 
 ```cpp
 int advection_rhs(AdvectionReads const &reads, AdvectionFluxes const &fluxes,
                   std::array<amrex::Real, AMREX_SPACEDIM> const &velocity) {
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
-    // (di, dj, dk) is one step along axis A.
-    constexpr int di = A == Axis::x ? 1 : 0;
-    constexpr int dj = A == Axis::y ? 1 : 0;
-    constexpr int dk = A == Axis::z ? 1 : 0;
+    // Reconstruct one cell beyond the update box along this axis.
+    constexpr auto reach = pyquokka::plugin::axis_stencil(A, 1);
     auto const q = reads.q;
     auto const flux = fluxes.q.template axis<A>();
     amrex::Real const v = velocity[static_cast<int>(A)];
 
     // Loop 1, over cells: each cell returns the values at both of its edges.
-    using Cell = pyquokka::GrownCell<one_cell_along<A>>;
-    auto const edges =
-        pyquokka::derive_cells<one_cell_along<A>, LowEdge, HighEdge>(
-            q, [=] AMREX_GPU_DEVICE(Cell cell) noexcept {
-              amrex::Real const qm = q.template at<-di, -dj, -dk>(cell).raw();
-              amrex::Real const q0 = q.at(cell).raw();
-              amrex::Real const qp = q.template at<di, dj, dk>(cell).raw();
-              amrex::Real const slope = minmod(qp - q0, q0 - qm);
-              return amrex::makeTuple(
-                  pyquokka::QuantityAccess::make<LowEdge>(q0 - 0.5 * slope),
-                  pyquokka::QuantityAccess::make<HighEdge>(q0 + 0.5 * slope));
-            });
+    auto const edges = pyquokka::derive_cells<reach, LowEdge, HighEdge>(
+        q, [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<reach> cell) noexcept {
+          amrex::Real const qm = q.template along<A, -1>(cell).raw();
+          amrex::Real const q0 = q.at(cell).raw();
+          amrex::Real const qp = q.template along<A, 1>(cell).raw();
+          amrex::Real const slope = minmod(qp - q0, q0 - qm);
+          return amrex::makeTuple(
+              pyquokka::QuantityAccess::make<LowEdge>(q0 - 0.5 * slope),
+              pyquokka::QuantityAccess::make<HighEdge>(q0 + 0.5 * slope));
+        });
     auto const low_edge = edges.template view<0>();
     auto const high_edge = edges.template view<1>();
 
@@ -230,6 +220,12 @@ int advection_rhs(AdvectionReads const &reads, AdvectionFluxes const &fluxes,
   return 0;
 }
 ```
+
+Views hand out typed quantities, not plain numbers. `.raw()` unwraps one into the
+`amrex::Real` inside it so that you can do arithmetic, and `from_raw(value)`
+wraps the finished number as a flux of `AdvectedScalar`. Neither one changes the
+value. [Quantities and typed views](#quantities-and-typed-views) explains when to
+use each.
 
 **Step 3: register it.** This replaces the driver code that fills ghost cells,
 allocates the flux arrays, and calls the kernel on each box. `scalar` is the
@@ -283,6 +279,7 @@ no counterpart to Quokka's `PredictStep` or `AddFluxesRK2`.
 | `ParReduce` or `ReduceOps` over cells | `reduce_cells<ReduceOp>(view, ...)` |
 | `q(i, j, k)` in a cell loop | `q.at(cell)` |
 | `q(i + 1, j - 1, k)` in a cell loop | `q.at<1, -1>(cell)` |
+| `q(i + 1, j, k)` in a cell loop, permuted by `DIR` | `q.along<A, 1>(cell)` |
 | `q(i - 1, j, k)`, `q(i, j, k)` in a face loop, permuted by `DIR` | `q.neighbor<-1>(face)`, `q.neighbor<0>(face)` |
 | `template <FluxDir DIR>`, `Array4View`, `reorderMultiIndex` | `for_each_axis` and `LoopFace<A>` |
 | `left(i + 1, j, k) = a; right(i, j, k) = b` | Return both from `derive_cells`; read them with `neighbor<-1>` and `neighbor<0>` |
@@ -334,9 +331,25 @@ Field:
 | `DirectionalFluxView<Q>` | Store a `FluxOf<Q>` on the faces of each axis | `flux_field<Q>(field)` |
 | `CellRateView<RateOf<Q>>` | Store a `RateOf<Q>` in each cell | `source_field<Q>(field)` |
 
+Quantities have no arithmetic operators. A kernel unwraps its inputs, computes
+with plain numbers, and wraps the result:
+
+| Call | What it does |
+| --- | --- |
+| `q.raw()` | Returns the number inside a quantity, flux, or rate: an `amrex::Real`, or an `amrex::GpuArray<amrex::Real, 3>` for a `Vec3Quantity` |
+| `FluxOf<Q>::from_raw(value)` | Labels `value` as a flux of `Q`, which is what a flux view's `store` accepts |
+| `RateOf<Q>::from_raw(value)` | Labels `value` as a rate of change of `Q`, which is what a rate view's `store` accepts |
+| `QuantityAccess::make<Q>(value)` | Labels `value` as a `Q`, for quantities returned from `derive_cells` |
+
+These calls only add or remove the type. They do not convert units, check that
+the value is finite or positive, or cost anything at run time. After `.raw()`,
+the compiler no longer knows what the number means, and `from_raw` believes
+whatever it is given: `FluxOf<Density>::from_raw(energy.raw())` compiles. Unwrap
+as late as you can, wrap as soon as the result is known, and pass typed
+quantities between functions.
+
 `FluxOf<Q>` and `RateOf<Q>` have no default constructor, so a kernel cannot
-leave a contribution unset by accident. Build one with `from_raw(...)` at the
-point where the numerical result is known.
+create an empty one and forget to fill it in.
 
 ### Transport Fluxes vs. Local Sources
 
@@ -463,13 +476,17 @@ functions free and host-callable so they can be property-tested directly (see
 - **`at<di, dj, dk>(cell)`** reads relative to an update cell yielded by
   `pyquokka::for_each_cell` or `pyquokka::reduce_cells<ReduceOp>`. Each offset
   must lie in that axis's declared range. `at(cell)` reads the cell itself.
+- **`along<A, n>(cell)`** reads the cell `n` steps along axis `A`, under the
+  same rules as `at`. Use it inside `for_each_axis` so that one kernel serves
+  every axis.
 - **`neighbor<n>(face)`** reads the cell at face index plus `n` along the face
   normal, from a `LoopFace<A>` yielded by `pyquokka::for_each_face`. For a
   declared range `[lower, upper]` the legal offsets are `lower` through
   `upper - 1`, because the flux at a face updates the cells on both sides of it.
 - **Declare the Stencil once.** The same constant appears in the view member
   type and in `read_field<Q, S>`; if they differ, the registration does not
-  compile. Use `isotropic_stencil(r)` for the same reach on every axis, or
+  compile. Use `isotropic_stencil(r)` for the same reach on every axis,
+  `axis_stencil(A, r)` for reach along one axis only, or
   `Stencil::cells({{lower, upper}, ...})` for per-axis ranges.
 - **Loop bounds are owned by the combinator.** `for_each_cell`,
   `for_each_face`, and `reduce_cells` iterate strictly over the view's valid

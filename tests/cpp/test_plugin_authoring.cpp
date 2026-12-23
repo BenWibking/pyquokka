@@ -482,6 +482,12 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
         pyquokka::RealCellReadView(offset_box, varying_fab.const_array(), 1));
     assert(varying_view.valid_box() == center_box);
     constexpr int j0 = AMREX_SPACEDIM >= 2 ? 2 : 0;
+    static_assert(axis_stencil(pyquokka::Axis::x, 2) ==
+                  pyquokka::Stencil::cells({{-2, 2}}));
+    static_assert(axis_stencil(pyquokka::Axis::y, 1) ==
+                  pyquokka::Stencil::cells({{0, 0}, {-1, 1}}));
+    static_assert(axis_stencil(pyquokka::Axis::z, 1) ==
+                  pyquokka::Stencil::cells({{0, 0}, {0, 0}, {-1, 1}}));
     int cell_visits = 0;
     pyquokka::for_each_cell(varying_view, [&](pyquokka::LoopCell center) {
       ++cell_visits;
@@ -490,11 +496,19 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
       assert(varying_view.at(center).raw() == encode(2, j0, 0));
       assert(varying_view.at<1>(center).raw() == encode(3, j0, 0));
       assert(varying_view.at<2>(center).raw() == encode(4, j0, 0));
+      assert((varying_view.along<pyquokka::Axis::x, -2>(center).raw() ==
+              encode(0, j0, 0)));
+      assert((varying_view.along<pyquokka::Axis::x, 1>(center).raw() ==
+              encode(3, j0, 0)));
 #if AMREX_SPACEDIM >= 2
       assert((varying_view.at<0, -1>(center).raw() == encode(2, j0 - 1, 0)));
       assert((varying_view.at<0, 1>(center).raw() == encode(2, j0 + 1, 0)));
       assert((varying_view.at<-2, 1>(center).raw() == encode(0, j0 + 1, 0)));
       assert((varying_view.at<2, -1>(center).raw() == encode(4, j0 - 1, 0)));
+      assert((varying_view.along<pyquokka::Axis::y, -1>(center).raw() ==
+              encode(2, j0 - 1, 0)));
+      assert((varying_view.along<pyquokka::Axis::y, 1>(center).raw() ==
+              encode(2, j0 + 1, 0)));
 #endif
     });
     assert(cell_visits == 1);
@@ -551,6 +565,12 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
         pyquokka::hydro::TotalEnergy>(
         varying_view, [&](ScratchCell cell) {
           ++scratch_visits;
+          assert((varying_view.along<pyquokka::Axis::x, -1>(cell).raw() ==
+                  encode(cell.i() - 1, cell.j(), 0)));
+#if AMREX_SPACEDIM >= 2
+          assert((varying_view.along<pyquokka::Axis::y, 1>(cell).raw() ==
+                  encode(cell.i(), cell.j() + 1, 0)));
+#endif
           amrex::Real transverse = 0.0;
 #if AMREX_SPACEDIM >= 2
           transverse = (varying_view.at<0, 1>(cell).raw());

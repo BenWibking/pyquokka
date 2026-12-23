@@ -57,8 +57,12 @@ allowed(WideView const &view, PointView const &point, XFluxView const &xflux,
     sum += view.at<-2>(cell).raw() + view.at<-1>(cell).raw() +
            view.at(cell).raw() + view.at<1>(cell).raw() +
            view.at<2>(cell).raw();
+    sum += view.along<Axis::x, -2>(cell).raw() +
+           view.along<Axis::x, 2>(cell).raw();
 #if AMREX_SPACEDIM >= 2
     sum += view.at<0, -1>(cell).raw() + view.at<2, 1>(cell).raw();
+    sum += view.along<Axis::y, -1>(cell).raw() +
+           view.along<Axis::y, 1>(cell).raw();
 #endif
     rate.store(cell, RateOf<Density>::from_raw(sum));
   });
@@ -96,6 +100,8 @@ allowed(WideView const &view, PointView const &point, XFluxView const &xflux,
       view, [=] AMREX_GPU_DEVICE(NarrowCell cell) noexcept {
         amrex::Real sum = view.at<-1>(cell).raw() + view.at(cell).raw() +
                           view.at<1>(cell).raw();
+        sum += view.along<Axis::x, -1>(cell).raw() +
+               view.along<Axis::x, 1>(cell).raw();
 #if AMREX_SPACEDIM >= 2
         sum += view.at<1, -1>(cell).raw() + view.at<-1, 1>(cell).raw();
 #endif
@@ -139,6 +145,15 @@ amrex::Real rejected(WideView const &view, LoopCell cell) {
 #elif defined(CASE_CELL_Z)
 amrex::Real rejected(WideView const &view, LoopCell cell) {
   return view.at<0, 0, 1>(cell).raw();
+}
+#elif defined(CASE_ALONG_ABOVE)
+amrex::Real rejected(WideView const &view, LoopCell cell) {
+  return view.along<Axis::x, 3>(cell).raw();
+}
+#elif defined(CASE_ALONG_OTHER_AXIS)
+// Legal along x, but outside the y range in 2D, and there is no y axis in 1D.
+amrex::Real rejected(WideView const &view, LoopCell cell) {
+  return view.along<Axis::y, 2>(cell).raw();
 }
 #elif defined(CASE_FACE_BELOW)
 amrex::Real rejected(WideView const &view, LoopFace<Axis::x> face) {
@@ -210,6 +225,11 @@ void rejected(DensityRateView const &rate) {
 // outside the view's x range of [-2, 2].
 amrex::Real rejected(WideView const &view, NarrowCell cell) {
   return view.at<2>(cell).raw();
+}
+#elif defined(CASE_GROWN_ALONG_OVERREACH)
+// The same overreach through the axis-relative read.
+amrex::Real rejected(WideView const &view, NarrowCell cell) {
+  return view.along<Axis::x, 2>(cell).raw();
 }
 #elif defined(CASE_GROWN_CELL_EXTENT)
 // A zero-stencil view has no ghost cells, so it cannot fill grown scratch

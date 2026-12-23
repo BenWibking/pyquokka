@@ -64,6 +64,8 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "CASE_CELL_X_ABOVE": ((OFFSET,), ()),
     "CASE_CELL_TRANSVERSE": ((OFFSET,), ()),
     "CASE_CELL_Z": ((OFFSET,), ()),
+    "CASE_ALONG_ABOVE": ((OFFSET,), ()),
+    "CASE_ALONG_OTHER_AXIS": ((OFFSET,), ()),
     "CASE_FACE_BELOW": ((FACE_OFFSET,), ()),
     "CASE_FACE_ABOVE": ((FACE_OFFSET,), ()),
     "CASE_FACE_OTHER_AXIS": ((FACE_OFFSET,), ()),
@@ -92,6 +94,7 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         NO_MATCHING_STORE_DIAGNOSTICS,
     ),
     "CASE_GROWN_CELL_OVERREACH": ((GROWN_OFFSET,), ()),
+    "CASE_GROWN_ALONG_OVERREACH": ((GROWN_OFFSET,), ()),
     "CASE_GROWN_CELL_EXTENT": ((GROWN_OFFSET,), ()),
     "CASE_GROWN_CELL_TRANSVERSE": ((GROWN_OFFSET,), ()),
     "CASE_GROWN_CELL_STORE_RATE": (

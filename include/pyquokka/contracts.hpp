@@ -114,6 +114,15 @@ struct Stencil {
     return result;
   }
 
+  // Reach of `radius` cells either way along one axis and none across it.
+  static constexpr Stencil along(int axis, int radius) noexcept {
+    Stencil result{};
+    if (axis >= 0 && axis < 3) {
+      result.axes[static_cast<std::size_t>(axis)] = {-radius, radius};
+    }
+    return result;
+  }
+
   static constexpr Stencil
   cells(std::initializer_list<AxisRange> ranges) noexcept {
     Stencil result{};
