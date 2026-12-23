@@ -104,10 +104,11 @@ produced by iterating over the valid domain.
    over an arbitrary box.
 7. **Move the stock Euler operator's primitive conversion into one
    `derive_cells` pass.** `hydro_euler` now converts each cell once per stage
-   and reads velocity, pressure and sound speed from scratch at the four cells
-   beside each face. This is the concrete consumer `AGENTS.md` requires. The
-   planned general-EOS material operator, whose mixed-cell closure is an
-   iterative solve, is the consumer that makes the single pass necessary.
+   and keeps velocity, pressure and sound speed in plugin-private scratch for
+   the per-axis reconstruction pass (decision 9). This is the concrete consumer
+   `AGENTS.md` requires. The planned general-EOS material operator, whose
+   mixed-cell closure is an iterative solve, is the consumer that makes the
+   single pass necessary.
 
 8. **Add axis-relative cell reads.** `CellReadView<Q, S>::along<A, n>(cell)`
    reads the cell `n` steps along axis `A` from a `LoopCell` or `GrownCell<G>`.
@@ -164,7 +165,7 @@ allocation setup that runs once per box and varies between compilers.
 - Debug / opt-in contract sentinel auditing (`PYQUOKKA_AUDIT_CONTRACTS=1`)
   remains in place as independent defense in depth (for example, catching
   unwritten output cells or non-finite values).
-- The change touches `include/pyquokka/resolved_view.hpp` and both stock
+- The change touches public headers under `include/pyquokka/` and both stock
   operator sources, so the build identity changes and existing checkpoints are
   rejected. The canonical Execution Plan is unchanged. External plugins must
   migrate from `loop_cell` / `loop_face` to `for_each_cell` / `for_each_face` /
