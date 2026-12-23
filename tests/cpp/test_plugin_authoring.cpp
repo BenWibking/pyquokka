@@ -408,8 +408,8 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
                       gamma);
                   assert(pyquokka::hydro::valid(prim));
                   assert(std::abs(prim.pressure - 2.0) < 1e-12);
-                  auto const flux = pyquokka::hydro::euler_hllc_flux(
-                      prim, prim, gamma, pyquokka::Axis::x);
+                  auto const flux = pyquokka::hydro::euler_hllc_flux<
+                      pyquokka::Axis::x>(prim, prim, gamma);
                   flux_views.density.axis<pyquokka::Axis::x>().store(xface,
                                                                      flux.mass);
                 });

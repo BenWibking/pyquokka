@@ -8,6 +8,7 @@
 #include <AMReX_GpuQualifiers.H>
 #include <AMReX_REAL.H>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -23,6 +24,38 @@ template <typename Fn> void for_each_axis(Fn &&fn) {
 #if AMREX_SPACEDIM >= 3
   fn(std::integral_constant<Axis, Axis::z>{});
 #endif
+}
+
+// One value per coordinate axis, such as the cell spacing.
+//
+// Guarantee: values are read by axis, never by position, and reading an axis
+// beyond the first N fails to compile.
+template <typename T, std::size_t N = AMREX_SPACEDIM> class PerAxis {
+public:
+  constexpr PerAxis() noexcept = default;
+
+  // Values in the order x, y, z.
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr PerAxis(
+      amrex::GpuArray<T, N> const &values) noexcept
+      : values_(values) {}
+
+  template <Axis A>
+  [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr T
+  along() const noexcept {
+    static_assert(static_cast<std::size_t>(A) < N,
+                  "PerAxis::along<A> needs an axis that has a value");
+    return values_[static_cast<int>(A)];
+  }
+
+private:
+  amrex::GpuArray<T, N> values_{};
+};
+
+// Component of a 3-vector along axis A.
+template <Axis A>
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr amrex::Real
+component_along(amrex::GpuArray<amrex::Real, 3> const &vector) noexcept {
+  return vector[static_cast<int>(A)];
 }
 
 // Orthogonal Measure / Frame phantom tags. Ordinary non-cosmological code uses

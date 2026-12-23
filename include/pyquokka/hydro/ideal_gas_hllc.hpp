@@ -9,6 +9,8 @@
 #include <AMReX_GpuQualifiers.H>
 #include <AMReX_REAL.H>
 
+#include <pyquokka/source/v1/quantity.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -166,10 +168,13 @@ reconstruct_plm(PrimitiveState const &minus, PrimitiveState const &center,
   return result;
 }
 
+// Flux through a face whose normal points along axis Normal.
+template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
-physical_flux(PrimitiveState const &state, int normal) noexcept {
+physical_flux(PrimitiveState const &state) noexcept {
+  constexpr int normal = static_cast<int>(Normal);
   EulerFlux result{};
-  amrex::Real const velocity_normal = state.velocity[normal];
+  amrex::Real const velocity_normal = component_along<Normal>(state.velocity);
   result.mass = state.density * velocity_normal;
   for (int component = 0; component < 3; ++component) {
     result.momentum[component] = result.mass * state.velocity[component] +
@@ -182,18 +187,23 @@ physical_flux(PrimitiveState const &state, int normal) noexcept {
 // HLLC follows the Quokka solver's Roe/Batten wave-speed estimates, nonlinear
 // compression correction, and low-Mach pressure correction. The
 // multidimensional carbuncle sensor remains intentionally deferred.
+template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFlux
 hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
-          amrex::Real gamma, int normal) noexcept {
+          amrex::Real gamma) noexcept {
+  constexpr int normal = static_cast<int>(Normal);
+  static_assert(normal < AMREX_SPACEDIM,
+                "hllc_flux needs a normal along a simulated axis");
   EulerFlux invalid_flux{};
   amrex::Real const nan = std::numeric_limits<amrex::Real>::quiet_NaN();
   invalid_flux.mass = nan;
   invalid_flux.total_energy = nan;
   invalid_flux.momentum = {nan, nan, nan};
-  if (!valid_gamma(gamma) || normal < 0 || normal >= AMREX_SPACEDIM ||
-      !valid(left) || !valid(right)) {
+  if (!valid_gamma(gamma) || !valid(left) || !valid(right)) {
     return invalid_flux;
   }
+  amrex::Real const normal_left = component_along<Normal>(left.velocity);
+  amrex::Real const normal_right = component_along<Normal>(right.velocity);
 
   amrex::Real const weight_left = std::sqrt(left.density);
   amrex::Real const weight_right = std::sqrt(right.density);
@@ -204,6 +214,7 @@ hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
                                weight_right * right.velocity[component]) *
                               inverse_weight;
   }
+  amrex::Real const roe_normal = component_along<Normal>(roe_velocity);
   amrex::Real const roe_speed_squared = squared_norm(roe_velocity);
   amrex::Real const enthalpy_left =
       (left.total_energy + left.pressure) / left.density;
@@ -219,28 +230,28 @@ hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
                               : 0.5 * (left.sound_speed + right.sound_speed);
 
   amrex::Real const compression =
-      amrex::max(left.velocity[normal] - right.velocity[normal], 0.0);
+      amrex::max(normal_left - normal_right, 0.0);
   amrex::Real const fundamental_derivative = 0.5 * (gamma + 1.0);
   amrex::Real const nonlinear_correction =
       0.5 * fundamental_derivative * compression;
   amrex::Real const speed_left = amrex::min(
-      left.velocity[normal] - (left.sound_speed + nonlinear_correction),
-      roe_velocity[normal] - (roe_sound + nonlinear_correction));
+      normal_left - (left.sound_speed + nonlinear_correction),
+      roe_normal - (roe_sound + nonlinear_correction));
   amrex::Real const speed_right = amrex::max(
-      right.velocity[normal] + (right.sound_speed + nonlinear_correction),
-      roe_velocity[normal] + (roe_sound + nonlinear_correction));
+      normal_right + (right.sound_speed + nonlinear_correction),
+      roe_normal + (roe_sound + nonlinear_correction));
 
   amrex::Real const denominator =
-      left.density * (speed_left - left.velocity[normal]) -
-      right.density * (speed_right - right.velocity[normal]);
+      left.density * (speed_left - normal_left) -
+      right.density * (speed_right - normal_right);
   if (denominator == 0.0 || !std::isfinite(denominator)) {
     return invalid_flux;
   }
   amrex::Real const star_speed = ((right.pressure - left.pressure) +
-                                  left.density * left.velocity[normal] *
-                                      (speed_left - left.velocity[normal]) -
-                                  right.density * right.velocity[normal] *
-                                      (speed_right - right.velocity[normal])) /
+                                  left.density * normal_left *
+                                      (speed_left - normal_left) -
+                                  right.density * normal_right *
+                                      (speed_right - normal_right)) /
                                  denominator;
 
   amrex::Real const maximum_sound_speed =
@@ -255,10 +266,10 @@ hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
   amrex::Real const star_pressure =
       0.5 * (left.pressure + right.pressure) +
       0.5 * pressure_weight *
-          (left.density * (speed_left - left.velocity[normal]) *
-               (star_speed - left.velocity[normal]) +
-           right.density * (speed_right - right.velocity[normal]) *
-               (star_speed - right.velocity[normal]));
+          (left.density * (speed_left - normal_left) *
+               (star_speed - normal_left) +
+           right.density * (speed_right - normal_right) *
+               (star_speed - normal_right));
 
   auto star_flux = [=] AMREX_GPU_HOST_DEVICE(
                        PrimitiveState const &state, amrex::Real wave_speed,
@@ -286,8 +297,8 @@ hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
     return result;
   };
 
-  EulerFlux const flux_left = physical_flux(left, normal);
-  EulerFlux const flux_right = physical_flux(right, normal);
+  EulerFlux const flux_left = physical_flux<Normal>(left);
+  EulerFlux const flux_right = physical_flux<Normal>(right);
   if (speed_left > 0.0) {
     return flux_left;
   }

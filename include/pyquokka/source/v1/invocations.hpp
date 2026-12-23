@@ -30,10 +30,10 @@ struct TaskContext {
   int level = 0;
   amrex::Real time = 0.0;
   amrex::Real dt = 0.0;
-  amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> dx{};
-  amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> lower_bound{};
-  amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> upper_bound{};
-  amrex::GpuArray<int, AMREX_SPACEDIM> periodic{};
+  pyquokka::PerAxis<amrex::Real> dx{};
+  pyquokka::PerAxis<amrex::Real> lower_bound{};
+  pyquokka::PerAxis<amrex::Real> upper_bound{};
+  pyquokka::PerAxis<int> periodic{};
   HierarchyEpoch hierarchy_epoch{};
   StageTimeId stage_time{};
 };

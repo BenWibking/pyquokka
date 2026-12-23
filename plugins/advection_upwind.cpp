@@ -57,15 +57,17 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
     amrex::Abort("advection CFL must be in (0, 1]");
   }
   amrex::Real constraint = std::numeric_limits<amrex::Real>::infinity();
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    if (context.dx[direction] <= 0.0) {
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    constexpr Axis A = axis_tag.value;
+    amrex::Real const spacing = context.dx.along<A>();
+    amrex::Real const speed = velocity.along<A>();
+    if (spacing <= 0.0) {
       amrex::Abort("advection cell spacing must be positive");
     }
-    if (velocity[direction] != 0.0) {
-      constraint = amrex::min(constraint, cfl * context.dx[direction] /
-                                              std::abs(velocity[direction]));
+    if (speed != 0.0) {
+      constraint = amrex::min(constraint, cfl * spacing / std::abs(speed));
     }
-  }
+  });
   return constraint;
 }
 
@@ -90,12 +92,12 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
     constexpr int direction = static_cast<int>(A);
     auto const face_flux = fluxes.scalar.axis<A>();
     if (face_flux.region() != amrex::surroundingNodes(valid_box, direction) ||
-        context.dx[direction] <= 0.0) {
+        context.dx.along<A>() <= 0.0) {
       amrex::Abort("invalid advection face geometry");
     }
     // The upwind side depends only on the sign of the speed, so it is chosen
     // once per axis and each loop reads one fixed, statically checked offset.
-    auto const speed = velocity[direction];
+    auto const speed = velocity.along<A>();
     if (speed >= 0.0) {
       store_upwind_flux<-1>(old_state, face_flux, speed);
     } else {

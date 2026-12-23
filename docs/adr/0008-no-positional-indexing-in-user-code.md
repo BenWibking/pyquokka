@@ -31,16 +31,18 @@ replaced them with lookup by quantity type.
 4. **New interfaces must not require positional indexing.** If user code cannot
    be written without it, that is a gap in the interface: fix the interface
    instead of adding an exception. Framework internals may index by position.
+5. **Per-axis values are read by axis.** `PerAxis<T, N>` holds one value per axis
+   and offers only `along<A>()`, which does not compile for an axis without a
+   value. `RealVectorParameter` lookups and the `dx`, `periodic`, `lower_bound`,
+   and `upper_bound` members of `TaskContext` return it.
+   `component_along<A>(vector)` selects a component of a 3-vector, and the Euler
+   flux functions take the face normal as a template argument. The consumers are
+   both stock operators and the plugin guide's example.
 
 ## Consequences
 
 The following need new interfaces before the rule can hold:
 
-- **Values selected by the current axis.** `RealVectorParameter` and the `dx` and
-  `periodic` arrays of the callback contexts are read with an integer variable
-  or an axis cast to an integer. The plugin guide's example and both stock
-  operators do this. The hydro physics headers select the normal component of a
-  3-vector the same way.
 - **Diagnostics.** `diagnostic_conserved_mass.cpp` uses raw `(box, i, j, k,
   component)` indices, because diagnostics have no typed views or bounded
   reduction. It also visits levels by index.
