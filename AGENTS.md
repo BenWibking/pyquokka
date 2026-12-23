@@ -36,6 +36,18 @@ those tests exist and pass. See "Testing physics operators" in
 - Target the supported 1D and 2D CPU backends. GPU execution and 3D are
   deferred; do not infer support from device annotations or compilation.
 
+### No positional indexing
+
+User-authored code (plugins, simulation scripts, and documentation examples)
+must not index by position. Name quantities by type, per-axis values by axis,
+and cells and faces by loop token. There are two exceptions: relative stencil
+offsets passed as non-type template parameters, such as `along<A, -1>(cell)`,
+which are bounds-checked at compile time; and the literals `[0]`, `[1]`, and
+`[2]` on a 3-vector. If an interface forces positional
+indexing, report the gap instead of working around it. Existing violations are
+listed in `docs/adr/0008-no-positional-indexing-in-user-code.md`; do not copy
+them.
+
 ### Architecture and review
 
 - Use the terms in `CONTEXT.md`. Design proposals are not specifications.
