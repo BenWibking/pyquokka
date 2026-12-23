@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed for domain review (implemented for the stock operators).
+Accepted (implemented for the stock operators).
 
 ## Context
 
