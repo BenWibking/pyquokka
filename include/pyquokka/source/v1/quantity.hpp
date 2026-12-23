@@ -55,6 +55,8 @@ private:
 template <Axis A>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr amrex::Real
 component_along(amrex::GpuArray<amrex::Real, 3> const &vector) noexcept {
+  static_assert(static_cast<std::size_t>(A) < 3,
+                "component_along<A> needs an axis in {x, y, z}");
   return vector[static_cast<int>(A)];
 }
 

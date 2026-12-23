@@ -126,10 +126,24 @@ static_assert(!std::is_convertible_v<
 static_assert(!std::is_convertible_v<
               pyquokka::LoopCell,
               pyquokka::GrownCell<pyquokka::plugin::isotropic_stencil(1)>>);
-// Only the runtime binder and CellScratch may bind a typed read view.
+// Only the runtime binder (and CellScratch, for CellReadView) may construct
+// typed views.
 static_assert(!std::is_constructible_v<
               pyquokka::CellReadView<pyquokka::hydro::Density>,
               pyquokka::RealCellReadView const &>);
+static_assert(!std::is_constructible_v<XDensityFluxView,
+                                       pyquokka::RealFaceFluxView const &>);
+static_assert(!std::is_constructible_v<EnergyRateView,
+                                       pyquokka::RealCellWriteView const &>);
+#if AMREX_SPACEDIM == 1
+static_assert(!std::is_constructible_v<
+              pyquokka::DirectionalFluxView<pyquokka::hydro::Density>,
+              XDensityFluxView>);
+#elif AMREX_SPACEDIM == 2
+static_assert(!std::is_constructible_v<
+              pyquokka::DirectionalFluxView<pyquokka::hydro::Density>,
+              XDensityFluxView, YDensityFluxView>);
+#endif
 // The unchecked integer accessor must stay removed from CellReadView.
 template <typename View>
 concept HasRawIntegerAt = requires(View const &view) {
@@ -518,8 +532,8 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
         amrex::IntVect(AMREX_D_DECL(2, 2, 0)),
         amrex::IntVect::TheDimensionVector(0));
     amrex::FArrayBox single_xflux_fab(single_xface, 1);
-    pyquokka::FaceFluxView<pyquokka::FluxOf<pyquokka::hydro::Density>,
-                           pyquokka::Axis::x> const single_xflux(
+    auto const single_xflux = pyquokka::detail::ViewAccess::face_flux<
+        pyquokka::FluxOf<pyquokka::hydro::Density>, pyquokka::Axis::x>(
         pyquokka::RealFaceFluxView(single_xface, single_xflux_fab.array(), 1,
                                    0));
     int xface_visits = 0;
@@ -538,8 +552,8 @@ void verify_typed_views_and_constitutive(std::string const &failure) {
         amrex::IntVect(AMREX_D_DECL(2, 2, 0)),
         amrex::IntVect::TheDimensionVector(1));
     amrex::FArrayBox single_yflux_fab(single_yface, 1);
-    pyquokka::FaceFluxView<pyquokka::FluxOf<pyquokka::hydro::Density>,
-                           pyquokka::Axis::y> const single_yflux(
+    auto const single_yflux = pyquokka::detail::ViewAccess::face_flux<
+        pyquokka::FluxOf<pyquokka::hydro::Density>, pyquokka::Axis::y>(
         pyquokka::RealFaceFluxView(single_yface, single_yflux_fab.array(), 1,
                                    1));
     int yface_visits = 0;

@@ -141,6 +141,11 @@ private:
 // offset from it is checked against the extent plus the offset.
 template <Stencil G> class GrownCell {
 public:
+  static_assert(
+      G.valid_for_dimension(AMREX_SPACEDIM),
+      "GrownCell Stencil must contain 0 on every active axis and be zero on "
+      "inactive axes");
+
   static constexpr Stencil extent = G;
 
   [[nodiscard]] AMREX_GPU_HOST_DEVICE constexpr int i() const noexcept {
@@ -325,35 +330,10 @@ private:
   amrex::Array4<amrex::Real const> array_;
 };
 
-namespace detail {
-struct ViewAccess {
-  template <typename QuantityT, Stencil S = Stencil{}>
-  [[nodiscard]] static CellReadView<QuantityT, S>
-  cell_read(RealCellReadView const &view) {
-    return CellReadView<QuantityT, S>(view);
-  }
-
-  template <typename QuantityT, Stencil S>
-  [[nodiscard]] static CellReadView<QuantityT, S>
-  scratch_cell_read(amrex::Box const &region,
-                    amrex::Array4<amrex::Real const> const &array) noexcept {
-    return CellReadView<QuantityT, S>(region, array);
-  }
-};
-} // namespace detail
-
 template <typename FluxT, Axis A> class FaceFluxView {
 public:
   using flux_type = FluxT;
   static constexpr Axis axis = A;
-
-  explicit FaceFluxView(RealFaceFluxView const &view)
-      : region_(view.region()), array_(view.array()) {
-    if (!view.ok() || view.components() != FluxT::components ||
-        view.direction() != static_cast<int>(A)) {
-      amrex::Abort("invalid typed FaceFluxView binding");
-    }
-  }
 
   [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
 
@@ -370,6 +350,18 @@ public:
   }
 
 private:
+  // Only the typed-task binder constructs a typed flux view, through
+  // detail::ViewAccess. A kernel cannot wrap its own box to forge LoopFace<A>.
+  friend struct detail::ViewAccess;
+
+  explicit FaceFluxView(RealFaceFluxView const &view)
+      : region_(view.region()), array_(view.array()) {
+    if (!view.ok() || view.components() != FluxT::components ||
+        view.direction() != static_cast<int>(A)) {
+      amrex::Abort("invalid typed FaceFluxView binding");
+    }
+  }
+
   amrex::Box region_;
   amrex::Array4<amrex::Real> array_;
 };
@@ -378,20 +370,6 @@ template <typename QuantityT> class DirectionalFluxView {
 public:
   using quantity_type = QuantityT;
   using flux_type = FluxOf<QuantityT>;
-
-#if AMREX_SPACEDIM == 1
-  explicit DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x) noexcept
-      : x_(x) {}
-#elif AMREX_SPACEDIM == 2
-  DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x,
-                      FaceFluxView<flux_type, Axis::y> y) noexcept
-      : x_(x), y_(y) {}
-#elif AMREX_SPACEDIM == 3
-  DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x,
-                      FaceFluxView<flux_type, Axis::y> y,
-                      FaceFluxView<flux_type, Axis::z> z) noexcept
-      : x_(x), y_(y), z_(z) {}
-#endif
 
   template <Axis A>
   [[nodiscard]] FaceFluxView<flux_type, A> const &axis() const noexcept {
@@ -411,6 +389,22 @@ public:
   }
 
 private:
+  friend struct detail::ViewAccess;
+
+#if AMREX_SPACEDIM == 1
+  explicit DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x) noexcept
+      : x_(x) {}
+#elif AMREX_SPACEDIM == 2
+  DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x,
+                      FaceFluxView<flux_type, Axis::y> y) noexcept
+      : x_(x), y_(y) {}
+#elif AMREX_SPACEDIM == 3
+  DirectionalFluxView(FaceFluxView<flux_type, Axis::x> x,
+                      FaceFluxView<flux_type, Axis::y> y,
+                      FaceFluxView<flux_type, Axis::z> z) noexcept
+      : x_(x), y_(y), z_(z) {}
+#endif
+
   FaceFluxView<flux_type, Axis::x> x_;
 #if AMREX_SPACEDIM >= 2
   FaceFluxView<flux_type, Axis::y> y_;
@@ -423,13 +417,6 @@ private:
 template <typename RateT> class CellRateView {
 public:
   using rate_type = RateT;
-
-  explicit CellRateView(RealCellWriteView const &view)
-      : region_(view.region()), array_(view.array()) {
-    if (!view.ok() || view.components() != RateT::components) {
-      amrex::Abort("invalid typed CellRateView binding");
-    }
-  }
 
   [[nodiscard]] amrex::Box const &region() const noexcept { return region_; }
 
@@ -446,9 +433,55 @@ public:
   }
 
 private:
+  // Only the typed-task binder constructs a typed rate view, through
+  // detail::ViewAccess. A kernel cannot wrap its own box to forge LoopCell.
+  friend struct detail::ViewAccess;
+
+  explicit CellRateView(RealCellWriteView const &view)
+      : region_(view.region()), array_(view.array()) {
+    if (!view.ok() || view.components() != RateT::components) {
+      amrex::Abort("invalid typed CellRateView binding");
+    }
+  }
+
   amrex::Box region_;
   amrex::Array4<amrex::Real> array_;
 };
+
+namespace detail {
+struct ViewAccess {
+  template <typename QuantityT, Stencil S = Stencil{}>
+  [[nodiscard]] static CellReadView<QuantityT, S>
+  cell_read(RealCellReadView const &view) {
+    return CellReadView<QuantityT, S>(view);
+  }
+
+  template <typename QuantityT, Stencil S>
+  [[nodiscard]] static CellReadView<QuantityT, S>
+  scratch_cell_read(amrex::Box const &region,
+                    amrex::Array4<amrex::Real const> const &array) noexcept {
+    return CellReadView<QuantityT, S>(region, array);
+  }
+
+  template <typename FluxT, Axis A>
+  [[nodiscard]] static FaceFluxView<FluxT, A>
+  face_flux(RealFaceFluxView const &view) {
+    return FaceFluxView<FluxT, A>(view);
+  }
+
+  template <typename QuantityT, typename... FaceViews>
+  [[nodiscard]] static DirectionalFluxView<QuantityT>
+  directional_flux(FaceViews... views) noexcept {
+    return DirectionalFluxView<QuantityT>(views...);
+  }
+
+  template <typename RateT>
+  [[nodiscard]] static CellRateView<RateT>
+  cell_rate(RealCellWriteView const &view) {
+    return CellRateView<RateT>(view);
+  }
+};
+} // namespace detail
 
 // Bounded loop combinators: the sole constructors of LoopCell and LoopFace<A>.
 // Each combinator iterates strictly over the view's valid update box or face
@@ -553,6 +586,10 @@ store_scratch_tuple(amrex::Array4<amrex::Real> const &array, int i, int j,
 // Field or Resource and is invisible to the Execution Plan.
 template <Stencil G, typename... QuantityTs> class CellScratch {
 public:
+  static_assert(
+      G.valid_for_dimension(AMREX_SPACEDIM),
+      "CellScratch Stencil must contain 0 on every active axis and be zero on "
+      "inactive axes");
   static_assert(sizeof...(QuantityTs) >= 1,
                 "CellScratch needs at least one quantity");
 

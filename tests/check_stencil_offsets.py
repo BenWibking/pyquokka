@@ -43,6 +43,12 @@ INVALID_STENCIL = (
     "CellReadView Stencil must contain 0 on every active axis and be zero "
     "on inactive axes"
 )
+INVALID_SCRATCH_STENCIL = (
+    "Stencil must contain 0 on every active axis and be zero on inactive axes"
+)
+HLLC_AXIS = "hllc_flux needs a normal along a simulated axis"
+PHYSICAL_FLUX_AXIS = "physical_flux needs a normal in {x, y, z}"
+COMPONENT_ALONG_AXIS = "component_along<A> needs an axis in {x, y, z}"
 CONVERSION_DIAGNOSTICS = (
     "no viable conversion",
     "cannot initialize",
@@ -111,6 +117,20 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("CellReadView",),
         PRIVATE_CTOR_DIAGNOSTICS,
     ),
+    "CASE_CONSTRUCT_FACE_FLUX_VIEW": (
+        ("FaceFluxView",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_CELL_RATE_VIEW": (
+        ("CellRateView",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_INVALID_SCRATCH_RANGE": ((INVALID_SCRATCH_STENCIL,), ()),
+    "CASE_INACTIVE_AXIS_SCRATCH": ((INVALID_SCRATCH_STENCIL,), ()),
+    "CASE_HLLC_INACTIVE_AXIS": ((HLLC_AXIS,), ()),
+    "CASE_HLLC_NEGATIVE_AXIS": ((HLLC_AXIS,), ()),
+    "CASE_PHYSICAL_FLUX_INVALID_AXIS": ((PHYSICAL_FLUX_AXIS,), ()),
+    "CASE_COMPONENT_ALONG_INVALID_AXIS": ((COMPONENT_ALONG_AXIS,), ()),
     "CASE_CONSTRUCT_CELL_SCRATCH": (
         ("CellScratch",),
         PRIVATE_CTOR_DIAGNOSTICS,
