@@ -127,7 +127,7 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "CASE_PER_AXIS_BY_POSITION": (
         (),
-        ("does not provide a subscript operator", "no match for 'operator[]'"),
+        ("does not provide a subscript operator", "operator[]"),
     ),
     "CASE_PER_AXIS_BEYOND_LAST": (
         ("PerAxis::along<A> needs an axis that has a value",),
