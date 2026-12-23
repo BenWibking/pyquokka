@@ -9,9 +9,7 @@
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/resolved_view.hpp>
 #include <pyquokka/source/v1/invocations.hpp>
-#if defined(CASE_BINDING_STENCIL_MISMATCH)
 #include <pyquokka/source/v1/plugin.hpp>
-#endif
 
 namespace {
 

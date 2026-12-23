@@ -13,7 +13,6 @@
 #include <pyquokka/source/v1/quantity.hpp>
 
 #include <cstddef>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
