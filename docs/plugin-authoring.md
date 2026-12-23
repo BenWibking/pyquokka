@@ -184,14 +184,14 @@ the cell `n` steps along the current axis.
 
 ```cpp
 int advection_rhs(AdvectionReads const &reads, AdvectionFluxes const &fluxes,
-                  std::array<amrex::Real, AMREX_SPACEDIM> const &velocity) {
+                  pyquokka::PerAxis<amrex::Real> const &velocity) {
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr Axis A = axis_tag.value;
     // Reconstruct one cell beyond the update box along this axis.
     constexpr auto reach = pyquokka::plugin::axis_stencil(A, 1);
     auto const q = reads.q;
     auto const flux = fluxes.q.template axis<A>();
-    amrex::Real const v = velocity[static_cast<int>(A)];
+    amrex::Real const v = velocity.along<A>();
 
     // Loop 1, over cells: each cell returns the values at both of its edges.
     auto const edges = pyquokka::derive_cells<reach, LowEdge, HighEdge>(
@@ -230,7 +230,8 @@ use each.
 **Step 3: register it.** This replaces the driver code that fills ghost cells,
 allocates the flux arrays, and calls the kernel on each box. `scalar` is the
 `Field` for the advected quantity and `velocity` is a
-`RealVectorParameter<AMREX_SPACEDIM>`.
+`RealVectorParameter<AMREX_SPACEDIM>`, which the kernel receives as a
+`PerAxis<amrex::Real>`: one value per axis, read with `along<A>()`.
 
 ```cpp
 component.field(scalar)
@@ -589,9 +590,9 @@ scratch quantity the kernel may return it directly.
 - **No positional indexing:** Name quantities by type and cells and faces by
   loop token. Two kinds of integer are allowed: relative stencil offsets passed
   as template arguments, which the compiler bounds-checks, and the literals
-  `[0]`, `[1]`, and `[2]` on a 3-vector. Values selected by the current axis,
-  such as `velocity[static_cast<int>(A)]`, still need an integer because the
-  interface has no named access yet
+  `[0]`, `[1]`, and `[2]` on a 3-vector. Read a value for the current axis with
+  `context.dx.along<A>()` or `parameters.get(velocity).along<A>()`, and the
+  component of a 3-vector along it with `component_along<A>(vector)`
   ([ADR 0008](adr/0008-no-positional-indexing-in-user-code.md)).
 - **Callback-scoped views:** Borrowed views and hierarchy aliases are valid only
   for the duration of the callback.

@@ -110,14 +110,19 @@ pyquokka::plugin::Component const &test_operator_component() {
                   context.time < 0.0) {
                 return amrex::Real{-1.0};
               }
-              for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-                if (context.lower_bound[axis] != 0.0 ||
-                    context.upper_bound[axis] != 1.0 ||
-                    context.periodic[axis] != 1) {
-                  return amrex::Real{-1.0};
-                }
+              bool unit_periodic_domain = true;
+              pyquokka::for_each_axis([&](auto axis_tag) {
+                constexpr auto A = axis_tag.value;
+                unit_periodic_domain = unit_periodic_domain &&
+                                       context.lower_bound.along<A>() == 0.0 &&
+                                       context.upper_bound.along<A>() == 1.0 &&
+                                       context.periodic.along<A>() == 1;
+              });
+              if (!unit_periodic_domain) {
+                return amrex::Real{-1.0};
               }
-              return context.dx[0] * invocation.get(cfl);
+              return context.dx.along<pyquokka::Axis::x>() *
+                     invocation.get(cfl);
             })
             .evaluate_rhs([velocity](OperatorInvocation const &invocation) {
               if (failing_rank()) {
@@ -153,7 +158,7 @@ pyquokka::plugin::Component const &test_operator_component() {
               if (face_flux == nullptr || !face_flux->ok()) {
                 return 1;
               }
-              amrex::Real const speed = invocation.get(velocity)[0];
+              amrex::Real const speed = invocation.get(velocity).along<pyquokka::Axis::x>();
               auto const old = old_state.array();
               auto const flux = face_flux->array();
               auto const faces = face_flux->region();

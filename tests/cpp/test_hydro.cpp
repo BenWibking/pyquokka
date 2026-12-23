@@ -42,8 +42,8 @@ int main() {
   assert(close(uniform.pressure, 5.0));
   assert(close(uniform.sound_speed, std::sqrt(3.5)));
 
-  auto const uniform_flux = hllc_flux(uniform, uniform, gamma, 0);
-  auto const expected_flux = physical_flux(uniform, 0);
+  auto const uniform_flux = hllc_flux<pyquokka::Axis::x>(uniform, uniform, gamma);
+  auto const expected_flux = physical_flux<pyquokka::Axis::x>(uniform);
   assert(close(uniform_flux.mass, expected_flux.mass));
   assert(close(uniform_flux.total_energy, expected_flux.total_energy));
   for (int component = 0; component < 3; ++component) {
@@ -55,7 +55,8 @@ int main() {
       conserved(1.0, {0.0, 0.0, 0.0}, 2.0, gamma), gamma);
   auto const contact_right = conserved_to_primitive(
       conserved(4.0, {0.0, 0.0, 0.0}, 2.0, gamma), gamma);
-  auto const contact_flux = hllc_flux(contact_left, contact_right, gamma, 0);
+  auto const contact_flux =
+      hllc_flux<pyquokka::Axis::x>(contact_left, contact_right, gamma);
   assert(close(contact_flux.mass, 0.0));
   assert(close(contact_flux.momentum[0], 2.0));
   assert(close(contact_flux.momentum[1], 0.0));

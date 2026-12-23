@@ -125,6 +125,14 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("view",),
         NO_MATCHING_STORE_DIAGNOSTICS,
     ),
+    "CASE_PER_AXIS_BY_POSITION": (
+        (),
+        ("does not provide a subscript operator", "no match for 'operator[]'"),
+    ),
+    "CASE_PER_AXIS_BEYOND_LAST": (
+        ("PerAxis::along<A> needs an axis that has a value",),
+        (),
+    ),
     "CASE_SCRATCH_FACE_ABOVE": ((FACE_OFFSET,), ()),
     "CASE_DERIVE_WRONG_RESULT": ((DERIVE_RESULT,), ()),
 }

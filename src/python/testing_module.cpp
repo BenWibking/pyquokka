@@ -17,6 +17,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace nb = nanobind;
@@ -178,6 +179,9 @@ OutputRealArray hllc_flux(InputRealArray const &left,
   if (left.shape(0) != right.shape(0)) {
     throw std::invalid_argument("left and right batches differ in length");
   }
+  if (normal < 0 || normal >= AMREX_SPACEDIM) {
+    throw std::invalid_argument("normal must be a simulated axis");
+  }
   auto const count = left.shape(0);
   auto result = new_rows(count);
   auto const *left_rows = left.data();
@@ -188,27 +192,45 @@ OutputRealArray hllc_flux(InputRealArray const &left,
         primitive_from_row(left_rows + n * state_width, gamma);
     auto const right_state =
         primitive_from_row(right_rows + n * state_width, gamma);
-    write_flux(pyquokka::hydro::hllc_flux(left_state, right_state, gamma,
-                                          normal),
-               output + n * state_width);
+    pyquokka::for_each_axis([&](auto axis_tag) {
+      if (static_cast<int>(axis_tag.value) == normal) {
+        write_flux(pyquokka::hydro::hllc_flux<axis_tag.value>(
+                       left_state, right_state, gamma),
+                   output + n * state_width);
+      }
+    });
   }
   return result;
+}
+
+// Calls `fn` with the axis numbered `normal` as a compile-time constant.
+template <typename Fn> void with_axis(int normal, Fn const &fn) {
+  using pyquokka::Axis;
+  switch (normal) {
+  case 0:
+    return fn(std::integral_constant<Axis, Axis::x>{});
+  case 1:
+    return fn(std::integral_constant<Axis, Axis::y>{});
+  case 2:
+    return fn(std::integral_constant<Axis, Axis::z>{});
+  default:
+    throw std::invalid_argument("normal must be 0, 1, or 2");
+  }
 }
 
 OutputRealArray physical_flux(InputRealArray const &primitive,
                               amrex::Real gamma, int normal) {
   require_rows(primitive, "primitive");
-  if (normal < 0 || normal >= 3) {
-    throw std::invalid_argument("normal must be 0, 1, or 2");
-  }
   auto const count = primitive.shape(0);
   auto result = new_rows(count);
   auto const *input = primitive.data();
   auto *output = result.data();
   for (std::size_t n = 0; n < count; ++n) {
     auto const state = primitive_from_row(input + n * state_width, gamma);
-    write_flux(pyquokka::hydro::physical_flux(state, normal),
-               output + n * state_width);
+    with_axis(normal, [&](auto axis_tag) {
+      write_flux(pyquokka::hydro::physical_flux<axis_tag.value>(state),
+                 output + n * state_width);
+    });
   }
   return result;
 }

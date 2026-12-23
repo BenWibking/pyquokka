@@ -131,12 +131,11 @@ template <int normal, typename State, pyquokka::Stencil S, Axis A>
 }
 
 bool periodic_domain(pyquokka::plugin::TaskContext const &context) {
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    if (context.periodic[direction] == 0) {
-      return false;
-    }
-  }
-  return true;
+  bool periodic = true;
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    periodic = periodic && context.periodic.along<axis_tag.value>() != 0;
+  });
+  return periodic;
 }
 
 amrex::Real
@@ -155,12 +154,13 @@ dt_constraint(pyquokka::plugin::TaskContext const &context,
   }
 
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    if (!(context.dx[direction] > 0.0)) {
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    amrex::Real const spacing = context.dx.along<axis_tag.value>();
+    if (!(spacing > 0.0)) {
       amrex::Abort("hydro cell spacing must be positive");
     }
-    minimum_spacing = amrex::min(minimum_spacing, context.dx[direction]);
-  }
+    minimum_spacing = amrex::min(minimum_spacing, spacing);
+  });
 
   auto const density_view = views.density;
   auto const momentum_view = views.momentum;
@@ -281,8 +281,8 @@ int evaluate_rhs(pyquokka::plugin::TaskContext const &context,
         [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
           auto const primitive_left = primitive_beside<-1>(high_edge, face);
           auto const primitive_right = primitive_beside<0>(low_edge, face);
-          EulerFaceFlux const flux = pyquokka::hydro::euler_hllc_flux(
-              primitive_left, primitive_right, gamma, A);
+          EulerFaceFlux const flux = pyquokka::hydro::euler_hllc_flux<A>(
+              primitive_left, primitive_right, gamma);
 
           density_flux.store(face, flux.mass);
           momentum_flux.store(face, flux.momentum);

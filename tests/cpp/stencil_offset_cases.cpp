@@ -291,6 +291,15 @@ auto rejected(pyquokka::CellScratch<narrow, Density, Density> const &scratch) {
 auto rejected(pyquokka::CellScratch<narrow, Density> const &scratch) {
   return scratch.view<0>();
 }
+#elif defined(CASE_PER_AXIS_BY_POSITION)
+amrex::Real rejected(pyquokka::PerAxis<amrex::Real> const &spacing) {
+  return spacing[0];
+}
+#elif defined(CASE_PER_AXIS_BEYOND_LAST)
+// A 1D value has no y entry; reading one from an array would be out of bounds.
+amrex::Real rejected(pyquokka::PerAxis<amrex::Real, 1> const &spacing) {
+  return spacing.along<Axis::y>();
+}
 #elif defined(CASE_SCRATCH_FACE_ABOVE)
 // Scratch of x extent 1 lets a face read only its two adjacent cells.
 amrex::Real rejected(CellReadView<Density, narrow> const &derived,

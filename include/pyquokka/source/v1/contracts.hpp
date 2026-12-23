@@ -434,15 +434,15 @@ public:
     return 0.0;
   }
   template <std::size_t N>
-  [[nodiscard]] std::array<amrex::Real, N>
+  [[nodiscard]] pyquokka::PerAxis<amrex::Real, N>
   get(RealVectorParameter<N> const &p) const {
     auto const &v = find(p.name());
     if (v.kind != ParameterKind::real_vector || v.real_vector.size() != N) {
       amrex::Abort("parameter vector mismatch");
     }
-    std::array<amrex::Real, N> result{};
+    amrex::GpuArray<amrex::Real, N> result{};
     std::copy_n(v.real_vector.data(), N, result.data());
-    return result;
+    return pyquokka::PerAxis<amrex::Real, N>{result};
   }
   [[nodiscard]] std::string_view get(SemanticTypeParameter const &p) const {
     auto const &v = find(p.name());

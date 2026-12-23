@@ -103,11 +103,11 @@ struct EulerFaceFlux {
       : mass(mass_flux), momentum(momentum_flux), total_energy(energy_flux) {}
 };
 
+template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EulerFaceFlux
 euler_hllc_flux(PrimitiveState const &left, PrimitiveState const &right,
-                amrex::Real gamma, pyquokka::Axis axis) noexcept {
-  EulerFlux const raw =
-      hllc_flux(left, right, gamma, static_cast<int>(axis));
+                amrex::Real gamma) noexcept {
+  EulerFlux const raw = hllc_flux<Normal>(left, right, gamma);
   return EulerFaceFlux{
       pyquokka::FluxOf<Density>::from_raw(raw.mass),
       pyquokka::FluxOf<Momentum>::from_raw(raw.momentum),
