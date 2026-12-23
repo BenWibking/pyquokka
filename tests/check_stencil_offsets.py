@@ -153,6 +153,10 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("PerAxis::along<A> needs an axis that has a value",),
         (),
     ),
+    "CASE_PER_AXIS_TOO_MANY": (
+        ("PerAxis holds at most one value per coordinate axis (x, y, z)",),
+        (),
+    ),
     "CASE_SCRATCH_FACE_ABOVE": ((FACE_OFFSET,), ()),
     "CASE_DERIVE_WRONG_RESULT": ((DERIVE_RESULT,), ()),
 }

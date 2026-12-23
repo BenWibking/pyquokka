@@ -114,9 +114,10 @@ template <Axis A, int offset, typename State, pyquokka::Stencil S,
     pyquokka::hydro::PrimitiveState
     primitive_along(PrimitiveViews<State, S> const &views,
                     Cell cell) noexcept {
-  return read_primitive(views, [=](auto const &view) noexcept {
-    return view.template along<A, offset>(cell);
-  });
+  return read_primitive(
+      views, [=] AMREX_GPU_HOST_DEVICE(auto const &view) noexcept {
+        return view.template along<A, offset>(cell);
+      });
 }
 
 // Primitive state of the cell at (face index + normal) along the face's axis.
@@ -125,9 +126,10 @@ template <int normal, typename State, pyquokka::Stencil S, Axis A>
     pyquokka::hydro::PrimitiveState
     primitive_beside(PrimitiveViews<State, S> const &views,
                      pyquokka::LoopFace<A> face) noexcept {
-  return read_primitive(views, [=](auto const &view) noexcept {
-    return view.template neighbor<normal>(face);
-  });
+  return read_primitive(
+      views, [=] AMREX_GPU_HOST_DEVICE(auto const &view) noexcept {
+        return view.template neighbor<normal>(face);
+      });
 }
 
 bool periodic_domain(pyquokka::plugin::TaskContext const &context) {

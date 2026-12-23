@@ -13,7 +13,7 @@ formal machinery to preserve zero inner-loop overhead and concise plugin code.
 
 This page documents the **implemented prototype architecture**
 ([Architecture](../architecture.md),
-[ADRs 0001–0005](../adr/overview.md)). Future extensions in
+[ADRs 0001–0008](../adr/overview.md)). Future extensions in
 [Design Proposals](proposals.md) are noted only as deferred limits, not as
 specifications. Capitalized domain terms follow
 [`CONTEXT.md`](https://github.com/BenWibking/pyquokka/blob/main/CONTEXT.md) and
@@ -23,8 +23,8 @@ specifications. Capitalized domain terms follow
 
 | Domain | Mathematical concept | PyQuokka realization | Primary enforcement phase | Reference |
 | --- | --- | --- | --- | --- |
-| **Physics contracts** (dependent type theory) | Value-indexed type families (`Term → Type`) | `CellReadView<Q, S>`, `FaceFluxView<F, A>`, `LoopFace<A>`, `ResolvedView<T, Centering, AccessMode>`, `RealVectorParameter<N>` | C++ compile time | [ADR 0003](../adr/0003-stronger-physics-contracts.md), [ADR 0005](../adr/0005-static-stencil-offsets.md) |
-| | Dependent functions (`Π`-types) & decidable proof obligations | `at<di, dj, dk>(LoopCell)`, `neighbor<n>(LoopFace<A>)`, `DirectionalFluxView::axis<A>()`, `for_each_axis` singletons | C++ compile time | [ADR 0005](../adr/0005-static-stencil-offsets.md) |
+| **Physics contracts** (dependent type theory) | Value-indexed type families (`Term → Type`) | `CellReadView<Q, S>`, `FaceFluxView<F, A>`, `LoopFace<A>`, `GrownCell<G>`, `CellScratch<G, Q...>`, `PerAxis<T, N>`, `ResolvedView<T, Centering, AccessMode>`, `RealVectorParameter<N>` | C++ compile time | [ADR 0003](../adr/0003-stronger-physics-contracts.md), [ADR 0005](../adr/0005-static-stencil-offsets.md), [ADR 0007](../adr/0007-bounded-loop-combinators.md), [ADR 0008](../adr/0008-no-positional-indexing-in-user-code.md) |
+| | Dependent functions (`Π`-types) & decidable proof obligations | `at<di, dj, dk>`, `along<A, n>`, `neighbor<n>`, `for_each_cell`/`for_each_face`/`reduce_cells`/`derive_cells`, `DirectionalFluxView::axis<A>()`, `PerAxis::along<A>()`, `for_each_axis` singletons | C++ compile time | [ADR 0005](../adr/0005-static-stencil-offsets.md), [ADR 0007](../adr/0007-bounded-loop-combinators.md), [ADR 0008](../adr/0008-no-positional-indexing-in-user-code.md) |
 | | Lockstep static/dynamic coupling | `typed_task(...)` with `read_field<Q, S>(field)` binding serialized `Stencil` and typed view in one declaration | C++ compile time + plan compilation | [ADR 0003](../adr/0003-stronger-physics-contracts.md), [ADR 0005](../adr/0005-static-stencil-offsets.md) |
 | | Refinement types (`Σ`-types) & sealed witnesses | `Quantity<Meaning, Measure>`, `QuantityAccess`, `Checked<T>`, `recover_internal_energy` → `ideal_gas_pressure`, `GlobalDiagnosticValue` | C++ compile time + runtime check | [ADR 0003](../adr/0003-stronger-physics-contracts.md) |
 | | Indexed Hoare logic / typestate | Plan-visible `Lifecycle Predicate`s (`requires`, `forbids`, `establishes`, `invalidates`); runtime `HierarchyEpoch` & `StageTimeId` | Plan compilation + runtime | [ADR 0004](../adr/0004-plan-records-enforced-lifecycle-facts.md) |
@@ -641,3 +641,5 @@ Dependent type theory and category theory play complementary roles in PyQuokka:
 - [ADR 0003: Hybrid Physics Contracts and Guarded Callback Seams](../adr/0003-stronger-physics-contracts.md)
 - [ADR 0004: The plan records the lifecycle facts that were enforced](../adr/0004-plan-records-enforced-lifecycle-facts.md)
 - [ADR 0005: Static stencil offsets in typed read views](../adr/0005-static-stencil-offsets.md)
+- [ADR 0007: Bounded loop combinators for opaque cell and face tokens](../adr/0007-bounded-loop-combinators.md)
+- [ADR 0008: No positional indexing in user-authored code](../adr/0008-no-positional-indexing-in-user-code.md)

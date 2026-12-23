@@ -32,6 +32,9 @@ template <typename Fn> void for_each_axis(Fn &&fn) {
 // beyond the first N fails to compile.
 template <typename T, std::size_t N = AMREX_SPACEDIM> class PerAxis {
 public:
+  static_assert(N <= 3,
+                "PerAxis holds at most one value per coordinate axis (x, y, z)");
+
   constexpr PerAxis() noexcept = default;
 
   // Values in the order x, y, z.
