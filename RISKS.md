@@ -33,12 +33,12 @@ Patterns in the current plugins that should not spread:
   enforces it, including after steering. Otherwise copying or deleting these
   checks can both be wrong.
 - **Dimension handling by special case.** Both stock kernels now iterate
-  coordinate axes via `pyquokka::for_each_axis` with `di`/`dj`/`dk` offsets
-  instead of per-dimension `#if` branches, but `plugins/advection_upwind.cpp`
-  still defines its default `velocity` parameter with `#if (AMREX_SPACEDIM == 1)
-  ... #else {1.0, 0.0}` (which assumes 2D in the `#else` branch). Agents should
-  keep kernels and defaults dimension-agnostic rather than introducing 1D/2D
-  special cases.
+  coordinate axes via `pyquokka::for_each_axis` with `along<A, n>` /
+  `neighbor<n>` offsets instead of per-dimension `#if` branches, but
+  `plugins/advection_upwind.cpp` still defines its default `velocity` parameter
+  with `#if (AMREX_SPACEDIM == 1) ... #else {1.0, 0.0}` (which assumes 2D in
+  the `#else` branch). Agents should keep kernels and defaults
+  dimension-agnostic rather than introducing 1D/2D special cases.
 - **Redundant work in the inner loop.** The hydro face kernel used to convert
   four conserved states to primitives for every face in every direction,
   about 4 × `AMREX_SPACEDIM` conversions per cell per stage. It now converts
@@ -79,9 +79,10 @@ Mitigations:
   check it; how to write dimension-agnostic stencils; when to use a separate
   primitive-variable pass; and how to report inadmissible states.
 - Move remaining guarantees out of plugins and into the runtime, so that the
-  shortest correct plugin is also the one an agent will copy. Typed views
-  already enforce view validity and component counts; region/parameter
-  invariants that belong in the compiler or runtime should follow.
+  shortest correct plugin is also the one an agent will copy. Typed views and
+  the runtime binder already enforce view validity, component counts, and
+  matching view regions; parameter and periodicity invariants that belong in
+  the compiler or runtime should follow.
 - When a kernel is ported from Quokka, treat Quokka's human-written code as
   the reference. Record the source commit and what was left out, as
   `include/pyquokka/hydro/ideal_gas_hllc.hpp` already does.

@@ -332,9 +332,9 @@ uses a **four-phase hybrid boundary**
 
 | Phase | What it enforces | What it intentionally leaves to later phases |
 | --- | --- | --- |
-| **C++ compile time** | Nominal `Quantity` tags, `Axis` / `Centering` / `AccessMode` indices, static `Stencil` offset bounds, non-default-constructible fixed-arity effects, lockstep `typed_task` binding, MPI reduction witnesses | Runtime component graphs, runtime `max_level`, floating-point value refinements |
+| **C++ compile time** | Nominal `Quantity` tags, `Axis` / `Centering` / `AccessMode` indices, static `Stencil` offset bounds, bounded loop combinators with opaque `LoopCell`/`LoopFace`/`GrownCell` tokens, private typed-view constructors, `CellScratch`, `PerAxis`, non-default-constructible fixed-arity effects, lockstep `typed_task` binding, MPI reduction witnesses | Runtime component graphs, runtime `max_level`, floating-point value refinements |
 | **Plan compilation** | `Semantic Type` compatibility, unique `Field` ownership, unique `Capability` providers, `Local Source` zero-stencil & authority rules, RK stage weights, subcycle nesting, `Lifecycle Predicate` transitions | Dynamic regrid epochs, actual floating-point values inside cells |
-| **Runtime guards** | `HierarchyEpoch`, `StageTimeId`, `Checked<T>` positivity/finiteness, box containment, `SynchronizedHierarchyView` synchronization invariants | Out-of-box loop mistakes in release builds (unless auditing is enabled), numerical accuracy |
+| **Runtime guards** | `HierarchyEpoch`, `StageTimeId`, `Checked<T>` positivity/finiteness, box containment, `SynchronizedHierarchyView` synchronization invariants | Unwritten or non-finite outputs and raw `amrex::Array4` bypasses in release builds (unless auditing is enabled), numerical accuracy |
 | **Debug auditing & property tests** | `PYQUOKKA_AUDIT_CONTRACTS=1` NaN poisoning of out-of-footprint ghosts, undeclared slices, and output scratch; Hypothesis tests for positivity, boundedness, consistency, symmetry, transpose equivariance, and box-decomposition invariance | Formal machine-checked proofs of PDE convergence |
 
 ---
