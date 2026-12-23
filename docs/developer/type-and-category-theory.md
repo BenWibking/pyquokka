@@ -144,12 +144,22 @@ declared stencil of *both* cells.
 For this proof obligation to mean anything, kernels must not be able to compute
 unchecked offsets like `i + 5` and pass them in. `LoopCell` and `LoopFace<A>`
 are therefore **opaque index tokens** (analogous to bounded indices `Fin N`):
-their constructors are private to `loop_cell(i, j, k)` and
-`loop_face<A>(i, j, k)`, and they support no arithmetic. As documented in
-[ADR 0005](../adr/0005-static-stencil-offsets.md), this check covers the
-*relative offset*, not the loop bounds handed to `loop_cell` / `loop_face`—so
-debug-mode NaN sentinel auditing (`PYQUOKKA_AUDIT_CONTRACTS=1`) remains the
-check for oversized loop boxes or shifted loop indices.
+they support no arithmetic, and only the loop helpers `for_each_cell`,
+`for_each_face`, and `reduce_cells` can construct them. Each helper takes its
+bounds from a typed view, so a kernel can neither shift an index nor choose an
+oversized loop box
+([ADR 0007](../adr/0007-bounded-loop-combinators.md)).
+
+`derive_cells<G, Q...>` fills plugin-private scratch on the update box grown by
+a stencil `G`. Its token, `GrownCell<G>`, carries `G` in its type, so the proof
+covers the whole grown box:
+
+```text
+at : Π (di, dj, dk : int), S.contains_grown_cell_offset(G, di, dj, dk) → GrownCell(G) → Q
+```
+
+Debug-mode NaN sentinel auditing (`PYQUOKKA_AUDIT_CONTRACTS=1`) remains an
+independent check for unwritten or non-finite outputs.
 
 #### Dependent elimination over axes with singleton types
 
