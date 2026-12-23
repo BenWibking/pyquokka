@@ -1,4 +1,4 @@
-# ADR 0008: Runtime-cardinality effect completeness with indexed family combinators
+# ADR 0009: Runtime-cardinality effect completeness with indexed family combinators
 
 ## Status
 
