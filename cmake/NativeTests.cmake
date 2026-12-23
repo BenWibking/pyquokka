@@ -9,7 +9,7 @@ endfunction()
 
 function(pyquokka_add_native_tests suffix core amrex_target)
   foreach(test execution_runtime plugin_authoring hydro compiler_contracts
-      lifecycle_rules)
+      lifecycle_rules doc_example)
     set(target pyquokka_${test}_test_${suffix})
     add_executable(${target} EXCLUDE_FROM_ALL tests/cpp/test_${test}.cpp)
     target_include_directories(${target} PRIVATE src/common src/compiler src/runtime)
@@ -19,6 +19,22 @@ function(pyquokka_add_native_tests suffix core amrex_target)
       $<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-UNDEBUG>)
     add_dependencies(pyquokka_cpp_tests ${target})
   endforeach()
+  # Compile the example in the plugin authoring guide from the page itself.
+  set(_page "${CMAKE_CURRENT_SOURCE_DIR}/docs/plugin-authoring.md")
+  set(_extract "${CMAKE_CURRENT_SOURCE_DIR}/tests/extract_doc_example.py")
+  set(_doc_dir "${CMAKE_CURRENT_BINARY_DIR}/${suffix}/doc_example")
+  set(_doc_blocks minmod quokka_kernel views pyquokka_kernel registration)
+  list(TRANSFORM _doc_blocks REPLACE "(.+)" "${_doc_dir}/\\1.inc")
+  add_custom_command(OUTPUT ${_doc_blocks}
+    COMMAND ${Python_EXECUTABLE} "${_extract}" "${_page}" "${_doc_dir}"
+    DEPENDS "${_page}" "${_extract}"
+    VERBATIM)
+  target_sources(pyquokka_doc_example_test_${suffix} PRIVATE ${_doc_blocks})
+  target_include_directories(pyquokka_doc_example_test_${suffix} PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/${suffix}")
+  add_test(NAME doc-example-native-${suffix}
+    COMMAND pyquokka_doc_example_test_${suffix})
+
   set(runtime pyquokka_execution_runtime_test_${suffix})
   set(authoring pyquokka_plugin_authoring_test_${suffix})
   add_test(NAME execution-runtime-native-${suffix} COMMAND ${runtime})

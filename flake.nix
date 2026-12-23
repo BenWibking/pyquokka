@@ -17,21 +17,32 @@
       systems = [ "aarch64-darwin" "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: lib.genAttrs systems (system: f system);
 
+      pyquokkaFiles = lib.fileset.unions [
+        ./CMakeLists.txt
+        ./CMakePresets.json
+        ./README.md
+        ./pyproject.toml
+        ./cmake
+        ./include
+        ./LICENSES
+        ./plugins
+        ./src
+        ./python
+        ./tests
+        ./examples
+      ];
+
       pyquokkaSrc = lib.fileset.toSource {
         root = ./.;
+        fileset = pyquokkaFiles;
+      };
+
+      # The native tests compile the example in the plugin authoring guide.
+      cppCheckSrc = lib.fileset.toSource {
+        root = ./.;
         fileset = lib.fileset.unions [
-          ./CMakeLists.txt
-          ./CMakePresets.json
-          ./README.md
-          ./pyproject.toml
-          ./cmake
-          ./include
-          ./LICENSES
-          ./plugins
-          ./src
-          ./python
-          ./tests
-          ./examples
+          pyquokkaFiles
+          ./docs/plugin-authoring.md
         ];
       };
 
@@ -229,7 +240,7 @@
             pkgs.stdenv.mkDerivation {
               pname = "pyquokka-cpp-check-${toString spacedim}d";
               version = "0.1.0";
-              src = pyquokkaSrc;
+              src = cppCheckSrc;
 
               nativeBuildInputs = [
                 pkgs.cmake
