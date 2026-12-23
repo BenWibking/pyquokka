@@ -48,8 +48,6 @@ The following need new interfaces before the rule can hold:
   reduction. It also visits levels by index.
 - **Loop tokens.** `i()`, `j()`, and `k()` expose raw indices on cell and face
   tokens.
-- **Python.** Simulation scripts select an axis by number, as in
-  `block.cell_centers(0)`.
 
 Until those interfaces exist, do not add new uses where a named alternative is
 available.
