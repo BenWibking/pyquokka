@@ -23,6 +23,7 @@ wheel.packages = ["python/pyquokka"]
 sdist.include = [
   "CMakeLists.txt",
   "cmake/**",
+  "docs/plugin-authoring.md",
   "include/**",
   "LICENSES/**",
   "plugins/**",

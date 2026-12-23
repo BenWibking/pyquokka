@@ -81,6 +81,182 @@ diagnostics, `density.resource()`, `density.next()`, `density.flux()`, and
 `density.local_source()`). Use a standalone `SemanticType` for non-Field
 concepts such as services and diagnostic outputs.
 
+## Translating a Quokka `ParallelFor` kernel
+
+If you already write Quokka kernels, start here. This section takes one
+Quokka-style kernel, piecewise-linear (PLM) reconstruction of an advected
+scalar followed by an upwind flux, and rewrites it for PyQuokka. The sections
+after it explain each piece in detail.
+
+> This example teaches the interface. It is not an approved reference operator
+> (see the warning at the top of this page), and it omits the timestep
+> constraint and the tests that a real operator needs. The
+> `doc-example-native` tests compile the code in this section and check that both
+> versions compute the same fluxes.
+
+Both versions use the same pointwise slope function:
+
+```cpp
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+minmod(amrex::Real a, amrex::Real b) noexcept {
+  if (a * b <= 0.0) {
+    return 0.0;
+  }
+  return std::abs(a) < std::abs(b) ? a : b;
+}
+```
+
+### The Quokka version
+
+This is condensed from the pattern in Quokka's `hyperbolic_system.hpp` and
+`linear_advection.hpp`. The caller allocates `left_in` and `right_in`, fills
+the ghost cells of `q_in`, and calls the function once per direction.
+
+```cpp
+template <FluxDir DIR>
+void AdvectionFlux(amrex::Array4<amrex::Real const> const &q_in,
+                   amrex::Array4<amrex::Real> const &left_in,
+                   amrex::Array4<amrex::Real> const &right_in,
+                   amrex::Array4<amrex::Real> const &flux_in,
+                   amrex::Box const &validBox, amrex::Real v) {
+  quokka::Array4View<amrex::Real const, DIR> q(q_in);
+  quokka::Array4View<amrex::Real, DIR> left(left_in);
+  quokka::Array4View<amrex::Real, DIR> right(right_in);
+  quokka::Array4View<amrex::Real, DIR> flux(flux_in);
+  int const dir = static_cast<int>(DIR);
+
+  // Loop 1, over cells: each cell writes a state to both of its faces.
+  amrex::ParallelFor(
+      amrex::grow(validBox, dir, 1),
+      [=] AMREX_GPU_DEVICE(int i_in, int j_in, int k_in) noexcept {
+        auto [i, j, k] = quokka::reorderMultiIndex<DIR>(i_in, j_in, k_in);
+        amrex::Real const slope = minmod(q(i + 1, j, k) - q(i, j, k),
+                                         q(i, j, k) - q(i - 1, j, k));
+        left(i + 1, j, k) = q(i, j, k) + 0.5 * slope;
+        right(i, j, k) = q(i, j, k) - 0.5 * slope;
+      });
+
+  // Loop 2, over faces: face i lies between cells i - 1 and i.
+  amrex::ParallelFor(
+      amrex::surroundingNodes(validBox, dir),
+      [=] AMREX_GPU_DEVICE(int i_in, int j_in, int k_in) noexcept {
+        auto [i, j, k] = quokka::reorderMultiIndex<DIR>(i_in, j_in, k_in);
+        flux(i, j, k) = v * (v < 0.0 ? right(i, j, k) : left(i, j, k));
+      });
+}
+```
+
+### The PyQuokka version
+
+**Step 1: declare what the kernel touches.** These structs replace the
+`Array4` arguments. The Stencil replaces the ghost-cell count: face `i` needs
+the slopes of cells `i - 1` and `i`, so it reads cells `i - 2` through `i + 1`,
+which is a two-cell stencil.
+
+```cpp
+using pyquokka::Axis;
+using pyquokka::hydro::AdvectedScalar;
+
+constexpr pyquokka::Stencil plm_stencil =
+    pyquokka::plugin::isotropic_stencil(2);
+
+struct AdvectionReads {
+  pyquokka::CellReadView<AdvectedScalar, plm_stencil> q;
+};
+struct AdvectionFluxes {
+  pyquokka::DirectionalFluxView<AdvectedScalar> q;
+};
+```
+
+**Step 2: write the kernel.** `for_each_axis` replaces the per-direction calls,
+and `for_each_face` replaces `ParallelFor` together with its `Box`.
+
+```cpp
+int advection_rhs(AdvectionReads const &reads, AdvectionFluxes const &fluxes,
+                  std::array<amrex::Real, AMREX_SPACEDIM> const &velocity) {
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    constexpr Axis A = axis_tag.value;
+    auto const q = reads.q;
+    auto const flux = fluxes.q.template axis<A>();
+    amrex::Real const v = velocity[static_cast<int>(A)];
+
+    pyquokka::for_each_face(
+        flux, [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
+          amrex::Real const qmm = q.template neighbor<-2>(face).raw(); // i - 2
+          amrex::Real const qm = q.template neighbor<-1>(face).raw();  // i - 1
+          amrex::Real const qp = q.template neighbor<0>(face).raw();   // i
+          amrex::Real const qpp = q.template neighbor<1>(face).raw();  // i + 1
+
+          amrex::Real const left = qm + 0.5 * minmod(qp - qm, qm - qmm);
+          amrex::Real const right = qp - 0.5 * minmod(qpp - qp, qp - qm);
+
+          flux.store(face, pyquokka::FluxOf<AdvectedScalar>::from_raw(
+                               v * (v < 0.0 ? right : left)));
+        });
+  });
+  return 0;
+}
+```
+
+**Step 3: register it.** This replaces the driver code that fills ghost cells,
+allocates the flux arrays, and calls the kernel on each box. `scalar` is the
+`Field` for the advected quantity and `velocity` is a
+`RealVectorParameter<AMREX_SPACEDIM>`.
+
+```cpp
+component.field(scalar)
+    .parameter(velocity)
+    .provides({Capability::flux(scalar)})
+    .task(typed_task("PlmAdvection")
+              .method_of_lines()
+              .scope(Scope::level)
+              .reads<AdvectionReads>(
+                  read_field<AdvectedScalar, plm_stencil>(scalar))
+              .contributes_flux<AdvectionFluxes>(
+                  flux_field<AdvectedScalar>(scalar))
+              .evaluate_rhs([velocity](TaskContext const &,
+                                       ParameterLookup const &parameters,
+                                       AdvectionReads const &reads,
+                                       AdvectionFluxes const &fluxes) {
+                return advection_rhs(reads, fluxes, parameters.get(velocity));
+              })
+              .build());
+```
+
+### What changed
+
+**A kernel writes only to the cell or face it is visiting.** Quokka's first
+loop scatters: cell `i` writes `left(i + 1)` and `right(i)`. PyQuokka has no way
+to write to a neighbor, so turn the loop around: visit each face and gather the
+cells it needs. The `left` and `right` arrays then become local variables. The
+cost is that each slope is computed twice, once for each face of the cell. That
+is fine for a cheap limiter; when the per-cell work is expensive, such as an
+equation of state, compute it once with
+[`derive_cells`](#plugin-private-scratch).
+
+**There is no update loop.** Return the flux and stop. The runtime applies the
+flux divergence, the Runge-Kutta combination, and the AMR reflux, so there is
+no counterpart to Quokka's `PredictStep` or `AddFluxesRK2`.
+
+| In a Quokka kernel | In PyQuokka |
+| --- | --- |
+| `ParallelFor(validBox, ...)` over cells | `for_each_cell(rate_view, ...)`; the view supplies the box |
+| `ParallelFor(surroundingNodes(validBox, dir), ...)` | `for_each_face(flux_view, ...)` |
+| `ParallelFor(grow(validBox, ng), ...)` filling a temporary | `derive_cells<stencil, Q...>(view, ...)`; return the values |
+| `ParReduce` or `ReduceOps` over cells | `reduce_cells<ReduceOp>(view, ...)` |
+| `q(i, j, k)` in a cell loop | `q.at(cell)` |
+| `q(i + 1, j - 1, k)` in a cell loop | `q.at<1, -1>(cell)` |
+| `q(i - 1, j, k)`, `q(i, j, k)` in a face loop, permuted by `DIR` | `q.neighbor<-1>(face)`, `q.neighbor<0>(face)` |
+| `template <FluxDir DIR>`, `Array4View`, `reorderMultiIndex` | `for_each_axis` and `LoopFace<A>` |
+| `flux(i, j, k) = f` | `flux.store(face, FluxOf<Q>::from_raw(f))` |
+| Component index, `cons(i, j, k, energy_index)` | One named view per Field |
+| Ghost-cell count `nghost` | The Stencil in the view type and in `read_field` |
+
+Offsets are template arguments so that the compiler can check them against the
+Stencil: `neighbor<2>(face)` above does not compile. Inside a generic lambda or
+template, C++ also requires the `template` keyword before them, as in
+`q.template neighbor<-1>(face)`. It has no effect on what the call does.
+
 ## Writing physics operators
 
 Every operator Task must be a **Method-of-Lines Operator**: call
@@ -343,11 +519,14 @@ scratch quantity the kernel may return it directly.
   contribution scratch. Assign its fluxes or sources rather than attempting to
   update next state or combine contributions from other components. The runtime
   reduces all scratch contributions and applies the finite-volume stage update.
-- **AMReX primitives and dimension-agnostic loops:** Pointwise loops must use
-  `amrex::ParallelFor`; iterate coordinate axes with `pyquokka::for_each_axis`
-  rather than `#if AMREX_SPACEDIM` branches. Local reductions must use AMReX
-  reduction types (`amrex::ReduceOps` / `amrex::ParReduce`); diagnostic MPI
-  collectives go through `DiagnosticInvocation`.
+- **Bounded, dimension-agnostic loops:** Operator kernels loop with
+  `for_each_cell`, `for_each_face`, and `derive_cells`, which call
+  `amrex::ParallelFor` internally, and reduce with `reduce_cells`. Iterate
+  coordinate axes with `pyquokka::for_each_axis` rather than
+  `#if AMREX_SPACEDIM` branches. Diagnostics, which do not use these views,
+  reduce locally with AMReX reduction types (`amrex::ReduceOps` /
+  `amrex::ParReduce`); their MPI collectives go through
+  `DiagnosticInvocation`.
 - **Callback-scoped views:** Borrowed views and hierarchy aliases are valid only
   for the duration of the callback.
 - **CPU targets today:** Target the supported 1D and 2D CPU backends. GPU
