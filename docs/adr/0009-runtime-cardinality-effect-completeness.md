@@ -6,9 +6,9 @@ Draft for review. Per [ADR 0003](0003-stronger-physics-contracts.md) and
 `AGENTS.md`, the implementation lands with its first physics consumer: the
 multi-material hydro operator on branch `feat/material-families`, where the case
 file chooses the materials and their count `N`. The C++ names below match that
-branch; the named-member parameter and Python view updates (decisions 1 and 7)
-land on that branch before it merges. Passive scalars and multi-group radiation
-come later.
+branch; the named-member parameter, separated member-count tracking, and Python
+view updates (decisions 1, 6, and 7) land on that branch before it merges.
+Passive scalars and multi-group radiation come later.
 
 ## Context
 
@@ -86,8 +86,20 @@ resource binding already carry a Field's component count as a run-time integer.
      names, or order) are contract errors raised before the run starts.
    - Per-member parameters cannot be steered, because that could change the
      member set or count.
-   - The resolved extent and ordered member names are recorded in the canonical
-     Execution Plan.
+   - **Member count is tracked separately from `Q::components`.** A family
+     Field has a fixed per-member component count `member_components` (matching
+     `Q::components`, defaulting to `1` for scalar members) and a resolved
+     `member_count = N`; total stored components are `N * member_components`.
+     `Field::members<Tag>()` preserves any declared per-member `shape` instead
+     of overwriting it with `{1}`, and the compiler, `FieldSchema`, and
+     canonical Execution Plan record `member_count` and ordered `member_names`
+     separately from `member_components` and total `components`. Multi-material
+     hydro needs only scalar members (`Q::components == 1`), so vector-per-member
+     C++ family views (such as 3-vector fluxes per group in multi-group
+     radiation) land with their first consumer without changing the compiler's
+     family model or plan schema.
+   - The resolved `member_count`, total `components`, and ordered member names
+     are recorded in the canonical Execution Plan.
 2. **Opaque member tokens.** `FamilyIndex<Tag>` has no public constructor and no
    integer arithmetic, like `LoopCell` and `LoopFace<A>` in
    [ADR 0007](0007-bounded-loop-combinators.md) and in line with
@@ -118,30 +130,38 @@ resource binding already carry a Field's component count as a run-time integer.
    and the material terms are recomputed inside `fold_family`.
 6. **One member set per tag in a Task.** All read views, output views and
    per-member parameters that a Task binds with the same tag must have the same
-   resolved member count and ordered member names.
+   resolved `member_count` and ordered member names.
    - Within one component instance, plan compilation rejects per-member mappings
      whose ordered keys differ and sizes the instance's own family Fields from
      them.
    - A Task may read a family Field that another component owns. Typed Tasks
-     record the families they bind, and plan validation rejects a Task whose
-     family Fields and per-member mappings differ in extent or ordered member
-     names, or that uses a Field as a family its owner does not declare. Without
+     record the families they bind, and plan validation compares each bound
+     Field's recorded `member_count` and ordered `member_names` — never its
+     total `components` — against the Task's other family Fields and per-member
+     mappings under the same tag. That rejects mismatches in member count or
+     order (or using a Field as a family its owner does not declare) while
+     allowing a future Task to bind both scalar (`N` components) and vector
+     (`3 * N` components) family Fields of the same `N`-member tag. Without
      this check, a two-entry parameter folded over a three-member Field would
      read past its end, and two differently ordered two-entry mappings would
      silently swap members.
-   - A component without per-member mappings takes the extent and member names
-     from the Field.
+   - A component without per-member mappings takes `member_count` and member
+     names from the Field.
    - Untyped view lookups are private to `detail::InvocationAccess`
      ([ADR 0003](0003-stronger-physics-contracts.md)), so plugins cannot take
      family views from an untyped Task; only internal `detail::InvocationAccess`
      callers bypass this check.
 7. **Named Python member views and a uniform member axis for `N = 1`.**
-   - On a family Field, `block.array` in `AMReXBlock` (initial conditions) and
-     `AMReXTaggingBlock` (refinement tagging) always keeps the trailing member
-     axis of length `N` (shape `(*spatial, N)`), even when `N = 1`. Non-family
-     scalar Fields keep their existing `(*spatial)` shape.
+   - On a scalar-member family Field (`member_components == 1`), `block.array`
+     in `AMReXBlock` (initial conditions) and `AMReXTaggingBlock` (refinement
+     tagging) always keeps the trailing member axis of length `N` (shape
+     `(*spatial, N)`), even when `N = 1`. Non-family scalar Fields keep their
+     existing `(*spatial)` shape. For future vector-per-member families
+     (`member_components > 1`), the member axis stays separate from the
+     per-member component axis (`(*spatial, N, member_components)`).
    - `AMReXBlock` and `AMReXTaggingBlock` expose `block.member(name)` returning
-     a spatial view of shape `(*spatial)` for that member (writable during
+     a spatial view for that member (`(*spatial)` for scalar members, or
+     `(*spatial, member_components)` for future vector members; writable during
      initialization, read-only during refinement tagging), plus
      `block.member_names` returning the ordered tuple of member names. Both
      respect callback lease expiration. Calling `block.member(name)` on a
@@ -185,13 +205,19 @@ pyquokka::fill_family_flux(
 - Kernels that need a dense solve across members, such as implicit radiation
   coupling between groups, are not served by decisions 4 and 5. Design that
   with its consumer.
+- The first consumer (multi-material hydro) uses only scalar family members
+  (`Q::components == 1`), so v1 C++ family views (`FamilyReadView`,
+  `FamilyFaceFluxView`) enforce `Q::components == 1`. Because the compiler and
+  Execution Plan already track `member_count` separately from
+  `member_components`, future PRs can add vector-per-member family views (such
+  as 3-vector fluxes per group in multi-group radiation) without redesigning
+  plan serialization or Task validation.
 - The change touches public headers under `include/pyquokka/` (adding
   `include/pyquokka/family.hpp` and updating `pyquokka/source/v1/`, changing
-  the build identity) and records resolved extents in the Execution Plan's
-  existing `components` and `shape` fields, plus ordered member names on family
-  Fields (affecting restart identity for family Fields). Fixed-shape Fields
-  serialize without member names as they do now, so existing plans do not
-  change.
+  the build identity) and records resolved total `components` and `shape`
+  alongside `member_count` and ordered `member_names` on family Fields
+  (affecting restart identity for family Fields). Fixed-shape Fields serialize
+  without family metadata as they do now, so existing plans do not change.
 
 ## Verification plan
 
@@ -216,6 +242,13 @@ pyquokka::fill_family_flux(
   count, names, or order; a Task that reads another component's family Field
   with a different member count or key order from its own per-member mappings,
   or reads two family Fields of different member sets under the same tag.
+- **Separate member count vs. `Q::components`:** compiler tests verify that a
+  family Field resolves total `components = member_count * member_components`
+  (preserving declared per-member shape), records `member_count` and ordered
+  `member_names` independently of total `components`, and validates a Task that
+  binds both a scalar (`member_components == 1`) and a vector
+  (`member_components > 1`) family Field of the same tag by comparing
+  `member_count` and `member_names` rather than total `components`.
 - **Python member views:** `block.array` has shape `(*spatial, 1)` for `N = 1`
   and `(*spatial, N)` for `N > 1` on a family Field (while non-family scalar
   Fields keep shape `(*spatial)`); `block.member(name)` returns writable
