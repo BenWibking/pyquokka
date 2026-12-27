@@ -794,6 +794,11 @@ installable plugin wheel. Inspect the resulting catalog with
 Resolving a component absent from the selected dimension's catalog fails at
 simulation compilation.
 
+To distribute an external source plugin—or combine it with core PyQuokka
+patches—as a reproducible Nix overlay that users can consume without submitting
+PRs upstream, see
+[Distributing fork patches with Nix](developer/nix-patches-for-forks.md).
+
 ## Provenance and restart impact
 
 The backend build identity hashes all public headers under `include/pyquokka/`
