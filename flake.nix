@@ -57,10 +57,9 @@
         ];
       };
 
-      perSystem = forAllSystems (system:
+      pyquokkaOverlay = final: prev:
         let
-          pkgs = import nixpkgs { inherit system; };
-          python = pkgs.python312;
+          python = final.python312;
           pyPkgs = python.pkgs;
 
           # Work around a nixpkgs Darwin bug where mpich's postFixup only
@@ -70,8 +69,8 @@
           # stray configure-line references before Darwin code signing.
           # Keep `pkgs.mpich` untouched on Linux so it pulls from cache.nixos.org.
           mpi =
-            if pkgs.stdenv.hostPlatform.isDarwin then
-              pkgs.mpich.overrideAttrs (old: {
+            if prev.stdenv.hostPlatform.isDarwin then
+              prev.mpich.overrideAttrs (old: {
                 preFixup = (old.preFixup or "") + ''
                   remove-references-to \
                     -t "''${!outputBin}" \
@@ -88,25 +87,25 @@
                 postFixup = "";
               })
             else
-              pkgs.mpich;
+              prev.mpich;
 
-          mpi4py = (pyPkgs.mpi4py.override { inherit mpi; }).overridePythonAttrs (_: {
+          mpi4py = (pyPkgs.mpi4py.override { mpi = final.pyquokkaPackages.mpi; }).overridePythonAttrs (_: {
             # Work around nixpkgs pythonMetadataCheckPhase failing with mpich 5.0.2
             dontCheckPythonMetadata = true;
           });
 
-          amrex = pkgs.stdenv.mkDerivation {
+          amrex = final.stdenv.mkDerivation {
             pname = "amrex";
             version = "26.08";
             src = amrex-src;
 
             nativeBuildInputs = [
-              pkgs.cmake
-              pkgs.ninja
-              pkgs.pkg-config
+              final.cmake
+              final.ninja
+              final.pkg-config
             ];
 
-            propagatedBuildInputs = [ mpi ];
+            propagatedBuildInputs = [ final.pyquokkaPackages.mpi ];
 
             cmakeFlags = [
               "-DAMReX_SPACEDIM=1;2"
@@ -142,16 +141,16 @@
               ];
 
               nativeBuildInputs = [
-                pkgs.cmake
-                pkgs.ninja
-                pkgs.pkg-config
-                mpi
+                final.cmake
+                final.ninja
+                final.pkg-config
+                final.pyquokkaPackages.mpi
               ];
 
               buildInputs = [
-                amrex
-                mpi
-                pkgs.openssl
+                final.pyquokkaPackages.amrex
+                final.pyquokkaPackages.mpi
+                final.openssl
               ];
 
               dependencies = [
@@ -187,8 +186,130 @@
               '';
             };
 
+          pyEnv = python.withPackages (_: [
+            final.pyquokka
+            final.pyquokkaPackages.mpi4py
+          ]);
+
+          oci-image = final.dockerTools.buildLayeredImage {
+            name = "pyquokka";
+            tag = "latest";
+            contents = [
+              final.pyquokkaPackages.pyEnv
+              final.pyquokkaPackages.mpi
+              final.pyquokkaPackages.amrex
+              final.bashInteractive
+              final.coreutils
+              final.cacert
+            ];
+            config = {
+              Env = [
+                "PATH=/bin"
+                "SSL_CERT_FILE=${final.cacert}/etc/ssl/certs/ca-bundle.crt"
+              ];
+              Cmd = [ "/bin/pyquokka" "--help" ];
+            };
+          };
+        in
+        {
           pyquokka = mkPyQuokka {};
-          pyquokka-testing = mkPyQuokka { withTestingModule = true; };
+          pyquokkaPackages = {
+            inherit python mpi mpi4py amrex pyEnv;
+            pyquokka = final.pyquokka;
+            pyquokka-testing = mkPyQuokka { withTestingModule = true; };
+          }
+          // lib.optionalAttrs final.stdenv.hostPlatform.isLinux {
+            inherit oci-image;
+          };
+        };
+
+      # Build a composable nixpkgs overlay that patches PyQuokka (and optionally
+      # AMReX or extra C++ source plugins) on top of `overlays.default`.
+      # List arguments accept either a plain list or a `pkgs: [ ... ]` function
+      # so downstream overlays stay system-independent.
+      mkPatchOverlay =
+        {
+          patches ? [ ],
+          amrexPatches ? [ ],
+          extraPluginDirs ? [ ],
+          extraBuildInputs ? [ ],
+          versionSuffix ? "",
+        }:
+        final: prev:
+        let
+          resolveList = x: if builtins.isFunction x then x final else x;
+          pyquokkaPatches = resolveList patches;
+          amrexPatchList = resolveList amrexPatches;
+          pluginDirs = resolveList extraPluginDirs;
+          buildInputsExtra = resolveList extraBuildInputs;
+
+          mergeExtraPluginDirs = oldFlags: newDirs:
+            if newDirs == [ ] then
+              oldFlags
+            else
+              let
+                prefix = "-Ccmake.define.PYQUOKKA_EXTRA_PLUGIN_DIRS=";
+                existing = lib.filter (lib.hasPrefix prefix) oldFlags;
+                otherFlags = lib.filter (f: !(lib.hasPrefix prefix f)) oldFlags;
+                prevDirs = lib.concatMap (f:
+                  let
+                    val = lib.removePrefix prefix f;
+                  in
+                  lib.optional (val != "") val
+                ) existing;
+                allDirs = prevDirs ++ (map (d: "${d}") newDirs);
+              in
+              otherFlags ++ [ "${prefix}${lib.concatStringsSep ";" allDirs}" ];
+
+          patchPyQuokka = pkg:
+            pkg.overridePythonAttrs (old:
+              lib.optionalAttrs (versionSuffix != "") {
+                version = "${old.version}${versionSuffix}";
+              }
+              // lib.optionalAttrs (pyquokkaPatches != [ ]) {
+                patches = (old.patches or [ ]) ++ pyquokkaPatches;
+              }
+              // lib.optionalAttrs (pluginDirs != [ ]) {
+                pypaBuildFlags = mergeExtraPluginDirs (old.pypaBuildFlags or [ ]) pluginDirs;
+              }
+              // lib.optionalAttrs (buildInputsExtra != [ ]) {
+                buildInputs = (old.buildInputs or [ ]) ++ buildInputsExtra;
+              }
+            );
+
+          patchAmrex = pkg:
+            if amrexPatchList == [ ] then
+              pkg
+            else
+              pkg.overrideAttrs (old: {
+                patches = (old.patches or [ ]) ++ amrexPatchList;
+              });
+        in
+        assert lib.assertMsg (prev ? pyquokka && prev ? pyquokkaPackages)
+          "pyquokka.lib.mkPatchOverlay requires pyquokka.overlays.default earlier in the overlays list";
+        {
+          pyquokka = patchPyQuokka prev.pyquokka;
+          pyquokkaPackages = prev.pyquokkaPackages // {
+            amrex = patchAmrex prev.pyquokkaPackages.amrex;
+            pyquokka = final.pyquokka;
+            pyquokka-testing = patchPyQuokka prev.pyquokkaPackages.pyquokka-testing;
+          };
+        };
+
+      perSystem = forAllSystems (system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            overlays = [ pyquokkaOverlay ];
+          };
+          inherit (pkgs) pyquokka;
+          inherit (pkgs.pyquokkaPackages)
+            python
+            mpi
+            mpi4py
+            amrex
+            pyquokka-testing
+            ;
 
           docs = pkgs.stdenv.mkDerivation {
             pname = "pyquokka-docs";
@@ -200,30 +321,6 @@
             '';
             dontInstall = true;
           };
-
-          oci-image =
-            let
-              pyEnv = python.withPackages (_: [ pyquokka mpi4py ]);
-            in
-            pkgs.dockerTools.buildLayeredImage {
-              name = "pyquokka";
-              tag = "latest";
-              contents = [
-                pyEnv
-                mpi
-                amrex
-                pkgs.bashInteractive
-                pkgs.coreutils
-                pkgs.cacert
-              ];
-              config = {
-                Env = [
-                  "PATH=/bin"
-                  "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-                ];
-                Cmd = [ "/bin/pyquokka" "--help" ];
-              };
-            };
 
           devPythonEnv = python.withPackages (ps: [
             ps.numpy
@@ -351,7 +448,7 @@
             default = pyquokka;
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            inherit oci-image;
+            inherit (pkgs.pyquokkaPackages) oci-image;
           };
 
           devShells.default = pkgs.mkShell {
@@ -433,6 +530,10 @@
         });
     in
     {
+      overlays.default = pyquokkaOverlay;
+      lib = {
+        inherit mkPatchOverlay;
+      };
       packages = forAllSystems (system: perSystem.${system}.packages);
       devShells = forAllSystems (system: perSystem.${system}.devShells);
       checks = forAllSystems (system: perSystem.${system}.checks);

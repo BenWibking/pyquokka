@@ -229,6 +229,8 @@ passive scalars, MHD, dust, and radiation.
   CMake presets, C++/Python/Hypothesis/MPI test suites, and PR expectations
 - [`docs/plugin-authoring.md`](docs/plugin-authoring.md) — Writing compiled
   C++ source plugins and property-based operator tests
+- [`docs/developer/nix-patches-for-forks.md`](docs/developer/nix-patches-for-forks.md) —
+  Providing and composing Nix patch overlays for forks without upstream PRs
 - [`docs/adr/overview.md`](docs/adr/overview.md) — Architecture Decision Records
 - [`RISKS.md`](RISKS.md) — Known risks and caveats in the prototype
 

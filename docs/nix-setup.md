@@ -16,6 +16,10 @@ daemon restarts), and includes a built-in uninstaller.
 >
 > **Running on an HPC cluster?** You do not need Nix on the cluster—see
 > [HPC and containers (Apptainer)](user/hpc-and-containers.md).
+>
+> **Maintaining or consuming a custom fork?** You can distribute and compose Nix
+> patch overlays without submitting PRs upstream—see
+> [Distributing fork patches with Nix](developer/nix-patches-for-forks.md).
 
 ## Install Lix (Apple Silicon macOS and Linux)
 

@@ -79,3 +79,7 @@ locally:
 ```bash
 nix build -o result-oci .#oci-image
 ```
+
+To build an Apptainer image that includes custom fork patches or external C++
+source plugins without upstreaming a PR, see
+[Distributing fork patches with Nix](../developer/nix-patches-for-forks.md#build-and-deploy-a-patched-hpc-container-apptainer).
