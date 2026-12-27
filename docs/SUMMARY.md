@@ -20,6 +20,7 @@
 - [Quokka historical bug classification](quokka-bug-classification.md)
 - [Building and testing](developer/building-and-testing.md)
 - [Plugin authoring and operator testing](plugin-authoring.md)
+- [Distributing fork patches with Nix](developer/nix-patches-for-forks.md)
 - [Architecture decision records](adr/overview.md)
   - [ADR 0001: Separate Transport Fluxes and Local Sources](adr/0001-separate-transport-fluxes-and-local-sources.md)
   - [ADR 0002: Bounded AMR subcycles](adr/0002-bounded-amr-subcycles.md)
