@@ -5,8 +5,10 @@
 Draft for review. Per [ADR 0003](0003-stronger-physics-contracts.md) and
 `AGENTS.md`, the implementation lands with its first physics consumer: the
 multi-material hydro operator on branch `feat/material-families`, where the case
-file chooses the number of materials `N`. The names below are the ones it uses.
-Passive scalars and multi-group radiation come later.
+file chooses the materials and their count `N`. The C++ names below match that
+branch; the named-member parameter and Python view updates (decisions 1 and 7)
+land on that branch before it merges. Passive scalars and multi-group radiation
+come later.
 
 ## Context
 
@@ -24,7 +26,7 @@ groups are a recurring regression family
 `PYQUOKKA_AUDIT_CONTRACTS=1` catches unwritten output slots, but only when
 auditing is on.
 
-Two things stand in the way today:
+Three things stand in the way today:
 
 - **Component counts are fixed at compile time.** `Field::shape` takes literal
   extents in the plugin definition, and `read_field<Q, S>`, `flux_field<Q>` and
@@ -42,13 +44,20 @@ Two things stand in the way today:
   also has its own equation-of-state parameters, whose count must equal `N`. A
   sum that skips a material is as wrong as a flux that does.
 
+- **Python callbacks should not index members by position or change rank at
+  `N = 1`.** Under [ADR 0008](0008-no-positional-indexing-in-user-code.md),
+  simulation scripts should name members rather than index `block.array[..., k]`
+  by integer, and a 1-member family should not collapse to a scalar array shape
+  that forces special cases between `N = 1` and `N > 1`.
+
 After plan compilation nothing assumes a fixed count: storage planning and
 resource binding already carry a Field's component count as a run-time integer.
 
 ## Decision
 
-1. **A family is one Field whose extent is resolved during plan compilation.**
-   The component declares the family and its per-member parameters:
+1. **A family is one Field whose extent and member names are resolved during
+   plan compilation.** The component declares the family and its per-member
+   parameters:
 
    ```cpp
    struct Materials { static constexpr char const *name = "materials"; };
@@ -58,18 +67,33 @@ resource binding already carry a Field's component count as a run-time integer.
    partial_density.members<Materials>();
    ```
 
-   - The case file supplies each per-member parameter as a list. The common
-     length of those lists is the member count. There is no separate count that
-     could disagree with them.
-   - Lists of different lengths, or empty lists, are a contract error raised
-     before the run starts.
+   In the Python case file, each per-member parameter is a non-empty ordered
+   mapping from member name to value:
+
+   ```python
+   hydro = simulation.add(
+       "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
+       gamma={"gas": 1.4, "rock": 4.4},
+       specific_heat={"gas": 2.0, "rock": 0.7},
+   )
+   ```
+
+   - The ordered keys of those mappings define both the member names and the
+     member count `N`. There is no separate count or separate names list that
+     could disagree with the parameters.
+   - Empty mappings, invalid (non-string or empty) member names, or per-member
+     parameters of one family whose ordered key sequences differ (in length,
+     names, or order) are contract errors raised before the run starts.
    - Per-member parameters cannot be steered, because that could change the
-     count.
-   - The resolved extent is recorded in the canonical Execution Plan.
+     member set or count.
+   - The resolved extent and ordered member names are recorded in the canonical
+     Execution Plan.
 2. **Opaque member tokens.** `FamilyIndex<Tag>` has no public constructor and no
    integer arithmetic, like `LoopCell` and `LoopFace<A>` in
-   [ADR 0007](0007-bounded-loop-combinators.md). Family views and per-member
-   parameters accept only a `FamilyIndex` with their own tag, never an `int`.
+   [ADR 0007](0007-bounded-loop-combinators.md) and in line with
+   [ADR 0008](0008-no-positional-indexing-in-user-code.md). Family views and
+   per-member parameters accept only a `FamilyIndex` with their own tag, never
+   an `int`.
 3. **Total fill for outputs.** Family flux and rate views have no public
    `store`. `fill_family_flux(view, face, fn)` owns the loop over members, and
    `fn` must return `FluxOf<Q>` for each one. A matching `fill_family_rate` for
@@ -92,22 +116,40 @@ resource binding already carry a Field's component count as a run-time integer.
    `N`-sized local storage nor `N`-sized scratch, so there is no compiled-in
    maximum. The mixture solve does not need one: its unknowns are `P` and `T`,
    and the material terms are recomputed inside `fold_family`.
-6. **One extent per tag in a Task.** All read views, output views and per-member
-   parameters that a Task binds with the same tag must have the same resolved
-   extent.
-   - Within one component instance, plan compilation rejects per-member lists of
-     different lengths and sizes the instance's own family Fields from them.
+6. **One member set per tag in a Task.** All read views, output views and
+   per-member parameters that a Task binds with the same tag must have the same
+   resolved member count and ordered member names.
+   - Within one component instance, plan compilation rejects per-member mappings
+     whose ordered keys differ and sizes the instance's own family Fields from
+     them.
    - A Task may read a family Field that another component owns. Typed Tasks
      record the families they bind, and plan validation rejects a Task whose
-     family Fields and per-member lists differ in extent, or that uses a Field as
-     a family its owner does not declare. Without this check, a two-entry list
-     folded over a three-member Field would be read past its end.
-   - A component without per-member lists takes the extent from the Field.
+     family Fields and per-member mappings differ in extent or ordered member
+     names, or that uses a Field as a family its owner does not declare. Without
+     this check, a two-entry parameter folded over a three-member Field would
+     read past its end, and two differently ordered two-entry mappings would
+     silently swap members.
+   - A component without per-member mappings takes the extent and member names
+     from the Field.
    - Untyped view lookups are private to `detail::InvocationAccess`
      ([ADR 0003](0003-stronger-physics-contracts.md)), so plugins cannot take
      family views from an untyped Task; only internal `detail::InvocationAccess`
      callers bypass this check.
-7. **Auditing covers every member.** `PYQUOKKA_AUDIT_CONTRACTS=1` poisons each
+7. **Named Python member views and a uniform member axis for `N = 1`.**
+   - On a family Field, `block.array` in `AMReXBlock` (initial conditions) and
+     `AMReXTaggingBlock` (refinement tagging) always keeps the trailing member
+     axis of length `N` (shape `(*spatial, N)`), even when `N = 1`. Non-family
+     scalar Fields keep their existing `(*spatial)` shape.
+   - `AMReXBlock` and `AMReXTaggingBlock` expose `block.member(name)` returning
+     a spatial view of shape `(*spatial)` for that member (writable during
+     initialization, read-only during refinement tagging), plus
+     `block.member_names` returning the ordered tuple of member names. Both
+     respect callback lease expiration. Calling `block.member(name)` on a
+     non-family Field or with an unknown name raises an error.
+   - This lets Python simulation scripts name members (complying with
+     [ADR 0008](0008-no-positional-indexing-in-user-code.md)) while keeping
+     `block.array` uniform across `N = 1` and `N > 1` for vectorized operations.
+8. **Auditing covers every member.** `PYQUOKKA_AUDIT_CONTRACTS=1` poisons each
    member's output slot and checks that it is finite afterwards.
 
 A face kernel for the first consumer then reads, in outline:
@@ -128,15 +170,16 @@ pyquokka::fill_family_flux(
 ## Consequences
 
 - Within a fill or a fold, a kernel cannot skip a member, or use a raw integer
-  or another family's index. It cannot run past the end of a view or parameter
-  list either, because plan validation enforces decision 6.
+  or another family's index. It cannot run past the end of a view or per-member
+  parameter either, because plan validation enforces decision 6.
 - **Not covered at compile time:** a kernel that never calls the fill at all
   still compiles, and leaves zero flux. The contract audit catches that. A
   member kernel that returns a wrong value, such as zero, is a physics error
   that only tests catch. So is a fold whose `T{}` is not the identity of its
   `+=`: it visits every member and passes the audit, but the result is wrong.
-- Changing `N` needs no recompilation, but it changes the Execution Plan. A
-  checkpoint cannot be restarted with a different number or order of members.
+- Changing `N` or renaming/reordering members needs no recompilation, but it
+  changes the Execution Plan. A checkpoint cannot be restarted with a different
+  member count, member names, or member order.
 - Loops over members have a run-time bound, so they may vectorize less well
   than fixed-arity code. The cost for small `N` must be measured.
 - Kernels that need a dense solve across members, such as implicit radiation
@@ -145,9 +188,10 @@ pyquokka::fill_family_flux(
 - The change touches public headers under `include/pyquokka/` (adding
   `include/pyquokka/family.hpp` and updating `pyquokka/source/v1/`, changing
   the build identity) and records resolved extents in the Execution Plan's
-  existing `components` and `shape` fields (affecting restart identity for
-  family Fields). Fixed-shape Fields serialize as they do now, so existing
-  plans do not change.
+  existing `components` and `shape` fields, plus ordered member names on family
+  Fields (affecting restart identity for family Fields). Fixed-shape Fields
+  serialize without member names as they do now, so existing plans do not
+  change.
 
 ## Verification plan
 
@@ -167,10 +211,17 @@ pyquokka::fill_family_flux(
 - **Compile-fail tests:** raw `int` indexing, a `FamilyIndex` from another
   family, constructing a `FamilyIndex`, direct `store` on a family view, and a
   fill kernel with the wrong return type.
-- **Contract errors:** per-member lists that are empty or differ in length;
-  restart with a different `N`; a Task that reads another component's family
-  Field with a different extent from its own per-member lists, or reads two
-  family Fields of different extents.
+- **Contract errors:** per-member mappings that are empty, use invalid keys, or
+  disagree in length, names, or key order; restart with a different member
+  count, names, or order; a Task that reads another component's family Field
+  with a different member count or key order from its own per-member mappings,
+  or reads two family Fields of different member sets under the same tag.
+- **Python member views:** `block.array` has shape `(*spatial, 1)` for `N = 1`
+  and `(*spatial, N)` for `N > 1` on a family Field (while non-family scalar
+  Fields keep shape `(*spatial)`); `block.member(name)` returns writable
+  (initialization) and read-only (tagging) views matching `block.array` in
+  `block.member_names` order; unknown names, non-family Fields, and expired
+  leases raise errors.
 - **Fold identity:** a fold that takes a minimum over members with positive
   values returns the smallest value, not zero.
 - **Audit test:** a Task that never fills its family flux aborts under auditing.
@@ -183,16 +234,17 @@ pyquokka::fill_family_flux(
 1. **One Field or `N` Fields?** The earlier draft expanded a family into a list
    of member Fields. This one uses a single Field with `N` components, because
    storage is then contiguous by construction and binding needs no name lookup
-   per member. The cost is that a member has no Semantic Type of its own, so
-   something that takes a scalar Field, such as the conserved-mass diagnostic,
-   needs a way to select one component.
+   per member. Named members (decisions 1 and 7) keep Python callbacks free of
+   positional indexing and give future scalar consumers, such as the
+   conserved-mass diagnostic, a member name to select by; the remaining cost is
+   that a member has no Semantic Type of its own.
 2. **Mixed kinds of EOS.** Decision 1 covers real-valued parameters, which is
    enough for stiffened gases. Choosing a different EOS kind or data file for
    each material needs a per-member name parameter. That should land with
    tabulated materials.
-3. **Families without parameters.** Passive scalars may have no per-member list
-   to take a count from. An integer parameter could supply it; decide with that
-   consumer.
+3. **Families without parameters.** Passive scalars may have no per-member
+   real-valued mapping to take member names and count from. A dedicated list of
+   member names (or count) could supply them; decide with that consumer.
 
 ## Alternatives considered
 
