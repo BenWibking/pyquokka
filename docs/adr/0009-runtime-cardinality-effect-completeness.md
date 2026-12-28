@@ -156,28 +156,32 @@ resource binding already carry a Field's component count as a run-time integer.
      compiler's family model or plan schema.
 2. **Opaque member tokens and ADR 0007 view parity.** `FamilyIndex<Tag>` and
    the family handle `Family<Tag>` (obtained via `.members()` on a family view
-   or looked-up per-member parameter view) have no public constructors and no
-   integer arithmetic, like `LoopCell` and `LoopFace<A>` in
+   or `FamilyValues<Tag>`) have no public constructors and no integer
+   arithmetic, like `LoopCell` and `LoopFace<A>` in
    [ADR 0007](0007-bounded-loop-combinators.md) and in line with
    [ADR 0008](0008-no-positional-indexing-in-user-code.md). Like ADR 0007
-   decision 6, family views (`FamilyReadView`, `FamilyFaceFluxView`, and
-   directional family flux views) and looked-up per-member parameter views also
-   have private constructors accessible only through `detail::ViewAccess` and
-   `ParameterLookup`, so a plugin cannot wrap arbitrary storage or forge a
-   `Family<Tag>` with a mismatched `N` to bypass decision 6. Family views and
-   looked-up per-member parameter views accept only a `FamilyIndex` with their
-   own tag, never an `int`. `FamilyReadView` mirrors `CellReadView`'s statically
-   checked stencil accessors (`at`, `along<A, n>`, `neighbor`) with a
-   `FamilyIndex<Tag>` argument, and both `FamilyReadView` and family flux views
-   participate in `TypedTaskBuilder`'s matching valid-box check so a
-   `LoopFace<A>` from `for_each_face` is guaranteed in-bounds for
-   `fill_family_flux`. The ADR 0007 bounded loop combinators also accept family
-   views as their box anchor: `for_each_cell`, `reduce_cells`, and
-   `derive_cells<G, Q...>` accept `FamilyReadView` (producing fixed-arity
-   `CellScratch<G, Q...>`; see decision 5 for per-member scratch via
-   `derive_family_cells`), and `for_each_face` accepts `FamilyFaceFluxView`, so
-   a Task with only family Fields does not need a non-family view to drive
-   loops.
+   decision 6, family views (`FamilyReadView`, `FamilyFaceFluxView`,
+   `FamilyDirectionalFluxView`) and looked-up per-member parameter views
+   (`FamilyValues<Tag>`) also have private constructors accessible only through
+   `detail::FamilyAccess` (used by `TypedTaskBuilder`, `FamilyCellScratch`, and
+   `ParameterLookup`, keeping the header dependency from `family.hpp` to
+   `resolved_view.hpp` one-way), so a plugin cannot wrap arbitrary storage or
+   forge a `Family<Tag>` with a mismatched `N` to bypass decision 6. Family
+   views and `FamilyValues<Tag>` accept only a `FamilyIndex` with their own
+   tag, never an `int`. `TypedTaskBuilder` binds family Fields with
+   `read_family<Q, Tag, S>(field)` and `flux_family<Q, Tag>(field)` (paralleling
+   `read_field<Q, S>` and `flux_field<Q>`). `FamilyReadView` mirrors
+   `CellReadView`'s statically checked stencil accessors (`at`, `along<A, n>`,
+   `neighbor`) with a `FamilyIndex<Tag>` argument, and both `FamilyReadView`
+   and `FamilyDirectionalFluxView` / `FamilyFaceFluxView` participate in
+   `TypedTaskBuilder`'s matching valid-box check so a `LoopFace<A>` from
+   `for_each_face` is guaranteed in-bounds for `fill_family_flux`. The ADR 0007
+   bounded loop combinators also accept family views as their box anchor:
+   `for_each_cell`, `reduce_cells`, and `derive_cells<G, Q...>` accept
+   `FamilyReadView` (producing fixed-arity `CellScratch<G, Q...>`; see decision
+   5 for per-member scratch via `derive_family_cells`), and `for_each_face`
+   accepts `FamilyFaceFluxView`, so a Task with only family Fields does not
+   need a non-family view to drive loops.
 3. **Total fill for outputs.** Family flux and rate views have no public
    `store`. `fill_family_flux(view, face, fn)` owns the loop over members, and
    `fn` must return `FluxOf<Q>` for each one. A matching `fill_family_rate` for
@@ -228,16 +232,16 @@ resource binding already carry a Field's component count as a run-time integer.
      whose ordered keys differ and sizes the instance's own family Fields from
      them.
    - A Task may read a family Field that another component owns. Typed Tasks
-     record the family tag and expected per-member component count
-     (`Q::components`) of each family Field they bind, and plan validation
-     compares each bound Field's recorded `member_count` and ordered
-     `member_names` — never its total `components` — against the Task's other
-     family Fields and per-member mappings under the same tag, while also
-     verifying that the binding's expected `Q::components` equals the bound
-     Field's `member_components`. Across all Tasks (including untyped and
-     diagnostic Tasks such as `conserved_mass`, until member-aware diagnostic
-     reads land), plan validation rejects binding a non-family Field as a
-     family, binding a family Field through any non-family read/flux/source
+     (`read_family<Q, Tag, S>`, `flux_family<Q, Tag>`) record the family tag
+     and expected per-member component count (`Q::components`) of each family
+     Field they bind, and plan validation compares each bound Field's recorded
+     `member_count` and ordered `member_names` — never its total `components` —
+     against the Task's other family Fields and per-member mappings under the
+     same tag, while also verifying that the binding's expected `Q::components`
+     equals the bound Field's `member_components`. Across all Tasks (including
+     untyped and diagnostic Tasks such as `conserved_mass`, until member-aware
+     diagnostic reads land), plan validation rejects binding a non-family Field
+     as a family, binding a family Field through any non-family read/flux/source
      binding (even when `N * member_components == Q::components`, such as
      `N = 1` with a scalar quantity or diagnostic `read_scalar`, or `N = 3`
      with a 3-vector quantity), binding a family Field under a different
@@ -324,7 +328,8 @@ pyquokka::fill_family_flux(
   with its consumer.
 - The first consumer (multi-material hydro) uses only scalar family members
   (`Q::components == 1`), so v1 C++ family views (`FamilyReadView`,
-  `FamilyFaceFluxView`) and `FamilyCellScratch` enforce `Q::components == 1`.
+  `FamilyFaceFluxView`, `FamilyDirectionalFluxView`) and `FamilyCellScratch`
+  enforce `Q::components == 1`.
   Because the compiler and Execution Plan already track `member_count`
   separately from `member_components`, future PRs can add vector-per-member
   family views (such as 3-vector fluxes per group in multi-group radiation)
@@ -354,9 +359,9 @@ pyquokka::fill_family_flux(
   box layouts and with auditing on.
 - **Compile-fail tests:** raw `int` indexing, a `FamilyIndex` from another
   family, constructing a `FamilyIndex`, `Family`, `FamilyCellScratch`, family
-  view (`FamilyReadView`, `FamilyFaceFluxView`, or directional family flux
-  view), or looked-up per-member parameter view directly, taking `view<Q>()`
-  from a temporary `FamilyCellScratch`, duplicate or absent quantity types in
+  view (`FamilyReadView`, `FamilyFaceFluxView`, `FamilyDirectionalFluxView`),
+  or `FamilyValues<Tag>` directly, taking `view<Q>()` from a temporary
+  `FamilyCellScratch`, duplicate or absent quantity types in
   `FamilyCellScratch`, direct `store` on a family view, calling `mutable_at` on
   a `FamilyRealParameter`, an out-of-stencil `GrownCell<G>` read inside
   `derive_family_cells`, and a fill or `derive_family_cells` kernel with the
