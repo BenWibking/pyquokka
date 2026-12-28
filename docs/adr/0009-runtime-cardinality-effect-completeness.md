@@ -5,11 +5,10 @@
 Accepted (implementation lands with multi-material hydro). Per
 [ADR 0003](0003-stronger-physics-contracts.md) and `AGENTS.md`, the
 implementation lands with its first physics consumer: the multi-material hydro
-operator on branch `feat/material-families`, where the case file chooses the
-materials and their count `N`. The C++ names below match that branch; the named-member parameter, separated
-member-count tracking, ADR 0007 view parity, family scratch derivation, and
-Python view updates (decisions 1, 2, 5, 6, and 7) land on that branch before it
-merges. Passive scalars and multi-group radiation come later.
+operator (PR #49), where the case file chooses the materials and their count
+`N`. All decisions below land with that consumer before PR #49 merges; update
+this status once implemented. Passive scalars and multi-group radiation come
+later.
 
 ## Context
 
@@ -79,6 +78,12 @@ resource binding already carry a Field's component count as a run-time integer.
    )
    ```
 
+   - Every family tag `Tag` must provide a non-null, non-empty `Tag::name`
+     checked at compile time (`Field::members<Tag>()`,
+     `FamilyRealParameter<Tag>`, `read_family`, `flux_family`, and family
+     views/tokens reject null or empty `Tag::name` via `static_assert`), so a
+     malformed tag cannot collide with the empty-string sentinel for non-family
+     Fields or parameters.
    - The ordered keys of those mappings define both the member names and the
      member count `N`. There is no separate count or separate names list that
      could disagree with the parameters.
@@ -358,14 +363,14 @@ pyquokka::fill_family_flux(
   unchanged to roundoff; transpose symmetry; bit-identical results for different
   box layouts and with auditing on.
 - **Compile-fail tests:** raw `int` indexing, a `FamilyIndex` from another
-  family, constructing a `FamilyIndex`, `Family`, `FamilyCellScratch`, family
-  view (`FamilyReadView`, `FamilyFaceFluxView`, `FamilyDirectionalFluxView`),
-  or `FamilyValues<Tag>` directly, taking `view<Q>()` from a temporary
-  `FamilyCellScratch`, duplicate or absent quantity types in
-  `FamilyCellScratch`, direct `store` on a family view, calling `mutable_at` on
-  a `FamilyRealParameter`, an out-of-stencil `GrownCell<G>` read inside
-  `derive_family_cells`, and a fill or `derive_family_cells` kernel with the
-  wrong return type.
+  family, a family tag with a null or empty `Tag::name`, constructing a
+  `FamilyIndex`, `Family`, `FamilyCellScratch`, family view (`FamilyReadView`,
+  `FamilyFaceFluxView`, `FamilyDirectionalFluxView`), or `FamilyValues<Tag>`
+  directly, taking `view<Q>()` from a temporary `FamilyCellScratch`, duplicate
+  or absent quantity types in `FamilyCellScratch`, direct `store` on a family
+  view, calling `mutable_at` on a `FamilyRealParameter`, an out-of-stencil
+  `GrownCell<G>` read inside `derive_family_cells`, and a fill or
+  `derive_family_cells` kernel with the wrong return type.
 - **Contract errors and defaults:** non-mapping values (scalars or lists,
   including lists shaped like the Python-to-C++ wire encoding), empty mappings,
   invalid (non-string or empty) keys rejected on the Python side without
