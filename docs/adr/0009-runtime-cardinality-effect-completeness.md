@@ -81,25 +81,46 @@ resource binding already carry a Field's component count as a run-time integer.
    - The ordered keys of those mappings define both the member names and the
      member count `N`. There is no separate count or separate names list that
      could disagree with the parameters.
-   - Empty mappings, invalid (non-string or empty) member names, or per-member
-     parameters of one family whose ordered key sequences differ (in length,
-     names, or order) are contract errors raised before the run starts.
+   - Non-mapping values (such as scalars or lists), empty mappings, invalid
+     (non-string or empty) member names, invalid values (`bool`, non-numeric,
+     or non-finite reals), or supplied per-member mappings of one family whose
+     ordered key sequences differ (in length, names, or order — including
+     partial subsets of keys) are contract errors raised before the run starts.
+   - **Defaults and omission (per family tag):** within each family tag
+     independently, at least one per-member parameter must be supplied as a
+     mapping to establish the ordered member names and `N` (omitting every
+     per-member parameter of a family is a contract error rather than inventing
+     a synthetic member name). Any other omitted `FamilyRealParameter<Tag>` of
+     that same tag broadcasts its declared scalar default across the resolved
+     ordered member names.
+   - **Order-preserving Python-to-C++ transport and plan serialization.**
+     Because `Value::Object` is a key-sorted `std::map` and canonical JSON
+     sorts object keys, `GraphCompiler` validates on the Python side that every
+     key in a per-member mapping is a non-empty `str` (without coercing keys
+     via `str(...)`) and passes entries to C++ in an order-preserving sequence
+     (rather than a `Value::Object`) so insertion order survives into compiler
+     validation and canonical `RuntimeParameterBinding` serialization.
    - Per-member parameters cannot be steered, because that could change the
-     member set or count.
+     member set or count. `FamilyRealParameter` deletes `mutable_at` at compile
+     time, and compiler contract validation rejects any family parameter with a
+     non-null `mutable_at` (even if set through a base `Parameter` reference).
    - **Member count is tracked separately from `Q::components`.** A family
      Field has a fixed per-member component count `member_components` (matching
      `Q::components`, defaulting to `1` for scalar members) and a resolved
-     `member_count = N`; total stored components are `N * member_components`.
+     `member_count = N`; total stored components are `N * member_components`,
+     laid out member-major in the packed AMReX `MultiFab` (component
+     `member * member_components + c`, matching the
+     `(*spatial, N, member_components)` view in decision 7).
      `Field::members<Tag>()` preserves any declared per-member `shape` instead
-     of overwriting it with `{1}`, and the compiler, `FieldSchema`, and
-     canonical Execution Plan record `member_count` and ordered `member_names`
-     separately from `member_components` and total `components`. Multi-material
-     hydro needs only scalar members (`Q::components == 1`), so vector-per-member
-     C++ family views (such as 3-vector fluxes per group in multi-group
-     radiation) land with their first consumer without changing the compiler's
-     family model or plan schema.
-   - The resolved `member_count`, total `components`, and ordered member names
-     are recorded in the canonical Execution Plan.
+     of overwriting it with `{1}`. The compiler (`FieldSchema`),
+     `ResolvedPlan::fields`, and `ExecutionPlan::storage` (`StorageBinding`,
+     which both determines `plan_hash` / restart identity and drives
+     `PythonAmrCore` block views) record `member_count`, `member_components`,
+     and ordered `member_names` separately from total `components`.
+     Multi-material hydro needs only scalar members (`Q::components == 1`), so
+     vector-per-member C++ family views (such as 3-vector fluxes per group in
+     multi-group radiation) land with their first consumer without changing the
+     compiler's family model or plan schema.
 2. **Opaque member tokens.** `FamilyIndex<Tag>` has no public constructor and no
    integer arithmetic, like `LoopCell` and `LoopFace<A>` in
    [ADR 0007](0007-bounded-loop-combinators.md) and in line with
@@ -138,13 +159,15 @@ resource binding already carry a Field's component count as a run-time integer.
      record the families they bind, and plan validation compares each bound
      Field's recorded `member_count` and ordered `member_names` — never its
      total `components` — against the Task's other family Fields and per-member
-     mappings under the same tag. That rejects mismatches in member count or
-     order (or using a Field as a family its owner does not declare) while
-     allowing a future Task to bind both scalar (`N` components) and vector
-     (`3 * N` components) family Fields of the same `N`-member tag. Without
-     this check, a two-entry parameter folded over a three-member Field would
-     read past its end, and two differently ordered two-entry mappings would
-     silently swap members.
+     mappings under the same tag. That rejects binding a non-family Field as a
+     family, binding a family Field under a different `Tag::name` than its owner
+     declared, or mismatches in member count or order, while allowing a future
+     Task to bind both scalar (`N` components) and vector (`3 * N` components)
+     family Fields of the same `N`-member tag. (If a future generic component
+     needs to bind an arbitrary family Field regardless of its owner's tag name,
+     design that relaxation with its consumer.) Without this check, a two-entry
+     parameter folded over a three-member Field would read past its end, and two
+     differently ordered two-entry mappings would silently swap members.
    - A component without per-member mappings takes `member_count` and member
      names from the Field.
    - Untyped view lookups are private to `detail::InvocationAccess`
@@ -163,9 +186,12 @@ resource binding already carry a Field's component count as a run-time integer.
      a spatial view for that member (`(*spatial)` for scalar members, or
      `(*spatial, member_components)` for future vector members; writable during
      initialization, read-only during refinement tagging), plus
-     `block.member_names` returning the ordered tuple of member names. Both
-     respect callback lease expiration. Calling `block.member(name)` on a
-     non-family Field or with an unknown name raises an error.
+     `block.member_names` returning the ordered tuple of member names (or `()`
+     on a bound non-family Field). Both respect callback lease expiration.
+     Calling `block.member(name)` on a non-family Field or with an unknown name
+     raises an error, and accessing either `block.member(name)` or
+     `block.member_names` on an `AMReXTaggingBlock` without a bound `field`
+     raises `AttributeError` (matching `block.array`).
    - This lets Python simulation scripts name members (complying with
      [ADR 0008](0008-no-positional-indexing-in-user-code.md)) while keeping
      `block.array` uniform across `N = 1` and `N > 1` for vectorized operations.
@@ -214,9 +240,10 @@ pyquokka::fill_family_flux(
   plan serialization or Task validation.
 - The change touches public headers under `include/pyquokka/` (adding
   `include/pyquokka/family.hpp` and updating `pyquokka/source/v1/`, changing
-  the build identity) and records resolved total `components` and `shape`
-  alongside `member_count` and ordered `member_names` on family Fields
-  (affecting restart identity for family Fields). Fixed-shape Fields serialize
+  the build identity) and records `member_count`, `member_components`, and
+  ordered `member_names` alongside total `components` on family Field
+  `StorageBinding` entries in `ExecutionPlan` (and `ResolvedPlan::fields`),
+  affecting restart identity for family Fields. Fixed-shape Fields serialize
   without family metadata as they do now, so existing plans do not change.
 
 ## Verification plan
@@ -237,24 +264,36 @@ pyquokka::fill_family_flux(
 - **Compile-fail tests:** raw `int` indexing, a `FamilyIndex` from another
   family, constructing a `FamilyIndex`, direct `store` on a family view, and a
   fill kernel with the wrong return type.
-- **Contract errors:** per-member mappings that are empty, use invalid keys, or
-  disagree in length, names, or key order; restart with a different member
-  count, names, or order; a Task that reads another component's family Field
-  with a different member count or key order from its own per-member mappings,
-  or reads two family Fields of different member sets under the same tag.
+- **Contract errors and defaults:** non-mapping values (scalars or lists),
+  empty mappings, invalid (non-string or empty) keys rejected on the Python
+  side without coercion, invalid values (`bool`, non-numeric, or non-finite),
+  supplied mappings that disagree in length, names, or insertion order
+  (including partial key subsets) across the Python-to-C++ boundary, omitting
+  all per-member parameters of a family tag, and any family parameter marked
+  steerable (`mutable_at`); omitted sibling parameters broadcast their scalar
+  defaults independently per family tag; restart with a different member count,
+  names, or order; a Task that binds a non-family Field as a family, binds a
+  family Field under a different `Tag::name` than its owner declared, reads
+  another component's family Field with a different member count or key order
+  from its own per-member mappings, or reads two family Fields of different
+  member sets under the same tag.
 - **Separate member count vs. `Q::components`:** compiler tests verify that a
   family Field resolves total `components = member_count * member_components`
-  (preserving declared per-member shape), records `member_count` and ordered
-  `member_names` independently of total `components`, and validates a Task that
-  binds both a scalar (`member_components == 1`) and a vector
-  (`member_components > 1`) family Field of the same tag by comparing
-  `member_count` and `member_names` rather than total `components`.
+  (preserving declared per-member shape), records `member_count`,
+  `member_components`, and ordered `member_names` on `StorageBinding` in
+  `ExecutionPlan` (and `ResolvedPlan::fields`) independently of total
+  `components`, and validates a Task that binds both a scalar
+  (`member_components == 1`) and a vector (`member_components > 1`) family
+  Field of the same tag by comparing `member_count` and `member_names` rather
+  than total `components`.
 - **Python member views:** `block.array` has shape `(*spatial, 1)` for `N = 1`
   and `(*spatial, N)` for `N > 1` on a family Field (while non-family scalar
   Fields keep shape `(*spatial)`); `block.member(name)` returns writable
   (initialization) and read-only (tagging) views matching `block.array` in
-  `block.member_names` order; unknown names, non-family Fields, and expired
-  leases raise errors.
+  `block.member_names` order; `block.member_names` returns `()` on a bound
+  non-family Field; unknown names, `block.member(name)` on non-family Fields,
+  expired leases, and `block.member(name)` / `block.member_names` on an
+  unbound `AMReXTaggingBlock` (`AttributeError`) raise errors.
 - **Fold identity:** a fold that takes a minimum over members with positive
   values returns the smallest value, not zero.
 - **Audit test:** a Task that never fills its family flux aborts under auditing.
