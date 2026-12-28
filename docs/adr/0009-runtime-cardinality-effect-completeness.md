@@ -154,7 +154,11 @@ resource binding already carry a Field's component count as a run-time integer.
      `PythonAmrCore` block views) record `member_count`, `member_components`,
      and ordered `member_names` separately from total `components`;
      `FieldSchema` also records the owner's family tag name (`Tag::name`) so
-     plan validation can enforce decision 6.
+     plan validation can enforce decision 6. Likewise, `ParameterPolicy`,
+     family `RuntimeParameterBinding` entries (omitted on non-family parameters
+     so existing plans serialize unchanged), and `RuntimeParameterValue` carry
+     each `FamilyRealParameter<Tag>`'s declared `Tag::name` for both plan
+     validation and runtime lookup checks.
      Multi-material hydro needs only scalar members (`Q::components == 1`), so
      vector-per-member C++ family views (such as 3-vector fluxes per group in
      multi-group radiation) land with their first consumer without changing the
@@ -171,7 +175,13 @@ resource binding already carry a Field's component count as a run-time integer.
    `detail::FamilyAccess` (used by `TypedTaskBuilder`, `FamilyCellScratch`, and
    `ParameterLookup`, keeping the header dependency from `family.hpp` to
    `resolved_view.hpp` one-way), so a plugin cannot wrap arbitrary storage or
-   forge a `Family<Tag>` with a mismatched `N` to bypass decision 6. Family
+   forge a `Family<Tag>` with a mismatched `N` to bypass decision 6. Because
+   `FamilyRealParameter<Tag>` has a public constructor,
+   `ParameterLookup::get(FamilyRealParameter<Tag>)` also verifies that the
+   resolved `RuntimeParameterValue`'s recorded family tag matches `Tag::name`
+   (aborting on mismatch), preventing a kernel from looking up another family's
+   parameter under the wrong tag to forge a mismatched `Family<Tag>` or read
+   past a view's end. Family
    views and `FamilyValues<Tag>` accept only a `FamilyIndex` with their own
    tag, never an `int`. `TypedTaskBuilder` binds family Fields with
    `read_family<Q, Tag, S>(field)` and `flux_family<Q, Tag>(field)` (paralleling
@@ -268,7 +278,9 @@ resource binding already carry a Field's component count as a run-time integer.
    - Untyped view lookups are private to `detail::InvocationAccess`
      ([ADR 0003](0003-stronger-physics-contracts.md)), so plugins cannot take
      family views from an untyped Task; only internal `detail::InvocationAccess`
-     callers bypass this check.
+     callers bypass this check. Likewise,
+     `ParameterLookup::get(FamilyRealParameter<Tag>)` enforces `Tag::name`
+     equality against the parameter's recorded family tag at runtime.
 7. **Named Python member views and a uniform member axis for `N = 1`.**
    - On a scalar-member family Field (`member_components == 1`), `block.array`
      in `AMReXBlock` (initial conditions) and `AMReXTaggingBlock` (refinement
@@ -344,8 +356,10 @@ pyquokka::fill_family_flux(
   the build identity) and records `member_count`, `member_components`, and
   ordered `member_names` alongside total `components` on family Field
   `StorageBinding` entries in `ExecutionPlan` (and `ResolvedPlan::fields`),
-  affecting restart identity for family Fields. Fixed-shape Fields serialize
-  without family metadata as they do now, so existing plans do not change.
+  and the declared family tag name on family `RuntimeParameterBinding` entries,
+  affecting restart identity for family Fields and parameters. Fixed-shape
+  Fields and non-family parameters serialize without family metadata as they do
+  now, so existing plans do not change.
 
 ## Verification plan
 
@@ -396,7 +410,9 @@ pyquokka::fill_family_flux(
   Field under a different `Tag::name` than its owner declared, reads another
   component's family Field with a different member count or key order from its
   own per-member mappings, or reads two family Fields of different member sets
-  under the same tag.
+  under the same tag; and at runtime, `ParameterLookup::get` aborts when a
+  `FamilyRealParameter<Tag>` looks up a family parameter registered under a
+  different `Tag::name`.
 - **Separate member count vs. `Q::components`:** compiler tests verify that a
   family Field resolves total `components = member_count * member_components`
   (preserving declared per-member shape), records the owner's family tag name
