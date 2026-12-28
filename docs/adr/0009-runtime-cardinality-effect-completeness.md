@@ -220,26 +220,32 @@ resource binding already carry a Field's component count as a run-time integer.
      whose ordered keys differ and sizes the instance's own family Fields from
      them.
    - A Task may read a family Field that another component owns. Typed Tasks
-     record the families they bind, and plan validation compares each bound
-     Field's recorded `member_count` and ordered `member_names` — never its
-     total `components` — against the Task's other family Fields and per-member
-     mappings under the same tag. Across all Tasks (including untyped and
+     record the family tag and expected per-member component count
+     (`Q::components`) of each family Field they bind, and plan validation
+     compares each bound Field's recorded `member_count` and ordered
+     `member_names` — never its total `components` — against the Task's other
+     family Fields and per-member mappings under the same tag, while also
+     verifying that the binding's expected `Q::components` equals the bound
+     Field's `member_components`. Across all Tasks (including untyped and
      diagnostic Tasks such as `conserved_mass`, until member-aware diagnostic
      reads land), plan validation rejects binding a non-family Field as a
      family, binding a family Field through any non-family read/flux/source
      binding (even when `N * member_components == Q::components`, such as
      `N = 1` with a scalar quantity or diagnostic `read_scalar`, or `N = 3`
      with a 3-vector quantity), binding a family Field under a different
-     `Tag::name` than its owner declared, or mismatches in member count or
-     order, while allowing a future Task to bind both scalar (`N` components)
-     and vector (`3 * N` components) family Fields of the same `N`-member tag.
-     (If a future generic component needs to bind an arbitrary family Field
+     `Tag::name` than its owner declared, binding a family Field with a
+     mismatched per-member component count (`Q::components !=
+     member_components`), or mismatches in member count or order, while
+     allowing a future Task to bind both scalar (`N` components) and vector
+     (`3 * N` components) family Fields of the same `N`-member tag. (If a
+     future generic component needs to bind an arbitrary family Field
      regardless of its owner's tag name, design that relaxation with its
-     consumer.) Without these checks, a
-     two-entry parameter folded over a three-member Field would read past its
-     end, two differently ordered two-entry mappings would silently swap
-     members, and a non-family `Vec3Quantity` read could silently reinterpret
-     three scalar family members as a 3-vector.
+     consumer.) Without these checks, a two-entry parameter folded over a
+     three-member Field would read past its end, two differently ordered
+     two-entry mappings would silently swap members, a non-family
+     `Vec3Quantity` read could silently reinterpret three scalar family members
+     as a 3-vector, and a scalar family binding on a 3-vector `N`-member Field
+     would misinterpret `3 * N` total components as `3 * N` scalar members.
    - A component that declares no `FamilyRealParameter<Tag>` takes
      `member_count` and member names from the bound Field.
    - Untyped view lookups are private to `detail::InvocationAccess`
@@ -376,10 +382,13 @@ pyquokka::fill_family_flux(
   (preserving declared per-member shape), records the owner's family tag name
   on `FieldSchema` and records `member_count`, `member_components`, and ordered
   `member_names` on `StorageBinding` in `ExecutionPlan` (and
-  `ResolvedPlan::fields`) independently of total `components`, and validates a
-  Task that binds both a scalar (`member_components == 1`) and a vector
+  `ResolvedPlan::fields`) independently of total `components`, validates a Task
+  that binds both a scalar (`member_components == 1`) and a vector
   (`member_components > 1`) family Field of the same tag by comparing
-  `member_count` and `member_names` rather than total `components`.
+  `member_count` and `member_names` rather than total `components`, and rejects
+  a Task that binds a family Field with a mismatched per-member component count
+  (`Q::components != member_components`, such as binding a 3-vector family
+  Field through a scalar family view).
 - **Python member views:** `block.array` has shape `(*spatial, 1)` for `N = 1`
   and `(*spatial, N)` for `N > 1` on a family Field (while non-family scalar
   Fields keep shape `(*spatial)`); `block.member(name)` returns writable
