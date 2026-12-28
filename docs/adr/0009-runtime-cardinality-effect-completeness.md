@@ -99,14 +99,15 @@ resource binding already carry a Field's component count as a run-time integer.
      `FamilyRealParameter<Tag>` of that same component instance and tag
      broadcasts its declared scalar default across the resolved ordered member
      names, and is materialized as that ordered per-member sequence in
-     canonical `RuntimeParameterBinding` (and `ResolvedPlan::components`)
-     serialization so `ParameterStore` sees `N` entries and omitting a sibling
-     parameter with default `d` produces the same `ExecutionPlan` and
-     `plan_hash` as supplying `{name: d, ...}` explicitly. Finite numeric
-     entries (including integer literals such as `1`, while still rejecting
-     `bool`) are normalized to `double` during plan compilation so `{name: 1}`
-     and `{name: 1.0}` produce the same canonical serialization and `plan_hash`
-     as an omitted `1.0` default.
+     canonical `RuntimeParameterBinding`, `ResolvedPlan::components`, and
+     `SemanticGraph::components` serialization so `ParameterStore` sees `N`
+     entries and omitting a sibling parameter with default `d` produces the
+     same `SemanticGraph`, `ResolvedPlan`, `ExecutionPlan`, and `plan_hash` as
+     supplying `{name: d, ...}` explicitly. Finite numeric entries (including
+     integer literals such as `1`, while still rejecting `bool`) are normalized
+     to `double` during plan compilation so `{name: 1}` and `{name: 1.0}`
+     produce the same canonical serialization and `plan_hash` as an omitted
+     `1.0` default.
    - **Order-preserving Python-to-C++ transport and plan serialization.**
      Because `Value::Object` is a key-sorted `std::map` and canonical JSON
      sorts object keys, `GraphCompiler` validates on the Python side that every
@@ -118,11 +119,18 @@ resource binding already carry a Field's component count as a run-time integer.
      canonical `RuntimeParameterBinding` serialization. C++ compiler validation
      independently rejects non-string, empty, or duplicate member names in that
      sequence so direct native C++ callers of `compile(...)` observe the same
-     contract and `block.member(name)` keys remain unique. On the return path
-     after `run()` or `restore()`, `PythonRunSession::sync_parameters()` must
-     not overwrite `CompiledSimulation.components[...].parameters[name]` with
-     the raw wire sequence (it either decodes the ordered sequence back to an
-     insertion-ordered `dict` or skips immutable family parameters).
+     contract and `block.member(name)` keys remain unique. During
+     `GraphCompiler.compile()`, `CompiledSimulation.components[...].parameters`
+     is populated for every family parameter (both supplied and omitted
+     siblings) from the compiled `ExecutionPlan.parameters`, decoded to an
+     insertion-ordered `dict[str, float]`, so omitted defaults and integer
+     literals already have normalized mapping form immediately after
+     `compile()`. On the return path after `run()` or `restore()`,
+     `PythonRunSession::sync_parameters()` must not overwrite
+     `CompiledSimulation.components[...].parameters[name]` with the raw wire
+     sequence (it either decodes identically to an insertion-ordered
+     `dict[str, float]` or skips immutable family parameters, which are already
+     materialized).
    - Per-member parameters cannot be steered, because that could change the
      member set or count. `FamilyRealParameter` deletes `mutable_at` at compile
      time, and compiler contract validation rejects any family parameter with a
@@ -364,12 +372,14 @@ pyquokka::fill_family_flux(
   or declares `FamilyRealParameter<Tag>`, and any family parameter marked
   steerable (`mutable_at`); omitted sibling parameters broadcast their scalar
   defaults independently per component instance and family tag and materialize
-  into `RuntimeParameterBinding` with numeric entries normalized to `double` so
+  into `RuntimeParameterBinding`, `ResolvedPlan::components`, and
+  `SemanticGraph::components` with numeric entries normalized to `double` so
   omitting a default `d` matches supplying `{name: d, ...}` explicitly
   (including integer literals such as `1` matching `1.0`), and
-  `CompiledSimulation.components[...].parameters` keeps mapping form after
-  `run()` and `restore()`; restart with a different member count, names, or
-  order; a Task (including an untyped or diagnostic Task such as
+  `CompiledSimulation.components[...].parameters` exposes insertion-ordered
+  `dict[str, float]` mappings (including materialized omitted sibling defaults)
+  after `compile()`, `run()`, and `restore()`; restart with a different member
+  count, names, or order; a Task (including an untyped or diagnostic Task such as
   `conserved_mass`) that binds a non-family Field as a family, binds a family
   Field through a non-family read/flux/source binding (including `N = 1` scalar
   or diagnostic `read_scalar` and `N = 3` 3-vector collisions), binds a family
