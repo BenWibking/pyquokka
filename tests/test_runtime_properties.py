@@ -512,12 +512,13 @@ def mixture_cases(draw):
         fractions * (pressure + gamma * stiffening) / (gamma - 1.0) + partial * offset
     ).sum(axis=-1) + 0.5 * density * (velocity**2).sum(axis=-1)
     signal = np.linalg.norm(velocity, axis=-1) + sound
+    names = [f"m{i}" for i in range(count)]
     return dict(
         parameters=dict(
-            gamma=gamma.tolist(),
-            stiffening_pressure=stiffening.tolist(),
-            energy_offset=offset.tolist(),
-            specific_heat=heat.tolist(),
+            gamma=dict(zip(names, gamma.tolist())),
+            stiffening_pressure=dict(zip(names, stiffening.tolist())),
+            energy_offset=dict(zip(names, offset.tolist())),
+            specific_heat=dict(zip(names, heat.tolist())),
             cfl=CFL,
         ),
         partial=partial,
@@ -541,8 +542,6 @@ def run_mixture(case, *, transpose=False, **options):
         momentum = momentum.transpose(1, 0, 2)[..., [1, 0, 2]]
         energy = energy.T
     count = partial.shape[-1]
-    if count == 1:
-        partial = partial[..., 0]
 
     def configure(simulation):
         hydro = simulation.add(

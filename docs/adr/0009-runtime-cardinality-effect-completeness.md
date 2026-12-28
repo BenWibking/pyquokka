@@ -2,13 +2,10 @@
 
 ## Status
 
-Accepted (implementation lands with multi-material hydro). Per
-[ADR 0003](0003-stronger-physics-contracts.md) and `AGENTS.md`, the
-implementation lands with its first physics consumer: the multi-material hydro
-operator (PR #49), where the case file chooses the materials and their count
-`N`. All decisions below land with that consumer before PR #49 merges; update
-this status once implemented. Passive scalars and multi-group radiation come
-later.
+Accepted and implemented. The first physics consumer is the multi-material
+hydro operator (`plugins/hydro_material_mixture.cpp`), where the case file
+chooses the materials, their names, and their count `N`. Passive scalars and
+multi-group radiation come later.
 
 ## Context
 

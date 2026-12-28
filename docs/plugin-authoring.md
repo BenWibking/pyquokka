@@ -575,11 +575,11 @@ scratch quantity the kernel may return it directly.
 
 ### Field families sized by the case file
 
-Use a Field family when the case file chooses how many like members there are,
-such as materials. The design is
-[ADR 0008](https://github.com/BenWibking/pyquokka/pull/45). Name the family with
-a tag, declare one Field for all members, and declare at least one parameter
-with a value per member:
+Use a Field family when the case file chooses how many like members there are
+and their names, such as materials. The design is
+[ADR 0009](adr/0009-runtime-cardinality-effect-completeness.md). Name the family
+with a tag carrying a non-null, non-empty `name`, declare one Field for all
+members, and declare at least one parameter with a value per member:
 
 ```cpp
 struct Materials { static constexpr char const *name = "materials"; };
@@ -599,31 +599,52 @@ Inside a kernel, the only ways to reach a member are:
 auto const total = fold_family<Sum>(density.members(), [&](FamilyIndex<Materials> k) {
   return Sum{density.neighbor<-1>(face, k).raw() * heat[k]};
 });
+auto const scratch = derive_family_cells<reach, LowDensity, HighDensity>(
+    density, [&](GrownCell<reach> cell, FamilyIndex<Materials> k) {
+      return amrex::makeTuple(
+          QuantityAccess::make<LowDensity>(density.along<A, -1>(cell, k).raw()),
+          QuantityAccess::make<HighDensity>(density.along<A, 1>(cell, k).raw()));
+    });
 fill_family_flux(flux, face, [&](FamilyIndex<Materials> k) {
   return FluxOf<PartialDensity>::from_raw(speed * density.neighbor<-1>(face, k).raw());
 });
 ```
 
-- **The count is the common length of the parameter lists.** Empty lists or
-  lists of different lengths are contract errors before the run starts. The
-  count is part of the Execution Plan, so a checkpoint cannot be restarted with
-  another one.
-- **Everything a Task uses of one family must have the same count.** A component
-  may read a family Field that another component owns. If it also has per-member
-  lists, their length must match that Field, and two family Fields it reads must
-  match each other. A mismatch is a contract error before the run starts,
-  because a member taken from one view or list indexes the others without a
-  bounds check. A component without lists takes the count from the Field. The
-  check covers `read_family` and `flux_family`, not views from an untyped Task.
+- **Member names and count come from ordered case-file mappings.** At least one
+  per-member parameter of the family must be supplied as a non-empty ordered
+  mapping (`{"gas": 1.4, "rock": 4.4}`); omitted sibling parameters broadcast
+  their scalar default across the same ordered member names. Empty mappings,
+  non-mappings, invalid keys/values, or mappings whose ordered keys differ are
+  contract errors before the run starts. Member names, order, and count are part
+  of the Execution Plan, so a checkpoint cannot be restarted with different
+  ones.
+- **Everything a Task uses of one family must share one member set.** A
+  component may read a family Field that another component owns. All family
+  Fields and per-member mappings a Task binds under one tag must agree on
+  member count and ordered member names (and each binding's per-member
+  component count `Q::components` must match the Field's `member_components`).
+  Binding a family Field through any non-family binding (including untyped or
+  diagnostic Tasks) or under the wrong family tag is a contract error. A
+  component without per-member parameters takes the member set from the bound
+  Field.
 - **No member can be skipped or selected by integer.** `fold_family` starts from
   `T{}` and applies `+=` once per member in order; `T` may be a struct that
-  gathers several sums, or takes a minimum. `fill_family_flux` stores a
-  `FluxOf<Q>` for every member.
-- **Stencil checks apply as for `CellReadView`.**
+  gathers several sums, or takes a minimum. `derive_family_cells` allocates
+  dynamic plugin-private `FamilyCellScratch` for per-member derived values.
+  `fill_family_flux` stores a `FluxOf<Q>` for every member. Family views and
+  `FamilyValues<Tag>` have private constructors accessible only through
+  `detail::FamilyAccess`.
+- **Stencil checks and loop anchors match `CellReadView`.** `for_each_cell`,
+  `reduce_cells`, `derive_cells`, and `derive_family_cells` accept
+  `FamilyReadView`, and `for_each_face` accepts `FamilyFaceFluxView`.
+- **Python callbacks name members.** `block.array` keeps a trailing member axis
+  `(*spatial, N)` even when `N = 1`, `block.member(name)` returns the spatial
+  view for that member, and `block.member_names` returns the ordered tuple of
+  member names.
 - **Not covered:** a kernel that never calls `fill_family_flux` compiles and
   leaves zero flux; run with `PYQUOKKA_AUDIT_CONTRACTS=1` to catch it. There is
-  no per-cell storage of length N, no family rate output yet, and members are
-  scalars.
+  no per-cell stack array of length N, no family rate output yet, and v1 C++
+  family views support scalar members only.
 
 ### AMR interpolation of coupled Fields
 

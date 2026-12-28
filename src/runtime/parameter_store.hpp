@@ -56,6 +56,9 @@ public:
 
   [[nodiscard]] common::Value const &parameter(std::string const &component,
                                                std::string const &name) const;
+  [[nodiscard]] compiler::RuntimeParameterBinding const &
+  parameter_binding(std::string const &component,
+                    std::string const &name) const;
   [[nodiscard]] int diagnostic_interval(std::string const &instance_id) const;
   [[nodiscard]] plugin::RuntimeParameterSpan
   view(std::string const &instance_id) const;
@@ -81,6 +84,7 @@ private:
   struct CachedParameters {
     std::vector<std::string> names;
     std::vector<std::string> strings;
+    std::vector<std::string> families;
     std::vector<std::vector<amrex::Real>> vectors;
     std::vector<plugin::RuntimeParameterValue> values;
 

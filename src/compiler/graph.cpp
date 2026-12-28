@@ -51,7 +51,7 @@ CompiledPlan compile(CompileInput const &unresolved) {
       }
       if (policy.kind != "null") {
         runtime_parameters.push_back({instance.instance_id, name, policy.kind,
-                                      value, policy.mutable_at});
+                                      value, policy.mutable_at, policy.family});
       }
     }
     component_records.push_back(
@@ -79,15 +79,21 @@ CompiledPlan compile(CompileInput const &unresolved) {
         storage.begin(), storage.end(), [&](StorageBinding const &candidate) {
           return candidate.semantic_type_id == semantic_type_id;
         });
-    field_records.push_back(
-        {{"centering", centering_name(field.layout)},
-         {"checkpoint_policy", checkpoint_policy_name(field.checkpoint_policy)},
-         {"components", field.components},
-         {"persistence", persistence_name(field.persistence)},
-         {"scalar_type", value_type_name(field.value_type)},
-         {"semantic_type_id", semantic_type_id},
-         {"storage", binding->canonical()},
-         {"transfer_policy", amr_policy_name(field.amr_policy)}});
+    Value::Object field_record{
+        {"centering", centering_name(field.layout)},
+        {"checkpoint_policy", checkpoint_policy_name(field.checkpoint_policy)},
+        {"components", field.components},
+        {"persistence", persistence_name(field.persistence)},
+        {"scalar_type", value_type_name(field.value_type)},
+        {"semantic_type_id", semantic_type_id},
+        {"storage", binding->canonical()},
+        {"transfer_policy", amr_policy_name(field.amr_policy)}};
+    if (field.member_count > 0) {
+      field_record["member_components"] = field.member_components;
+      field_record["member_count"] = field.member_count;
+      field_record["member_names"] = detail::strings(field.member_names);
+    }
+    field_records.push_back(std::move(field_record));
   }
 
   Value::Array initial;

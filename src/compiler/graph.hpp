@@ -45,10 +45,15 @@ struct ReadStencilContract {
   bool operator==(ReadStencilContract const &) const = default;
 };
 
-// A Field that a Task binds as a family, and the family's name.
+// A Field that a Task binds as a family, its family tag name, and expected
+// per-member component count (Q::components). `resource` identifies the bound
+// access (e.g., field ID for reads, "flux:<id>" for fluxes); empty matches any
+// access in hand-built contracts.
 struct FamilyUseContract {
   std::string field;
   std::string family;
+  int member_components = 1;
+  std::string resource;
 
   bool operator==(FamilyUseContract const &) const = default;
 };
@@ -95,8 +100,14 @@ struct FieldSchema {
   pyquokka::AmrPolicy amr_policy =
       pyquokka::AmrPolicy::conservative_cell_average;
   // Name of the family whose member count sets `components`; empty when the
-  // count is fixed by the plugin.
+  // count is fixed by the plugin. For family Fields, `member_components` is the
+  // fixed per-member component count (Q::components), `member_count` is N,
+  // `member_names` is the ordered member names, and `components` is
+  // `member_count * member_components`.
   std::string family;
+  int member_components = 0;
+  int member_count = 0;
+  std::vector<std::string> member_names;
   // AMR interpolation limits this Field minus coefficient * carrier. The names
   // are empty when the Field is interpolated as it is; compile() resolves the
   // parameter into one coefficient per carrier component.
@@ -276,6 +287,10 @@ struct StorageBinding {
   // Set when AMR interpolates this Field relative to a carrier Field.
   std::string interpolation_carrier;
   std::vector<double> interpolation_coefficients;
+  // Set for runtime-sized family Fields (ADR 0009); 0/empty for fixed Fields.
+  int member_count = 0;
+  int member_components = 0;
+  std::vector<std::string> member_names;
 
   Value canonical() const;
 };
@@ -301,6 +316,8 @@ struct RuntimeParameterBinding {
   std::string kind;
   Value value;
   std::optional<std::string> mutable_at;
+  // Family tag name for family_real parameters (ADR 0009); empty otherwise.
+  std::string family;
 
   Value canonical() const;
 };

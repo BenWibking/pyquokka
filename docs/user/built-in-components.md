@@ -104,27 +104,32 @@ material EOS path.
 ### `org.pyquokka.hydro.material_mixture:stiffened_gas_llf`
 
 Euler hydrodynamics for any number of stiffened gases that share one velocity,
-pressure and temperature in each cell. The number of materials is the length of
-the parameter lists in the case file; changing it needs no rebuild:
+pressure and temperature in each cell. The materials, their names, and their
+count come from the per-material parameter mappings in the case file; changing
+them needs no rebuild:
 
 ```python
 hydro = simulation.add(
     "org.pyquokka.hydro.material_mixture:stiffened_gas_llf",
-    gamma=[1.4, 4.4],
-    stiffening_pressure=[0.0, 6.0],
-    energy_offset=[0.0, -20.0],
-    specific_heat=[2.0, 0.7],
+    gamma={"gas": 1.4, "water": 4.4},
+    stiffening_pressure={"gas": 0.0, "water": 6.0},
+    energy_offset={"gas": 0.0, "water": -20.0},
+    specific_heat={"gas": 2.0, "water": 0.7},
 )
 ```
 
 - **Supported dimensions:** 1D, 2D (periodic CPU).
 - **Stencil footprint:** `[-2, 2]` (2 ghost cells).
-- **Exposed Fields:** `.partial_densities` (one component per material, in list
-  order: mass of that material per total cell volume), `.momentum` and
-  `.total_energy`. There is no separate bulk density; it is the sum. With one
-  material, `.partial_densities` is a scalar Field.
+- **Exposed Fields:** `.partial_densities` (a family Field with one scalar
+  member per material, in mapping key order: mass of that material per total
+  cell volume), `.momentum` and `.total_energy`. There is no separate bulk
+  density; it is the sum. In Python callbacks, `block.array` keeps shape
+  `(*spatial, N)` even for `N = 1`, and `block.member(name)` selects a material
+  by name (`block.member_names` lists them in order).
 - **Parameters:** `gamma`, `stiffening_pressure`, `energy_offset` and
-  `specific_heat` are lists of equal, nonzero length and are not steerable.
+  `specific_heat` are non-empty ordered mappings with identical ordered keys and
+  are not steerable; at least one must be supplied, and omitted siblings
+  broadcast their scalar defaults (`5/3`, `0.0`, `0.0`, `1.0`).
   `specific_heat` (at constant volume, positive) sets how materials share heat.
   `cfl` is as above.
 - **Valid states:** every partial density is non-negative, their sum is

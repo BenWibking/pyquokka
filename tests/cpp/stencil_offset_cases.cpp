@@ -74,22 +74,70 @@ struct FamilyTotal {
   }
 };
 
-[[maybe_unused]] void
+[[maybe_unused]] amrex::Real
 allowed_family(WideFamily const &view, XFamilyFlux const &flux,
                pyquokka::FamilyValues<Species> const &weight) {
+  pyquokka::for_each_cell(view, [=] AMREX_GPU_DEVICE(LoopCell cell) noexcept {
+    auto const sum = pyquokka::fold_family<FamilyTotal>(
+        view.members(), [&](SpeciesIndex member) noexcept {
+          return FamilyTotal{view.along<Axis::x, -1>(cell, member).raw() +
+                             view.along<Axis::x, 1>(cell, member).raw()};
+        });
+    (void)sum;
+  });
+  auto const derived_scalar = pyquokka::derive_cells<narrow, Density>(
+      view, [=] AMREX_GPU_DEVICE(NarrowCell cell) noexcept {
+        auto const sum = pyquokka::fold_family<FamilyTotal>(
+            view.members(), [&](SpeciesIndex member) noexcept {
+              return FamilyTotal{view.at(cell, member).raw()};
+            });
+        return make_density(sum.value);
+      });
+  (void)derived_scalar.view<Density>();
+  auto const family_scratch =
+      pyquokka::derive_family_cells<narrow, LowDensity, HighDensity>(
+          view,
+          [=] AMREX_GPU_DEVICE(NarrowCell cell, SpeciesIndex member) noexcept {
+            return amrex::makeTuple(
+                pyquokka::QuantityAccess::make<LowDensity>(
+                    view.along<Axis::x, -1>(cell, member).raw()),
+                pyquokka::QuantityAccess::make<HighDensity>(
+                    view.along<Axis::x, 1>(cell, member).raw()));
+          });
+  auto const low_family = family_scratch.view<LowDensity>();
+  auto const high_family = family_scratch.view<HighDensity>();
+  auto const single_family_scratch =
+      pyquokka::derive_family_cells<narrow, Density>(
+          view,
+          [=] AMREX_GPU_DEVICE(NarrowCell cell, SpeciesIndex member) noexcept {
+            return make_density(view.at(cell, member).raw());
+          });
+  (void)single_family_scratch.view<Density>();
+
   pyquokka::for_each_face(
       flux, [=] AMREX_GPU_DEVICE(LoopFace<Axis::x> face) noexcept {
         auto const total = pyquokka::fold_family<FamilyTotal>(
             view.members(), [&](SpeciesIndex member) noexcept {
               return FamilyTotal{weight[member] *
                                  (view.neighbor<-2>(face, member).raw() +
-                                  view.neighbor<1>(face, member).raw())};
+                                  view.neighbor<1>(face, member).raw() +
+                                  high_family.neighbor<-1>(face, member).raw() +
+                                  low_family.neighbor<0>(face, member).raw())};
             });
         pyquokka::fill_family_flux(
             flux, face, [&](SpeciesIndex member) noexcept {
               return FluxOf<Density>::from_raw(
                   total.value * view.neighbor<-1>(face, member).raw());
             });
+      });
+  return pyquokka::reduce_cells<amrex::ReduceOpMax>(
+      view, [=] AMREX_GPU_DEVICE(LoopCell cell) noexcept -> amrex::Real {
+        return pyquokka::fold_family<FamilyTotal>(
+                   view.members(),
+                   [&](SpeciesIndex member) noexcept {
+                     return FamilyTotal{view.at(cell, member).raw()};
+                   })
+            .value;
       });
 }
 
@@ -464,6 +512,92 @@ amrex::Real rejected(pyquokka::FamilyValues<Species> const &values) {
 }
 #elif defined(CASE_CONSTRUCT_FAMILY_INDEX)
 SpeciesIndex rejected() { return SpeciesIndex(0); }
+#elif defined(CASE_CONSTRUCT_FAMILY)
+pyquokka::Family<Species> rejected() { return pyquokka::Family<Species>(2); }
+#elif defined(CASE_CONSTRUCT_FAMILY_READ_VIEW)
+WideFamily rejected(pyquokka::RealCellReadView const &raw) {
+  return WideFamily(raw);
+}
+#elif defined(CASE_CONSTRUCT_FAMILY_FLUX_VIEW)
+XFamilyFlux rejected(pyquokka::RealFaceFluxView const &raw) {
+  return XFamilyFlux(raw);
+}
+#elif defined(CASE_CONSTRUCT_FAMILY_DIRECTIONAL_FLUX_VIEW)
+pyquokka::FamilyDirectionalFluxView<Density, Species>
+rejected(amrex::Array<pyquokka::RealFaceFluxView, AMREX_SPACEDIM> const &raw) {
+  return pyquokka::FamilyDirectionalFluxView<Density, Species>(raw);
+}
+#elif defined(CASE_CONSTRUCT_FAMILY_VALUES)
+pyquokka::FamilyValues<Species> rejected(std::span<amrex::Real const> raw) {
+  return pyquokka::FamilyValues<Species>(raw);
+}
+#elif defined(CASE_CONSTRUCT_FAMILY_CELL_SCRATCH)
+pyquokka::FamilyCellScratch<narrow, Species, Density>
+rejected(amrex::Box const &box) {
+  return pyquokka::FamilyCellScratch<narrow, Species, Density>(box, 2);
+}
+#elif defined(CASE_FAMILY_SCRATCH_VIEW_FROM_TEMPORARY)
+auto rejected(WideFamily const &view) {
+  return pyquokka::derive_family_cells<narrow, Density>(
+             view, [=] AMREX_GPU_DEVICE(NarrowCell cell,
+                                        SpeciesIndex member) noexcept {
+               return view.at(cell, member);
+             })
+      .view<Density>();
+}
+#elif defined(CASE_FAMILY_SCRATCH_VIEW_MISSING)
+auto rejected(
+    pyquokka::FamilyCellScratch<narrow, Species, Density> const &scratch) {
+  return scratch.view<pyquokka::hydro::Pressure>();
+}
+#elif defined(CASE_FAMILY_SCRATCH_REPEATED_QUANTITY)
+auto rejected(
+    pyquokka::FamilyCellScratch<narrow, Species, Density, Density> const
+        &scratch) {
+  return scratch.view<Density>();
+}
+#elif defined(CASE_FAMILY_GROWN_OVERREACH)
+void rejected(WideFamily const &view) {
+  auto const scratch = pyquokka::derive_family_cells<narrow, Density>(
+      view, [=] AMREX_GPU_DEVICE(NarrowCell cell, SpeciesIndex member) noexcept {
+        return view.at<2>(cell, member);
+      });
+  (void)scratch;
+}
+#elif defined(CASE_DERIVE_FAMILY_WRONG_RESULT)
+void rejected(WideFamily const &view) {
+  auto const scratch =
+      pyquokka::derive_family_cells<narrow, Density, pyquokka::hydro::Pressure>(
+          view,
+          [=] AMREX_GPU_DEVICE(NarrowCell cell, SpeciesIndex member) noexcept {
+            return view.at(cell, member);
+          });
+  (void)scratch;
+}
+#elif defined(CASE_FAMILY_TAG_NULL)
+struct NullTag {
+  static constexpr char const *name = nullptr;
+};
+pyquokka::FamilyIndex<NullTag> rejected(pyquokka::FamilyIndex<NullTag> x) {
+  return x;
+}
+#elif defined(CASE_FAMILY_TAG_EMPTY)
+struct EmptyTag {
+  static constexpr char const *name = "";
+};
+void rejected() {
+  pyquokka::plugin::Field f("test.empty@1");
+  f.members<EmptyTag>();
+}
+#elif defined(CASE_FAMILY_PARAMETER_MUTABLE_AT)
+void rejected() {
+  pyquokka::plugin::FamilyRealParameter<Species> p("weight", 1.0);
+  p.mutable_at("AFTER_COARSE_STEP");
+}
+#elif defined(CASE_FAMILY_ALONG_INACTIVE_AXIS)
+Density rejected(WideFamily const &view, LoopCell cell, SpeciesIndex member) {
+  return view.along<Axis::z, 0>(cell, member);
+}
 #elif defined(CASE_FAMILY_STORE)
 // Only fill_family_flux writes a family flux, so no member can be skipped.
 void rejected(XFamilyFlux const &flux, LoopFace<Axis::x> face) {

@@ -194,6 +194,55 @@ extern "C" void typed_family_kernel(
   });
 }
 
+// Both family-scratch kernels allocate one value per cell and per member on
+// the grown box, fill it from the family state, and hand the result to an
+// opaque consumer, comparing `derive_family_cells` with a hand-written loop.
+extern "C" void consume_family_scratch(
+    amrex::Array4<amrex::Real const> const &scratch, amrex::Box const &box,
+    int count) noexcept;
+
+extern "C" void consume_family_scratch_view(
+    pyquokka::FamilyReadView<pyquokka::hydro::Density, Species,
+                             pyquokka::Stencil::isotropic(1, AMREX_SPACEDIM)>
+        const &scratch) noexcept;
+
+extern "C" void raw_family_scratch_kernel(
+    amrex::Box const &region, amrex::Array4<amrex::Real const> state,
+    int count) noexcept {
+  if (!amrex::grow(region, -1).ok()) {
+    amrex::Abort("invalid family scratch update box");
+  }
+  if (count <= 0) {
+    amrex::Abort("invalid family scratch member count");
+  }
+  amrex::FArrayBox scratch(region, count, amrex::The_Async_Arena());
+  auto const derived = scratch.array();
+  amrex::ParallelFor(region,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                       for (int n = 0; n < count; ++n) {
+                         derived(i, j, k, n) = 2.0 * state(i, j, k, n);
+                       }
+                     });
+  consume_family_scratch(scratch.const_array(), region, count);
+}
+
+extern "C" void typed_family_scratch_kernel(
+    pyquokka::FamilyReadView<pyquokka::hydro::Density, Species,
+                             pyquokka::Stencil::isotropic(1, AMREX_SPACEDIM)>
+        state) noexcept {
+  constexpr pyquokka::Stencil extent =
+      pyquokka::Stencil::isotropic(1, AMREX_SPACEDIM);
+  auto const scratch =
+      pyquokka::derive_family_cells<extent, pyquokka::hydro::Density>(
+          state,
+          [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<extent> cell,
+                               pyquokka::FamilyIndex<Species> n) noexcept {
+            return pyquokka::QuantityAccess::make<pyquokka::hydro::Density>(
+                2.0 * state.at(cell, n).raw());
+          });
+  consume_family_scratch_view(scratch.view<pyquokka::hydro::Density>());
+}
+
 extern "C" void typed_flux_view_kernel(UpwindState state, XDensityFlux flux,
                                        amrex::Real speed) noexcept {
   if (speed >= 0.0) {

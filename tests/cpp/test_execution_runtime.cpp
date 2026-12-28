@@ -849,6 +849,9 @@ amrex::Real run_periodic_sine(std::filesystem::path const &output_directory,
 struct AuditFamily {
   static constexpr char const *name = "audited";
 };
+struct OtherAuditFamily {
+  static constexpr char const *name = "other_audited";
+};
 struct AuditMemberTag {};
 using AuditMember = pyquokka::Quantity<AuditMemberTag>;
 struct AuditFamilyReads {
@@ -1066,6 +1069,15 @@ void test_contract_sentinel_auditing() {
   family_binding.flux_contributions = {
       ResourceBinding{"test.field0@1", "face_flux", 0, 2, 0}};
 
+  if (failure_case == "family_parameter_tag_mismatch") {
+    std::array<amrex::Real, 2> const raw_vals{1.0, 2.0};
+    RuntimeParameterValue const param{
+        "weight", ParameterKind::family_real, 0, 0.0, raw_vals, {}, "audited"};
+    RuntimeParameterValue const params[1] = {param};
+    ParameterLookup const lookup(params);
+    FamilyRealParameter<OtherAuditFamily> const wrong_tag{"weight", 1.0};
+    static_cast<void>(lookup.get(wrong_tag));
+  }
   if (failure_case == "audit_stage_time_mismatch") {
     TaskContext bad_context = context;
     bad_context.stage_time = pyquokka::StageTimeId{1, 0, 0};

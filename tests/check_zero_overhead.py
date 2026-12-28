@@ -201,7 +201,7 @@ def main(argv: list[str]) -> int:
         )
     passed = [
         check_per_cell_overhead(asm_text, label, spacedim)
-        for label in ("scratch", "family")
+        for label in ("scratch", "family", "family_scratch")
     ]
     return 0 if all(passed) else 1
 

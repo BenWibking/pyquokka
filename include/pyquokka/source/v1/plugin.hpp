@@ -43,10 +43,13 @@ struct ReadStencil {
   bool operator==(ReadStencil const &) const = default;
 };
 
-// A Field that a typed Task binds as a family, and the family's name.
+// A Field that a typed Task binds as a family, its family tag name, and the
+// expected per-member component count (Q::components).
 struct FamilyUse {
   std::string field;
   std::string family;
+  int member_components = 1;
+  std::string resource;
 
   bool operator==(FamilyUse const &) const = default;
 };
@@ -87,10 +90,13 @@ public:
     return *this;
   }
   // Recorded by TypedTaskBuilder, so that plan compilation can check that every
-  // family Field and per-member list the Task uses has the same member count.
-  Task &uses_family(Field const &field) {
+  // family Field and per-member mapping the Task uses has the same member set
+  // and per-member component count (ADR 0009).
+  Task &uses_family(Field const &field, int member_components = 1,
+                    std::string resource = {}) {
     if (!field.family().empty()) {
-      family_uses_.push_back({field.id(), field.family()});
+      family_uses_.push_back(
+          {field.id(), field.family(), member_components, std::move(resource)});
     }
     return *this;
   }
@@ -271,6 +277,10 @@ inline void require_family(Field const &field, std::string_view name) {
 
 template <typename QuantityT, typename Tag, Stencil S = Stencil{}>
 struct FamilyReadBinding {
+  static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                "Family tag must define a non-null, non-empty static "
+                "constexpr char const* name");
+  using quantity_type = QuantityT;
   static constexpr Stencil stencil = S;
   Field field;
 
@@ -313,6 +323,10 @@ template <typename QuantityT> struct FluxBinding {
 };
 
 template <typename QuantityT, typename Tag> struct FamilyFluxBinding {
+  static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                "Family tag must define a non-null, non-empty static "
+                "constexpr char const* name");
+  using quantity_type = QuantityT;
   Field field;
 
   [[nodiscard]] static auto bind(OperatorInvocation const &invocation,
@@ -477,7 +491,9 @@ public:
                   "read_family<Q, Tag, S>(field) bindings");
     Task updated = std::move(task_);
     (updated.reads(bindings.field.resource(), Bindings::stencil), ...);
-    (updated.uses_family(bindings.field), ...);
+    (updated.uses_family(bindings.field, Bindings::quantity_type::components,
+                         bindings.field.resource().wire_name()),
+     ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
     ViewBinder<NewReadViews> binder =
         [fields = std::move(field_tuple)](
@@ -507,7 +523,9 @@ public:
         "contributes_flux<Views>(...) may only be declared once per task");
     Task updated = std::move(task_);
     (updated.contributes_flux({bindings.field.flux()}), ...);
-    (updated.uses_family(bindings.field), ...);
+    (updated.uses_family(bindings.field, Bindings::quantity_type::components,
+                         bindings.field.flux().wire_name()),
+     ...);
     auto field_tuple = std::make_tuple(std::move(bindings.field)...);
     ViewBinder<NewFluxViews> binder =
         [fields = std::move(field_tuple)](

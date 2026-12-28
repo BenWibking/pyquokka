@@ -162,6 +162,25 @@ pyquokka::plugin::Task family_task(Bindings... bindings) {
       .build();
 }
 
+Value family_mapping(std::vector<std::pair<std::string, Value>> entries) {
+  Value::Array result;
+  result.reserve(entries.size());
+  for (auto &[name, val] : entries) {
+    result.emplace_back(Value::Array{Value(std::move(name)), std::move(val)});
+  }
+  return Value(std::move(result));
+}
+
+Value numbered_family_mapping(int members, double value = 1.0) {
+  Value::Array result;
+  result.reserve(static_cast<std::size_t>(members));
+  for (int i = 0; i < members; ++i) {
+    result.emplace_back(
+        Value::Array{Value("m" + std::to_string(i)), Value(value)});
+  }
+  return Value(std::move(result));
+}
+
 // Owners size their own Field; readers only read it, as gravity reads the
 // partial densities of a hydro operator.
 pyquokka::plugin::Plugin family_plugin() {
@@ -169,7 +188,10 @@ pyquokka::plugin::Plugin family_plugin() {
   auto const members = family_field<Species>("test.members.cell_average@1");
   auto const others = family_field<Species>("test.others.cell_average@1");
   auto const wrong = family_field<Groups>("test.members.cell_average@1");
+  Field vec_members("test.vec_members.cell_average@1");
+  vec_members.shape({3}).members<Species>();
   FamilyRealParameter<Species> const weight{"weight", 1.0};
+  FamilyRealParameter<Species> const sibling{"sibling", 2.5};
   FamilyRealParameter<Species> const rate{"rate", 1.0};
 
   Plugin plugin("test.family", "0.1.0");
@@ -177,11 +199,21 @@ pyquokka::plugin::Plugin family_plugin() {
       .field(members)
       .task(family_task<FamilyReads<Species>>(
           read_family<Member, Species>(members)))
-      .parameter(weight);
+      .parameter(weight)
+      .parameter(sibling);
   plugin.add(Component::operator_component("test:other_owner"))
       .field(others)
       .task(family_task<FamilyReads<Species>>(
           read_family<Member, Species>(others)))
+      .parameter(weight);
+  plugin.add(Component::operator_component("test:vec_owner"))
+      .field(vec_members)
+      .task(Task("ReadVecMembers")
+                .method_of_lines()
+                .scope(Scope::level)
+                .reads({vec_members.resource()})
+                .uses_family(vec_members, 3, vec_members.resource().wire_name())
+                .evaluate_rhs([](OperatorInvocation const &) { return 0; }))
       .parameter(weight);
   plugin.add(Component::operator_component("test:reader"))
       .task(family_task<FamilyReads<Species>>(
@@ -196,6 +228,27 @@ pyquokka::plugin::Plugin family_plugin() {
   plugin.add(Component::operator_component("test:wrong_family_reader"))
       .task(family_task<FamilyReads<Groups>>(
           read_family<Member, Groups>(wrong)));
+  plugin.add(Component::operator_component("test:untyped_reader"))
+      .task(Task("UntypedRead")
+                .method_of_lines()
+                .scope(Scope::level)
+                .reads({members.resource()})
+                .evaluate_rhs([](OperatorInvocation const &) { return 0; }));
+  plugin.add(Component::operator_component("test:mixed_scalar_vec_reader"))
+      .task(Task("ReadScalarAndVec")
+                .method_of_lines()
+                .scope(Scope::level)
+                .reads({members.resource(), vec_members.resource()})
+                .uses_family(members, 1, members.resource().wire_name())
+                .uses_family(vec_members, 3, vec_members.resource().wire_name())
+                .evaluate_rhs([](OperatorInvocation const &) { return 0; }));
+  plugin.add(Component::operator_component("test:scalar_on_vec_reader"))
+      .task(Task("ReadVecAsScalar")
+                .method_of_lines()
+                .scope(Scope::level)
+                .reads({vec_members.resource()})
+                .uses_family(vec_members, 1, vec_members.resource().wire_name())
+                .evaluate_rhs([](OperatorInvocation const &) { return 0; }));
   return plugin;
 }
 
@@ -207,8 +260,7 @@ ComponentInstance family_instance(std::string const &name,
       pyquokka::runtime::compiled_components().at("test:" + name).contract,
       {}, nullptr};
   if (!parameter.empty()) {
-    instance.supplied_parameters[parameter] = Value(
-        Value::Array(static_cast<std::size_t>(members), Value(1.0)));
+    instance.supplied_parameters[parameter] = numbered_family_mapping(members);
   }
   return instance;
 }
@@ -227,9 +279,9 @@ CompileInput family_input(std::vector<ComponentInstance> operators) {
   return input;
 }
 
-// A member taken from one view or list indexes every other one unchecked, so a
-// Task whose family Fields and lists differ in length must not compile. A check
-// of each component by itself would accept every mismatch below.
+// A member taken from one view or mapping indexes every other one unchecked, so
+// a Task whose family Fields and mappings differ in count, names, order, or
+// per-member component count must not compile (ADR 0009).
 void verify_family_extents() {
   pyquokka::runtime::register_compiled_plugin(&family_plugin);
 
@@ -244,12 +296,8 @@ void verify_family_extents() {
         if (listed == owned) {
           static_cast<void>(compile(input));
         } else {
-          expect_contract_failure(
-              std::move(input),
-              "task ReadMembers of reader would mix different numbers of "
-              "species: rate has " +
-                  std::to_string(listed) +
-                  ", test.members.cell_average@1 has " + std::to_string(owned));
+          expect_contract_failure(std::move(input),
+                                  "would mix different member sets of species");
         }
       }
       auto const other = family_instance("other_owner", "weight", listed);
@@ -259,17 +307,122 @@ void verify_family_extents() {
         static_cast<void>(compile(two_fields));
       } else {
         expect_contract_failure(std::move(two_fields),
-                                "test.members.cell_average@1 has " +
-                                    std::to_string(owned) +
-                                    ", test.others.cell_average@1 has " +
-                                    std::to_string(listed));
+                                "would mix different member sets of species");
       }
       // Components that share no Field may size the family differently.
       static_cast<void>(compile(family_input({owner, other})));
     }
-    // A reader without a list takes the count from the Field.
+    // A reader without a mapping takes the member set from the Field.
     static_cast<void>(compile(
         family_input({owner, family_instance("reader_without_list")})));
+  }
+
+  // Member order mismatch between two mappings or across components.
+  {
+    auto owner_ab = family_instance("owner");
+    owner_ab.supplied_parameters["weight"] =
+        family_mapping({{"a", Value(1.0)}, {"b", Value(2.0)}});
+    auto reader_ba = family_instance("reader");
+    reader_ba.supplied_parameters["rate"] =
+        family_mapping({{"b", Value(2.0)}, {"a", Value(1.0)}});
+    expect_contract_failure(family_input({owner_ab, reader_ba}),
+                            "would mix different member sets of species");
+
+    auto mismatched_sibling = owner_ab;
+    mismatched_sibling.supplied_parameters["sibling"] =
+        family_mapping({{"b", Value(2.5)}, {"a", Value(2.5)}});
+    expect_contract_failure(family_input({mismatched_sibling}),
+                            "parameters disagree on the members of species");
+  }
+
+  // Omitting all per-member parameters of a family is rejected.
+  expect_contract_failure(family_input({family_instance("owner")}),
+                          "must supply at least one per-member mapping");
+
+  // Duplicate, empty, and non-string member names rejected by C++ compiler.
+  {
+    auto dup = family_instance("owner");
+    dup.supplied_parameters["weight"] =
+        family_mapping({{"gas", Value(1.0)}, {"gas", Value(2.0)}});
+    expect_contract_failure(family_input({dup}), "duplicate member name");
+
+    auto empty_key = family_instance("owner");
+    empty_key.supplied_parameters["weight"] =
+        family_mapping({{"", Value(1.0)}});
+    expect_contract_failure(family_input({empty_key}),
+                            "member names must be non-empty strings");
+
+    auto non_str_key = family_instance("owner");
+    non_str_key.supplied_parameters["weight"] =
+        Value(Value::Array{Value::Array{Value(1), Value(1.0)}});
+    expect_contract_failure(family_input({non_str_key}),
+                            "member names must be non-empty strings");
+  }
+
+  // Omitted sibling default materializes identically to explicit mapping, and
+  // integer literals normalize to double so plan_hash, ResolvedPlan, and
+  // SemanticGraph match bit for bit.
+  {
+    auto omitted = family_instance("owner");
+    omitted.supplied_parameters["weight"] =
+        family_mapping({{"gas", Value(1)}, {"rock", Value(2.0)}});
+    auto explicit_sibling = family_instance("owner");
+    explicit_sibling.supplied_parameters["weight"] =
+        family_mapping({{"gas", Value(1.0)}, {"rock", Value(2.0)}});
+    explicit_sibling.supplied_parameters["sibling"] =
+        family_mapping({{"gas", Value(2.5)}, {"rock", Value(2.5)}});
+    auto const plan_omitted = compile(family_input({omitted}));
+    auto const plan_explicit = compile(family_input({explicit_sibling}));
+    assert(plan_omitted.plan_hash() == plan_explicit.plan_hash());
+    assert(plan_omitted.resolved_plan.sha256() ==
+           plan_explicit.resolved_plan.sha256());
+    assert(pyquokka::compiler::canonical_json(
+               plan_omitted.semantic_graph.canonical()) ==
+           pyquokka::compiler::canonical_json(
+               plan_explicit.semantic_graph.canonical()));
+  }
+
+  // Steerable family parameter rejected even if mutable_at is set directly.
+  {
+    auto steerable = family_instance("owner", "weight", 2);
+    steerable.contract.parameters.at("weight").mutable_at =
+        "AFTER_COARSE_STEP";
+    expect_contract_failure(family_input({steerable}), "cannot be steered");
+  }
+
+  // Separate member_count vs member_components: 3-vector family Field preserves
+  // member_components == 3, components == 3 * N, records metadata on
+  // StorageBinding & ResolvedPlan::fields, allows co-binding with a scalar
+  // family Field of the same tag, and rejects Q::components mismatch.
+  {
+    auto const owner = family_instance("owner", "weight", 2);
+    auto const vec_owner = family_instance("vec_owner", "weight", 2);
+    auto const compiled = compile(family_input(
+        {owner, vec_owner, family_instance("mixed_scalar_vec_reader")}));
+    bool saw_vec = false;
+    for (auto const &storage : compiled.execution_plan.storage) {
+      if (storage.semantic_type_id == "test.vec_members.cell_average@1") {
+        assert(storage.member_count == 2);
+        assert(storage.member_components == 3);
+        assert(storage.components == 6);
+        assert((storage.member_names == std::vector<std::string>{"m0", "m1"}));
+        saw_vec = true;
+      }
+    }
+    assert(saw_vec);
+
+    expect_contract_failure(
+        family_input({vec_owner, family_instance("scalar_on_vec_reader")}),
+        "with 1 components per member, but its owner declares 3");
+  }
+
+  // Non-family binding (including untyped Task) on a family Field is rejected,
+  // even when N = 1 (scalar collision) or N = 3 (3-vector collision).
+  for (int n : {1, 3}) {
+    auto const owner_n = family_instance("owner", "weight", n);
+    expect_contract_failure(
+        family_input({owner_n, family_instance("untyped_reader")}),
+        "through a non-family read binding");
   }
 
   auto const owner = family_instance("owner", "weight", 2);
@@ -279,11 +432,13 @@ void verify_family_extents() {
 
   auto scalar_owner = owner;
   scalar_owner.contract.fields[0].family.clear();
+  scalar_owner.contract.fields[0].member_components = 0;
   scalar_owner.contract.fields[0].components = 1;
   scalar_owner.contract.tasks[0].family_uses.clear();
   expect_contract_failure(
       family_input({scalar_owner, family_instance("reader", "rate", 2)}),
-      "as a family of species, but its owner declares no family");
+      "uses non-family field test.members.cell_average@1 as a family of "
+      "species");
 
   expect_contract_failure(
       family_input({family_instance("reader", "rate", 2)}),

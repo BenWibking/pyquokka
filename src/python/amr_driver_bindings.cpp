@@ -76,6 +76,9 @@ private:
 struct FieldCallbackBinding {
   int component_offset = 0;
   int components = 0;
+  int member_count = 0;
+  int member_components = 0;
+  std::vector<std::string> member_names;
   nb::object callback;
 };
 
@@ -86,7 +89,11 @@ cell_state_binding(pyquokka::compiler::ExecutionPlan const &plan,
   for (auto const &storage : plan.storage) {
     if (storage.semantic_type_id == semantic_type_id &&
         storage.bundle == "cell_state") {
-      return FieldCallbackBinding{storage.component_offset, storage.components,
+      return FieldCallbackBinding{storage.component_offset,
+                                  storage.components,
+                                  storage.member_count,
+                                  storage.member_components,
+                                  storage.member_names,
                                   std::move(callback)};
     }
   }
@@ -278,7 +285,22 @@ private:
       auto values = state.const_array(iterator);
       amrex::Real const *pointer =
           &values(valid.smallEnd(), binding.component_offset);
-      if (binding.components > 1) {
+      nb::list member_names;
+      if (binding.member_count > 0) {
+        if (binding.member_components > 1) {
+          shape.push_back(static_cast<std::size_t>(binding.member_count));
+          strides.push_back(static_cast<std::int64_t>(binding.member_components) *
+                            component_stride);
+          shape.push_back(static_cast<std::size_t>(binding.member_components));
+          strides.push_back(component_stride);
+        } else {
+          shape.push_back(static_cast<std::size_t>(binding.member_count));
+          strides.push_back(component_stride);
+        }
+        for (auto const &name : binding.member_names) {
+          member_names.append(nb::str(name.data(), name.size()));
+        }
+      } else if (binding.components > 1) {
         shape.push_back(static_cast<std::size_t>(binding.components));
         strides.push_back(component_stride);
       }
@@ -288,7 +310,7 @@ private:
       blocks.append(block_type(nb::cast(array), nb::tuple(centers),
                                nb::make_tuple(nb::tuple(lower),
                                               nb::tuple(upper)),
-                               generation));
+                               generation, nb::tuple(member_names)));
     }
     return blocks;
   }

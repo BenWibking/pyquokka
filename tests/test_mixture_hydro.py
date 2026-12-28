@@ -9,7 +9,7 @@ import pytest
 
 import pyquokka as qk
 from pyquokka._backend import native_backend
-from pyquokka.errors import ContractError, FatalRuntimeError
+from pyquokka.errors import ContractError, FatalRuntimeError, LeaseExpiredError
 
 testing = pytest.importorskip(f"pyquokka._testing_{native_backend().spacedim}d")
 DIMENSION = testing.spacedim
@@ -22,17 +22,41 @@ pytestmark = pytest.mark.amrex
 class Materials:
     """Per-material parameters and the textbook relations between them."""
 
-    def __init__(self, gamma, stiffening, offset, heat):
+    def __init__(self, gamma, stiffening, offset, heat, names=None):
         self.gamma, self.stiffening, self.offset, self.heat = (
             np.asarray(p, float) for p in (gamma, stiffening, offset, heat)
         )
+        if names is None:
+            self.names = tuple(f"m{i}" for i in range(len(self.gamma)))
+        else:
+            self.names = tuple(names)
+        assert len(self.names) == len(self.gamma)
 
     def __len__(self) -> int:
         return len(self.gamma)
 
-    def take(self, index) -> "Materials":
+    def take(self, index, names=None) -> "Materials":
+        if names is None:
+            if isinstance(index, slice):
+                selected_names = self.names[index]
+            else:
+                selected_names = tuple(self.names[i] for i in index)
+        else:
+            selected_names = tuple(names)
         return Materials(
-            *(p[index] for p in (self.gamma, self.stiffening, self.offset, self.heat))
+            *(p[index] for p in (self.gamma, self.stiffening, self.offset, self.heat)),
+            names=selected_names,
+        )
+
+    def mapping(self, values) -> dict[str, float]:
+        return {name: float(val) for name, val in zip(self.names, values)}
+
+    def as_parameters(self) -> dict[str, dict[str, float]]:
+        return dict(
+            gamma=self.mapping(self.gamma),
+            stiffening_pressure=self.mapping(self.stiffening),
+            energy_offset=self.mapping(self.offset),
+            specific_heat=self.mapping(self.heat),
         )
 
     def volume(self, pressure, temperature):
@@ -90,6 +114,7 @@ FIVE = Materials(
     stiffening=[0.0, 6.0, 2.0, 0.5, 11.0],
     offset=[0.0, -20.0, 7.0, -1.0, 3.0],
     heat=[2.0, 0.7, 1.5, 3.0, 0.4],
+    names=("gas", "water", "ice", "vapor", "rock"),
 )
 TWO = FIVE.take([0, 1])
 
@@ -126,53 +151,47 @@ def build(
         output_directory=directory,
         plot_interval=plot_interval,
     )
-    arguments = dict(
-        gamma=materials.gamma.tolist(),
-        stiffening_pressure=materials.stiffening.tolist(),
-        energy_offset=materials.offset.tolist(),
-        specific_heat=materials.heat.tolist(),
-        cfl=cfl,
-    )
+    arguments = materials.as_parameters() | dict(cfl=cfl)
     hydro = simulation.add(COMPONENT, **(arguments | parameters))
     simulation.set_integrator("org.pyquokka.integrator:ssprk2")
     count = len(materials)
 
-    def fill(block, rows):
-        x = np.ravel(block.cell_centers(0))
+    def eval_rows(block, rows):
+        x = np.ravel(block.cell_centers("x"))
         half = 0.5 * (x[1] - x[0])
-        values = averages(x - half, x + half)[rows]
-        array = block.array
-        if array.ndim == DIMENSION:  # a scalar Field has no component axis
-            array = array[..., None]
-        array[...] = 0.0
         shape = (len(x),) + (1,) * (DIMENSION - 1)
-        for component, value in enumerate(values):
-            array[..., component] = value.reshape(shape)
+        return [value.reshape(shape) for value in averages(x - half, x + half)[rows]]
 
     @simulation.initial_condition(hydro.partial_densities)
     def initialize_partial_densities(ctx):
         for block in ctx.blocks():
-            fill(block, slice(0, count))
+            values = eval_rows(block, slice(0, count))
+            for name, value in zip(block.member_names, values):
+                block.member(name)[...] = value
 
     @simulation.initial_condition(hydro.momentum)
     def initialize_momentum(ctx):
         for block in ctx.blocks():
-            fill(block, slice(count, count + 2))
+            mx, my = eval_rows(block, slice(count, count + 2))
+            block.array[...] = 0.0
+            block.array[..., 0] = mx
+            block.array[..., 1] = my
 
     @simulation.initial_condition(hydro.total_energy)
     def initialize_energy(ctx):
         for block in ctx.blocks():
-            fill(block, slice(count + 2, count + 3))
+            (energy,) = eval_rows(block, slice(count + 2, count + 3))
+            block.array[...] = energy
 
     if max_level:
 
         @simulation.refinement_policy
         def refine_center(ctx):
             for block in ctx.blocks():
-                x = block.cell_centers(0)
+                x = block.cell_centers("x")
                 mask = (x >= 0.25) & (x < 0.75)
-                for direction in range(1, DIMENSION):
-                    mask = mask & np.isfinite(block.cell_centers(direction))
+                if DIMENSION == 2:
+                    mask = mask & np.isfinite(block.cell_centers("y"))
                 block.tag_where(mask)
 
     return simulation, hydro
@@ -484,7 +503,12 @@ def test_reordering_and_splitting_materials_change_nothing(tmp_path: Path) -> No
         state = initial(lower, upper)
         return np.array([state[0], 0.7 * state[1], state[2], 0.3 * state[1], *state[3:]])
 
-    split = single(tmp_path, "split", materials.take([0, 1, 2, 1]), divided)
+    split = single(
+        tmp_path,
+        "split",
+        materials.take([0, 1, 2, 1], names=("gas", "water_a", "ice", "water_b")),
+        divided,
+    )
     merged = np.array([split[0], split[1] + split[3], split[2], *split[4:]])
     assert np.all(np.abs(merged - base).max(axis=1) < 1.0e-12 * scale)
 
@@ -539,9 +563,12 @@ def outside(lower, upper):
     "parameters,message",
     [
         ({}, "a cell is outside the EOS domain"),
-        ({"gamma": [1.4, 1.0]}, "gamma > 1"),
-        ({"stiffening_pressure": [1.0, -1.0]}, "stiffening_pressure >= 0"),
-        ({"specific_heat": [0.0, 1.0]}, "specific_heat > 0"),
+        ({"gamma": {"m0": 1.4, "m1": 1.0}}, "gamma > 1"),
+        (
+            {"stiffening_pressure": {"m0": 1.0, "m1": -1.0}},
+            "stiffening_pressure >= 0",
+        ),
+        ({"specific_heat": {"m0": 0.0, "m1": 1.0}}, "specific_heat > 0"),
         ({"cfl": 1.01 / DIMENSION}, "0 < cfl"),
     ],
 )
@@ -555,10 +582,29 @@ def test_invalid_input_stops_the_run(tmp_path: Path, parameters, message) -> Non
 @pytest.mark.parametrize(
     "parameters,message",
     [
-        ({"gamma": [1.4]}, "disagree on the number of materials"),
-        ({"gamma": [1.4, 2.0, 3.0]}, "disagree on the number of materials"),
-        ({"specific_heat": []}, "specific_heat must be a non-empty list"),
-        ({"gamma": 1.4}, "gamma must be a non-empty list"),
+        ({"gamma": {"gas": 1.4}}, "disagree on the members of materials"),
+        (
+            {"gamma": {"gas": 1.4, "water": 4.4, "ice": 2.0}},
+            "disagree on the members of materials",
+        ),
+        (
+            {"gamma": {"water": 4.4, "gas": 1.4}},
+            "disagree on the members of materials",
+        ),
+        (
+            {"gamma": {"gas": 1.4, "rock": 4.4}},
+            "disagree on the members of materials",
+        ),
+        ({"specific_heat": {}}, "non-empty ordered mapping"),
+        ({"gamma": 1.4}, "non-empty ordered mapping"),
+        ({"gamma": [1.4, 4.4]}, "non-empty ordered mapping"),
+        ({"gamma": [["gas", 1.4], ["water", 4.4]]}, "non-empty ordered mapping"),
+        ({"gamma": {1: 1.4, "water": 4.4}}, "non-empty strings"),
+        ({"gamma": {"": 1.4, "water": 4.4}}, "non-empty strings"),
+        ({"gamma": {"gas": True, "water": 4.4}}, "must be numeric"),
+        ({"gamma": {"gas": "bad", "water": 4.4}}, "must be numeric"),
+        ({"gamma": {"gas": float("nan"), "water": 4.4}}, "must be finite"),
+        ({"gamma": {"gas": float("inf"), "water": 4.4}}, "must be finite"),
     ],
 )
 def test_material_count_errors_are_raised_before_the_run(
@@ -567,6 +613,281 @@ def test_material_count_errors_are_raised_before_the_run(
     simulation, _ = build(tmp_path, TWO, outside, cells=16, **parameters)
     with pytest.raises(ContractError, match=message):
         simulation.compile()
+
+
+def test_family_omission_defaults_normalization_and_diagnostic_rejection(
+    tmp_path: Path,
+) -> None:
+    def make_sim(name: str, **params):
+        sim = qk.Simulation(
+            dimension=DIMENSION,
+            domain=qk.Domain(
+                cells=(16,) + (8,) * (DIMENSION - 1),
+                lower=(0.0,) * DIMENSION,
+                upper=(1.0,) + (0.5,) * (DIMENSION - 1),
+                periodic=(True,) * DIMENSION,
+            ),
+            amr=qk.AMR(
+                max_level=0,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=16,
+            ),
+            output_directory=tmp_path / name,
+        )
+        hydro = sim.add(COMPONENT, **params)
+        sim.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        @sim.initial_condition(hydro.partial_densities)
+        def init_p(ctx):
+            for block in ctx.blocks():
+                for member_name in block.member_names:
+                    block.member(member_name)[...] = 1.0
+
+        @sim.initial_condition(hydro.momentum)
+        def init_m(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 0.0
+
+        @sim.initial_condition(hydro.total_energy)
+        def init_e(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 5.0
+
+        @sim.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+        def checkpoint_step_1(status):
+            return [qk.RequestCheckpoint()] if status.coarse_step == 1 else []
+
+        return sim, hydro
+
+    # Omitting every per-member parameter of a family is a contract error.
+    all_omitted, _ = make_sim("all_omitted")
+    with pytest.raises(ContractError, match="must supply at least one"):
+        all_omitted.compile()
+
+    # Omitted sibling parameters materialize defaults identically to explicit
+    # mappings, and integer literals normalize to float.
+    omitted_sim, omitted_hydro = make_sim(
+        "omitted",
+        gamma={"water": 2, "gas": 1.4},
+    )
+    explicit_sim, explicit_hydro = make_sim(
+        "explicit",
+        gamma={"water": 2.0, "gas": 1.4},
+        stiffening_pressure={"water": 0.0, "gas": 0.0},
+        energy_offset={"water": 0.0, "gas": 0.0},
+        specific_heat={"water": 1.0, "gas": 1.0},
+    )
+    omitted_compiled = omitted_sim.compile()
+    explicit_compiled = explicit_sim.compile()
+    assert omitted_compiled.plan_hash == explicit_compiled.plan_hash
+    assert omitted_compiled.resolved_plan.sha256 == explicit_compiled.resolved_plan.sha256
+    assert (
+        omitted_compiled.semantic_graph.canonical()
+        == explicit_compiled.semantic_graph.canonical()
+    )
+
+    # CompiledSimulation.components[...].parameters holds insertion-ordered
+    # dict[str, float] immediately after compile(), run(), and restore().
+    params = omitted_compiled.components[omitted_hydro.instance_id].parameters
+    assert params["gamma"] == {"water": 2.0, "gas": 1.4}
+    assert list(params["gamma"].keys()) == ["water", "gas"]
+    assert all(type(v) is float for v in params["gamma"].values())
+    assert params["specific_heat"] == {"water": 1.0, "gas": 1.0}
+    assert list(params["specific_heat"].keys()) == ["water", "gas"]
+
+    from pyquokka.runtime import ExecutionRuntime
+
+    ran_compiled = omitted_sim.compile()
+    ran = ExecutionRuntime(omitted_sim, ran_compiled).run(stop_time=0.01)
+    ran_params = ran_compiled.components[omitted_hydro.instance_id].parameters
+    assert ran_params["gamma"] == {"water": 2.0, "gas": 1.4}
+    assert list(ran_params["gamma"].keys()) == ["water", "gas"]
+    assert all(type(v) is float for v in ran_params["gamma"].values())
+
+    restarted_sim, restarted_hydro = make_sim(
+        "restarted", gamma={"water": 2, "gas": 1.4}
+    )
+    restarted_compiled = restarted_sim.compile()
+    ExecutionRuntime(restarted_sim, restarted_compiled).run(
+        stop_time=0.02, restart=ran.checkpoints[0]
+    )
+    restarted_params = restarted_compiled.components[
+        restarted_hydro.instance_id
+    ].parameters
+    assert restarted_params["gamma"] == {"water": 2.0, "gas": 1.4}
+    assert list(restarted_params["gamma"].keys()) == ["water", "gas"]
+    assert restarted_params["specific_heat"] == {"water": 1.0, "gas": 1.0}
+
+    # conserved_mass cannot bind a family Field (even for N = 1).
+    one_mat, one_hydro = make_sim("one_diag", gamma={"gas": 1.4})
+    one_mat.add_diagnostic(
+        "org.pyquokka.diagnostic:conserved_mass",
+        field=one_hydro.partial_densities,
+        every=1,
+    )
+    with pytest.raises(ContractError, match="non-family read binding"):
+        one_mat.compile()
+
+
+def test_python_family_member_views_and_shapes(tmp_path: Path) -> None:
+    """ADR 0009 decision 7: trailing member axis for N=1, block.member(name),
+    block.member_names, and error semantics across IC and tagging callbacks."""
+    spatial_shape = (16,) if DIMENSION == 1 else (16, 8)
+    for count, names in ((1, ("solo",)), (2, ("water", "gas"))):
+        mats = FIVE.take(slice(0, count), names=names)
+        observed: dict[str, object] = {}
+        leaked: dict[str, object] = {}
+
+        sim = qk.Simulation(
+            dimension=DIMENSION,
+            domain=qk.Domain(
+                cells=spatial_shape,
+                lower=(0.0,) * DIMENSION,
+                upper=(1.0,) + (0.5,) * (DIMENSION - 1),
+                periodic=(True,) * DIMENSION,
+            ),
+            amr=qk.AMR(
+                max_level=1,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=16,
+            ),
+            output_directory=tmp_path / f"views_{count}",
+        )
+        hydro = sim.add(COMPONENT, **mats.as_parameters())
+        sim.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        @sim.initial_condition(hydro.partial_densities)
+        def init_partial(ctx):
+            for block in ctx.blocks():
+                if "ic_partial_shape" not in observed:
+                    observed["ic_partial_shape"] = block.array.shape
+                    observed["ic_partial_names"] = block.member_names
+                    leaked["ic_block"] = block
+                    with pytest.raises(KeyError):
+                        block.member("missing")
+                for idx, name in enumerate(block.member_names):
+                    view = block.member(name)
+                    assert view.shape == block.array.shape[:-1]
+                    view[...] = 1.0 + idx
+                    np.testing.assert_array_equal(view, block.array[..., idx])
+
+        @sim.initial_condition(hydro.momentum)
+        def init_momentum(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 0.0
+
+        @sim.initial_condition(hydro.total_energy)
+        def init_energy(ctx):
+            for block in ctx.blocks():
+                if "ic_energy_shape" not in observed:
+                    observed["ic_energy_shape"] = block.array.shape
+                    observed["ic_energy_names"] = block.member_names
+                    with pytest.raises(ValueError):
+                        block.member("solo")
+                block.array[...] = 10.0
+
+        @sim.refinement_policy(field=hydro.partial_densities)
+        def tag_family(ctx):
+            for block in ctx.blocks():
+                if "tag_partial_shape" not in observed:
+                    observed["tag_partial_shape"] = block.array.shape
+                    observed["tag_partial_names"] = block.member_names
+                    leaked["tag_block"] = block
+                    assert not block.array.flags.writeable
+                    view = block.member(names[0])
+                    assert not view.flags.writeable
+                    with pytest.raises(ValueError):
+                        view[...] = 0.0
+                    with pytest.raises(KeyError):
+                        block.member("missing")
+                block.tag_where(block.member(names[0]) < 0.0)
+
+        sim.run(stop_time=0.001)
+        assert observed["ic_partial_shape"] == (*spatial_shape, count)
+        assert observed["ic_partial_names"] == names
+        assert observed["ic_energy_shape"] == spatial_shape
+        assert observed["ic_energy_names"] == ()
+        assert observed["tag_partial_shape"] == (*spatial_shape, count)
+        assert observed["tag_partial_names"] == names
+        with pytest.raises(LeaseExpiredError):
+            _ = leaked["ic_block"].member_names
+        with pytest.raises(LeaseExpiredError):
+            leaked["ic_block"].member(names[0])
+        with pytest.raises(LeaseExpiredError):
+            _ = leaked["tag_block"].member_names
+        with pytest.raises(LeaseExpiredError):
+            leaked["tag_block"].member(names[0])
+
+    # Unbound tagging block raises AttributeError; non-family bound tagging
+    # block returns () for member_names and raises ValueError for member().
+    for bind_energy in (False, True):
+        sim = qk.Simulation(
+            dimension=DIMENSION,
+            domain=qk.Domain(
+                cells=spatial_shape,
+                lower=(0.0,) * DIMENSION,
+                upper=(1.0,) + (0.5,) * (DIMENSION - 1),
+                periodic=(True,) * DIMENSION,
+            ),
+            amr=qk.AMR(
+                max_level=1,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=16,
+            ),
+            output_directory=tmp_path / f"tag_nonfamily_{bind_energy}",
+        )
+        hydro = sim.add(COMPONENT, **TWO.as_parameters())
+        sim.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        @sim.initial_condition(hydro.partial_densities)
+        def init_p2(ctx):
+            for block in ctx.blocks():
+                for member_name in block.member_names:
+                    block.member(member_name)[...] = 1.0
+
+        @sim.initial_condition(hydro.momentum)
+        def init_m2(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 0.0
+
+        @sim.initial_condition(hydro.total_energy)
+        def init_e2(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 10.0
+
+        checked = {"done": False}
+        if bind_energy:
+
+            @sim.refinement_policy(field=hydro.total_energy)
+            def tag_energy(ctx):
+                for block in ctx.blocks():
+                    assert block.member_names == ()
+                    with pytest.raises(ValueError):
+                        block.member("gas")
+                    checked["done"] = True
+                    block.tag_where(np.zeros(block.array.shape, dtype=bool))
+
+        else:
+
+            @sim.refinement_policy
+            def tag_unbound(ctx):
+                for block in ctx.blocks():
+                    with pytest.raises(AttributeError):
+                        _ = block.member_names
+                    with pytest.raises(AttributeError):
+                        block.member("gas")
+                    checked["done"] = True
+                    x = block.cell_centers("x")
+                    mask = x < -1.0
+                    if DIMENSION == 2:
+                        mask = mask & np.isfinite(block.cell_centers("y"))
+                    block.tag_where(mask)
+
+        sim.run(stop_time=0.001)
+        assert checked["done"]
 
 
 def test_plan_records_what_energy_is_interpolated_relative_to(tmp_path: Path) -> None:
@@ -582,6 +903,9 @@ def test_plan_records_what_energy_is_interpolated_relative_to(tmp_path: Path) ->
     assert energy[relation]["carrier"] == carrier
     assert list(energy[relation]["coefficients"]) == TWO.offset.tolist()
     assert carrier in storage
+    assert storage[carrier]["member_count"] == 2
+    assert storage[carrier]["member_components"] == 1
+    assert storage[carrier]["member_names"] == list(TWO.names)
     assert all(relation not in item for item in storage.values())
 
 
@@ -602,6 +926,11 @@ def test_restart_requires_the_same_materials(tmp_path: Path) -> None:
     restart = dict(stop_time=0.05, restart=first.checkpoints[0])
     again = with_checkpoint("same", three).run(**restart)
     assert again.state == first.state
-    for name, other in (("fewer", TWO), ("reordered", FIVE.take([1, 0, 2]))):
+    renamed = three.take([0, 1, 2], names=("gas", "water", "solid"))
+    for name, other in (
+        ("fewer", TWO),
+        ("reordered", FIVE.take([1, 0, 2])),
+        ("renamed", renamed),
+    ):
         with pytest.raises(FatalRuntimeError, match="checkpoint identity mismatch"):
             with_checkpoint(name, other).run(**restart)

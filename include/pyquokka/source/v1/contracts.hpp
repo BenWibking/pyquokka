@@ -67,6 +67,7 @@ enum class ParameterKind : std::uint8_t {
   integer,
   real,
   real_vector,
+  family_real,
   semantic_type,
 };
 
@@ -225,7 +226,8 @@ public:
   [[nodiscard]] SemanticType const &semantic_type() const noexcept {
     return semantic_type_;
   }
-  // For a family Field this is a placeholder; the case file sets the count.
+  // For a family Field this is the per-member component count; the case file
+  // sets the member count N and total stored components are N * components().
   [[nodiscard]] int components() const noexcept { return components_; }
   [[nodiscard]] std::string const &family() const noexcept { return family_; }
   [[nodiscard]] CheckpointPolicy checkpoint_policy_value() const noexcept {
@@ -265,10 +267,12 @@ public:
     components_ = components;
     return *this;
   }
-  // One scalar component per member of the family named by Tag. The compiler
-  // sets the count from the family's FamilyRealParameters (ADR 0008).
+  // Marks this Field as a runtime-sized family named by Tag (ADR 0009).
+  // Preserves any declared per-member shape (defaulting to scalar, 1).
   template <typename Tag> Field &members() {
-    shape({1});
+    static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                  "Family tag must define a non-null, non-empty static "
+                  "constexpr char const* name");
     family_ = Tag::name;
     return *this;
   }
@@ -438,15 +442,18 @@ inline Field &Field::interpolate_relative_to(Field const &carrier,
   return *this;
 }
 
-// One real value per member of the family named by Tag. The case file supplies
-// a list; its length is the member count, and every list of one family must
-// have the same length. It cannot be steered, because that could change the
-// count.
+// One real value per member of the family named by Tag (ADR 0009). The case
+// file supplies a non-empty ordered mapping from member name to value; every
+// mapping of one family must have the same ordered keys. Omitted sibling
+// parameters broadcast their scalar default across those keys. It cannot be
+// steered, because that could change the member set or count.
 template <typename Tag> class FamilyRealParameter : public Parameter {
 public:
+  static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                "Family tag must define a non-null, non-empty static "
+                "constexpr char const* name");
   FamilyRealParameter(std::string n, amrex::Real v)
-      : Parameter(std::move(n), ParameterKind::real_vector, 0, 0.0) {
-    default_vector().assign(1, v);
+      : Parameter(std::move(n), ParameterKind::family_real, 0, v) {
     family_name() = Tag::name;
   }
   FamilyRealParameter &mutable_at(std::string) = delete;
@@ -475,6 +482,7 @@ struct RuntimeParameterValue {
   amrex::Real real = 0.0;
   std::span<amrex::Real const> real_vector{};
   std::string_view semantic_type;
+  std::string_view family;
 };
 
 using RuntimeParameterSpan = std::span<RuntimeParameterValue const>;
@@ -526,9 +534,12 @@ public:
   template <typename Tag>
   [[nodiscard]] pyquokka::FamilyValues<Tag>
   get(FamilyRealParameter<Tag> const &p) const {
+    static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                  "Family tag must define a non-null, non-empty static "
+                  "constexpr char const* name");
     auto const &v = find(p.name());
-    if (v.kind != ParameterKind::real_vector) {
-      amrex::Abort("parameter vector mismatch");
+    if (v.kind != ParameterKind::family_real || v.family != Tag::name) {
+      amrex::Abort("family parameter tag or kind mismatch");
     }
     return pyquokka::detail::FamilyAccess::make<pyquokka::FamilyValues<Tag>>(
         v.real_vector);

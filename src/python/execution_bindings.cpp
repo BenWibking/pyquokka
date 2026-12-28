@@ -161,8 +161,28 @@ private:
       for (auto [name_handle, ignored] : values) {
         (void)ignored;
         std::string const name = nb::cast<std::string>(name_handle);
-        values[nb::str(name.data(), name.size())] =
-            value_to_python(session_->parameter(instance_id, name));
+        auto const &binding = session_->parameter_binding(instance_id, name);
+        if (binding.kind == "family_real") {
+          nb::dict mapped;
+          if (auto const *entries =
+                  std::get_if<common::Value::Array>(&binding.value.storage)) {
+            for (auto const &entry : *entries) {
+              if (auto const *pair =
+                      std::get_if<common::Value::Array>(&entry.storage);
+                  pair != nullptr && pair->size() == 2) {
+                auto const *key = std::get_if<std::string>(&(*pair)[0].storage);
+                if (key != nullptr) {
+                  mapped[nb::str(key->data(), key->size())] =
+                      value_to_python((*pair)[1]);
+                }
+              }
+            }
+          }
+          values[nb::str(name.data(), name.size())] = std::move(mapped);
+        } else {
+          values[nb::str(name.data(), name.size())] =
+              value_to_python(binding.value);
+        }
       }
     }
   }

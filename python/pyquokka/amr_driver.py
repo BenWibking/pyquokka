@@ -47,11 +47,27 @@ class AMReXBlock:
     _centers: tuple[np.ndarray, ...]
     valid_box: tuple[tuple[int, ...], tuple[int, ...]]
     _generation: _LeaseGeneration
+    _member_names: tuple[str, ...] = ()
 
     @property
     def array(self) -> np.ndarray:
         self._generation.check()
         return self._array
+
+    @property
+    def member_names(self) -> tuple[str, ...]:
+        self._generation.check()
+        return self._member_names
+
+    def member(self, name: str) -> np.ndarray:
+        self._generation.check()
+        if not self._member_names:
+            raise ValueError("block.member() is only available for family fields")
+        if not isinstance(name, str) or name not in self._member_names:
+            raise KeyError(name)
+        index = self._member_names.index(name)
+        spatial = (slice(None),) * len(self._centers)
+        return self._array[(*spatial, index)]
 
     def cell_centers(self, axis: AxisName) -> np.ndarray:
         self._generation.check()
@@ -84,6 +100,7 @@ class AMReXTaggingBlock:
     _centers: tuple[np.ndarray, ...]
     valid_box: tuple[tuple[int, ...], tuple[int, ...]]
     _generation: _LeaseGeneration
+    _member_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         shape = tuple(center.size for center in self._centers)
@@ -97,6 +114,31 @@ class AMReXTaggingBlock:
                 "block.array is unavailable unless refinement_policy binds a field"
             )
         view = self._array.view()
+        view.flags.writeable = False
+        return view
+
+    @property
+    def member_names(self) -> tuple[str, ...]:
+        self._generation.check()
+        if self._array is None:
+            raise AttributeError(
+                "block.member_names is unavailable unless refinement_policy binds a field"
+            )
+        return self._member_names
+
+    def member(self, name: str) -> np.ndarray:
+        self._generation.check()
+        if self._array is None:
+            raise AttributeError(
+                "block.member() is unavailable unless refinement_policy binds a field"
+            )
+        if not self._member_names:
+            raise ValueError("block.member() is only available for family fields")
+        if not isinstance(name, str) or name not in self._member_names:
+            raise KeyError(name)
+        index = self._member_names.index(name)
+        spatial = (slice(None),) * len(self._centers)
+        view = self._array[(*spatial, index)].view()
         view.flags.writeable = False
         return view
 

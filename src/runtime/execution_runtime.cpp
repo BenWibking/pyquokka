@@ -156,6 +156,12 @@ compiler::Value const &RunSession::parameter(std::string const &component,
   return parameters_.parameter(component, name);
 }
 
+compiler::RuntimeParameterBinding const &
+RunSession::parameter_binding(std::string const &component,
+                              std::string const &name) const {
+  return parameters_.parameter_binding(component, name);
+}
+
 void RunSession::validate() const {
   if (plan_.bound_nodes.empty()) {
     amrex::Abort("execution plan carries no bound nodes");

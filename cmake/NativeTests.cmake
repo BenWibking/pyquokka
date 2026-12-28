@@ -112,6 +112,8 @@ function(pyquokka_add_native_tests suffix core amrex_target)
     audit_unwritten_flux "produced non-finite flux")
   pyquokka_abort_test(abort-audit-unfilled-family ${runtime}
     audit_unfilled_family "produced non-finite flux")
+  pyquokka_abort_test(abort-family-parameter-tag-mismatch ${runtime}
+    family_parameter_tag_mismatch "family parameter tag or kind mismatch")
   pyquokka_abort_test(abort-audit-unwritten-source ${runtime}
     audit_unwritten_source "produced non-finite local source")
   pyquokka_abort_test(abort-audit-undeclared-flux-write ${runtime}

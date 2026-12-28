@@ -1,5 +1,5 @@
 // ABOUTME: Pressure-temperature equilibrium closure for a mixture of stiffened gases.
-// ABOUTME: The number of materials is set at run time; see ADR 0008.
+// ABOUTME: The number of materials is set at run time; see ADR 0009.
 #pragma once
 
 // Not a port: Quokka has no multi-material closure at the commit cited in

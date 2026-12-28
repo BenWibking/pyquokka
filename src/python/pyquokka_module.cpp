@@ -236,6 +236,12 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
                          pyquokka::compiler::layout_name(value.layout));
                    })
       .def_ro("components", &FieldSchema::components)
+      .def_ro("family", &FieldSchema::family)
+      .def_ro("member_components", &FieldSchema::member_components)
+      .def_ro("member_count", &FieldSchema::member_count)
+      .def_prop_ro("member_names", [](FieldSchema const &value) {
+        return vector_to_tuple(value.member_names);
+      })
       .def_prop_ro("scalar_type",
                    [](FieldSchema const &value) {
                      return std::string(
@@ -293,6 +299,7 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
               &TaskContract::requires_synchronized_hierarchy);
   nb::class_<ParameterPolicy>(module, "ParameterPolicy")
       .def_ro("kind", &ParameterPolicy::kind)
+      .def_ro("family", &ParameterPolicy::family)
       .def_prop_ro("default", [](ParameterPolicy const &value) {
         return value_to_python(value.default_value);
       })
@@ -425,6 +432,13 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
       .def_ro("component_offset",
               &pyquokka::compiler::StorageBinding::component_offset)
       .def_ro("components", &pyquokka::compiler::StorageBinding::components)
+      .def_ro("member_count", &pyquokka::compiler::StorageBinding::member_count)
+      .def_ro("member_components",
+              &pyquokka::compiler::StorageBinding::member_components)
+      .def_prop_ro("member_names",
+                   [](pyquokka::compiler::StorageBinding const &value) {
+                     return vector_to_tuple(value.member_names);
+                   })
       .def_ro("ghost_cells", &pyquokka::compiler::StorageBinding::ghost_cells)
       .def_prop_ro("ghost_axes",
                    [](pyquokka::compiler::StorageBinding const &value) {
@@ -466,6 +480,7 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
               &pyquokka::compiler::RuntimeParameterBinding::instance_id)
       .def_ro("name", &pyquokka::compiler::RuntimeParameterBinding::name)
       .def_ro("kind", &pyquokka::compiler::RuntimeParameterBinding::kind)
+      .def_ro("family", &pyquokka::compiler::RuntimeParameterBinding::family)
       .def_prop_ro(
           "value",
           [](pyquokka::compiler::RuntimeParameterBinding const &value) {

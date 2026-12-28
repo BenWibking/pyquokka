@@ -37,9 +37,25 @@ REPEATED_QUANTITY = "CellScratch quantities must have distinct types"
 FAMILY_OFFSET = (
     "read offset is outside the Stencil declared for this FamilyReadView"
 )
+FAMILY_GROWN_OFFSET = (
+    "read offset plus the GrownCell extent is outside the Stencil declared "
+    "for this FamilyReadView"
+)
 FAMILY_FACE_OFFSET = (
     "face-relative read offset is outside the Stencil declared for this "
     "FamilyReadView"
+)
+FAMILY_ALONG_AXIS = "FamilyReadView::along<A, offset> needs a simulated axis"
+FAMILY_TAG_INVALID = (
+    "Family tag must define a non-null, non-empty static constexpr char const* name"
+)
+FAMILY_SCRATCH_VIEW = (
+    "FamilyCellScratch::view<Q> needs a quantity stored in this scratch"
+)
+FAMILY_SCRATCH_REPEATED = "FamilyCellScratch quantities must have distinct types"
+DERIVE_FAMILY_RESULT = (
+    "derive_family_cells kernel must return amrex::GpuTuple of the scratch "
+    "quantities, in order"
 )
 FILL_RESULT = "fill_family_flux kernel must return FluxOf the member quantity"
 NO_MATCHING_INDEX = (
@@ -204,6 +220,42 @@ CASES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "CASE_FAMILY_OTHER_INDEX": (("at",), NO_MATCHING_STORE_DIAGNOSTICS),
     "CASE_FAMILY_PARAMETER_RAW_INDEX": (("FamilyIndex",), NO_MATCHING_INDEX),
     "CASE_CONSTRUCT_FAMILY_INDEX": (("FamilyIndex",), PRIVATE_CTOR_DIAGNOSTICS),
+    "CASE_CONSTRUCT_FAMILY": (("Family",), PRIVATE_CTOR_DIAGNOSTICS),
+    "CASE_CONSTRUCT_FAMILY_READ_VIEW": (
+        ("FamilyReadView",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_FAMILY_FLUX_VIEW": (
+        ("FamilyFaceFluxView",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_FAMILY_DIRECTIONAL_FLUX_VIEW": (
+        ("FamilyDirectionalFluxView",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_FAMILY_VALUES": (
+        ("FamilyValues",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_CONSTRUCT_FAMILY_CELL_SCRATCH": (
+        ("FamilyCellScratch",),
+        PRIVATE_CTOR_DIAGNOSTICS,
+    ),
+    "CASE_FAMILY_SCRATCH_VIEW_FROM_TEMPORARY": (
+        ("view",),
+        DELETED_DIAGNOSTICS,
+    ),
+    "CASE_FAMILY_SCRATCH_VIEW_MISSING": ((FAMILY_SCRATCH_VIEW,), ()),
+    "CASE_FAMILY_SCRATCH_REPEATED_QUANTITY": ((FAMILY_SCRATCH_REPEATED,), ()),
+    "CASE_FAMILY_GROWN_OVERREACH": ((FAMILY_GROWN_OFFSET,), ()),
+    "CASE_DERIVE_FAMILY_WRONG_RESULT": ((DERIVE_FAMILY_RESULT,), ()),
+    "CASE_FAMILY_TAG_NULL": ((FAMILY_TAG_INVALID,), ()),
+    "CASE_FAMILY_TAG_EMPTY": ((FAMILY_TAG_INVALID,), ()),
+    "CASE_FAMILY_PARAMETER_MUTABLE_AT": (
+        ("mutable_at",),
+        DELETED_DIAGNOSTICS,
+    ),
+    "CASE_FAMILY_ALONG_INACTIVE_AXIS": ((FAMILY_ALONG_AXIS,), ()),
     "CASE_FAMILY_STORE": (("store",), ("no member named", "has no member")),
     "CASE_FILL_WRONG_RESULT": ((FILL_RESULT,), ()),
 }

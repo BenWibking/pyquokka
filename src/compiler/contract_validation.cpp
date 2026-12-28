@@ -259,13 +259,67 @@ std::string semantic_type_id_from_resource(std::string resource) {
 
 namespace {
 
-// The member count of a family, and what sets it, for error messages.
+// The resolved member set of a family, and what sets it, for error messages.
 struct FamilyExtent {
   std::string source;
   int members = 0;
+  std::vector<std::string> names;
 };
 
-// The member count of each family for which the instance has parameter lists.
+// Validates and normalizes an ordered family mapping wire sequence:
+// `[[name, value], ...]` with non-empty unique string names and finite numeric
+// values normalized to double.
+std::pair<std::vector<std::string>, Value::Array>
+parse_family_mapping(Value const &value, std::string const &label) {
+  auto const *entries = std::get_if<Value::Array>(&value.storage);
+  if (entries == nullptr || entries->empty()) {
+    throw ContractFailure(label +
+                          " must be a non-empty ordered mapping from member "
+                          "name to finite real value");
+  }
+  std::vector<std::string> names;
+  names.reserve(entries->size());
+  Value::Array normalized;
+  normalized.reserve(entries->size());
+  std::set<std::string> seen;
+  for (auto const &entry : *entries) {
+    auto const *pair = std::get_if<Value::Array>(&entry.storage);
+    if (pair == nullptr || pair->size() != 2) {
+      throw ContractFailure(label +
+                            " must be a non-empty ordered mapping from member "
+                            "name to finite real value");
+    }
+    auto const *key = std::get_if<std::string>(&(*pair)[0].storage);
+    if (key == nullptr || key->empty()) {
+      throw ContractFailure(label + " member names must be non-empty strings");
+    }
+    if (!seen.insert(*key).second) {
+      throw ContractFailure(label + " contains duplicate member name '" + *key +
+                            "'");
+    }
+    double const numeric = common::require_real(
+        (*pair)[1], label + "['" + *key + "']",
+        [](std::string const &message) { throw ContractFailure(message); });
+    names.push_back(*key);
+    normalized.emplace_back(Value::Array{Value(*key), Value(numeric)});
+  }
+  return {std::move(names), std::move(normalized)};
+}
+
+std::string format_member_names(std::vector<std::string> const &names) {
+  std::string out = "[";
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    out += "'" + names[i] + "'";
+  }
+  out += "]";
+  return out;
+}
+
+// The resolved member set of each family for which the instance has resolved
+// family_real parameters. Call after resolve_families().
 std::map<std::string, FamilyExtent>
 family_extents(ComponentInstance const &instance) {
   std::map<std::string, FamilyExtent> extents;
@@ -274,35 +328,34 @@ family_extents(ComponentInstance const &instance) {
       continue;
     }
     auto const value = parameter_value(instance, name);
-    auto const *items = std::get_if<Value::Array>(&value.storage);
-    if (items == nullptr || items->empty()) {
-      throw ContractFailure(instance.instance_id + "." + name +
-                            " must be a non-empty list with one value per "
-                            "member of " +
-                            policy.family);
-    }
-    int const members = static_cast<int>(items->size());
-    auto const [found, inserted] =
-        extents.try_emplace(policy.family, FamilyExtent{name, members});
-    if (!inserted && found->second.members != members) {
+    auto [names, ignored] =
+        parse_family_mapping(value, instance.instance_id + "." + name);
+    int const members = static_cast<int>(names.size());
+    auto const found = extents.find(policy.family);
+    if (found == extents.end()) {
+      extents.emplace(policy.family,
+                      FamilyExtent{name, members, std::move(names)});
+    } else if (found->second.members != members ||
+               found->second.names != names) {
       throw ContractFailure(
-          instance.instance_id + " parameters disagree on the number of " +
-          policy.family + ": " + found->second.source + " has " +
-          std::to_string(found->second.members) + ", " + name + " has " +
-          std::to_string(members));
+          instance.instance_id + " parameters disagree on the members of " +
+          policy.family);
     }
   }
   return extents;
 }
 
-// Kernels take a member from one family view or list and use it to index
-// another, without a bounds check. So all that a Task uses of one family must
-// have the same count, including Fields that other components own (ADR 0008).
-// Call after every instance's families are resolved.
+// Kernels take a member from one family view or mapping and use it to index
+// another without a bounds check. So all that a Task uses of one family must
+// have the same member count and ordered member names, and no Task (including
+// untyped and diagnostic Tasks) may bind a family Field through a non-family
+// binding or bind a non-family Field as a family (ADR 0009 decision 6).
 void validate_family_uses(ComponentInstance const &instance,
                           TaskContract const &task,
                           std::map<std::string, FieldSchema> const &fields) {
   auto extents = family_extents(instance);
+
+  // Validate every declared family_use entry on the Task.
   for (auto const &use : task.family_uses) {
     auto const field = fields.find(use.field);
     if (field == fields.end()) {
@@ -310,48 +363,177 @@ void validate_family_uses(ComponentInstance const &instance,
                             " uses family field " + use.field +
                             ", which no component declares");
     }
+    if (field->second.family.empty()) {
+      throw ContractFailure("task " + task.id + " of " + instance.instance_id +
+                            " uses non-family field " + use.field +
+                            " as a family of " + use.family);
+    }
     if (field->second.family != use.family) {
       throw ContractFailure(
           "task " + task.id + " of " + instance.instance_id + " uses field " +
           use.field + " as a family of " + use.family +
-          ", but its owner declares " +
-          (field->second.family.empty() ? std::string("no family")
-                                        : "a family of " + field->second.family));
+          ", but its owner declares a family of " + field->second.family);
     }
-    int const members = field->second.components;
-    auto const [found, inserted] =
-        extents.try_emplace(use.family, FamilyExtent{use.field, members});
-    if (!inserted && found->second.members != members) {
+    if (use.member_components != field->second.member_components) {
+      throw ContractFailure(
+          "task " + task.id + " of " + instance.instance_id + " binds family "
+          "field " +
+          use.field + " with " + std::to_string(use.member_components) +
+          " components per member, but its owner declares " +
+          std::to_string(field->second.member_components));
+    }
+    int const members = field->second.member_count;
+    auto const &names = field->second.member_names;
+    auto const [found, inserted] = extents.try_emplace(
+        use.family, FamilyExtent{use.field, members, names});
+    if (!inserted &&
+        (found->second.members != members || found->second.names != names)) {
       throw ContractFailure(
           "task " + task.id + " of " + instance.instance_id +
-          " would mix different numbers of " + use.family + ": " +
+          " would mix different member sets of " + use.family + ": " +
           found->second.source + " has " +
-          std::to_string(found->second.members) + ", " + use.field + " has " +
-          std::to_string(members));
+          format_member_names(found->second.names) + ", " + use.field +
+          " has " + format_member_names(names));
     }
   }
+
+  // Reject binding any family Field through a non-family read/create/flux/
+  // source access (including untyped and diagnostic Tasks, even when
+  // N * member_components == Q::components).
+  auto const has_family_use = [&](std::string const &field_id,
+                                  std::string const &resolved_resource) {
+    return std::any_of(
+        task.family_uses.begin(), task.family_uses.end(),
+        [&](FamilyUseContract const &use) {
+          return use.field == field_id &&
+                 (use.resource.empty() || use.resource == resolved_resource);
+        });
+  };
+  auto const check_resources = [&](std::vector<std::string> const &resources,
+                                   char const *access_kind) {
+    for (auto const &raw : resources) {
+      auto const resolved = resolve_resource(instance, raw);
+      auto const field_id = semantic_type_id_from_resource(resolved);
+      auto const found = fields.find(field_id);
+      if (found != fields.end() && !found->second.family.empty() &&
+          !has_family_use(field_id, resolved)) {
+        throw ContractFailure(
+            "task " + task.id + " of " + instance.instance_id + " binds family "
+            "field " +
+            field_id + " (family " + found->second.family + ") through a "
+            "non-family " +
+            access_kind + " binding");
+      }
+    }
+  };
+  check_resources(task.reads, "read");
+  check_resources(task.creates, "create");
+  check_resources(task.flux_contributions, "flux");
+  check_resources(task.source_contributions, "source");
 }
 
 } // namespace
 
 void resolve_families(ComponentInstance &instance) {
-  auto const extents = family_extents(instance);
+  // Check family parameter policy invariants first (e.g. non-steerable).
+  std::set<std::string> referenced_families;
+  for (auto const &[name, policy] : instance.contract.parameters) {
+    bool const is_family_kind = policy.kind == "family_real";
+    if (is_family_kind && policy.family.empty()) {
+      throw ContractFailure(instance.instance_id + "." + name +
+                            " has kind family_real without a family tag");
+    }
+    if (!policy.family.empty() && !is_family_kind) {
+      throw ContractFailure(instance.instance_id + "." + name +
+                            " declares family " + policy.family +
+                            " with unsupported kind " + policy.kind);
+    }
+    if (is_family_kind) {
+      if (policy.mutable_at) {
+        throw ContractFailure(instance.instance_id + "." + name +
+                              " is a family parameter and cannot be steered");
+      }
+      referenced_families.insert(policy.family);
+    }
+  }
+  for (auto const &field : instance.contract.fields) {
+    if (!field.family.empty()) {
+      referenced_families.insert(field.family);
+    }
+  }
+
+  // Resolve each family tag independently within this component instance.
+  std::map<std::string, FamilyExtent> resolved;
+  for (auto const &family : referenced_families) {
+    std::optional<FamilyExtent> extent;
+    std::vector<std::string> omitted;
+    for (auto const &[name, policy] : instance.contract.parameters) {
+      if (policy.family != family) {
+        continue;
+      }
+      auto supplied = instance.supplied_parameters.find(name);
+      if (supplied == instance.supplied_parameters.end()) {
+        omitted.push_back(name);
+        continue;
+      }
+      auto [names, normalized] = parse_family_mapping(
+          supplied->second, instance.instance_id + "." + name);
+      int const members = static_cast<int>(names.size());
+      if (!extent) {
+        extent = FamilyExtent{name, members, names};
+      } else if (extent->members != members || extent->names != names) {
+        throw ContractFailure(
+            instance.instance_id + " parameters disagree on the members of " +
+            family + ": " + extent->source + " has " +
+            format_member_names(extent->names) + ", " + name + " has " +
+            format_member_names(names));
+      }
+      supplied->second = Value(std::move(normalized));
+    }
+    if (!extent) {
+      throw ContractFailure(
+          instance.instance_id + " must supply at least one per-member "
+          "mapping for family " +
+          family);
+    }
+    // Materialize omitted sibling parameters by broadcasting their scalar
+    // default across the resolved ordered member names.
+    for (auto const &name : omitted) {
+      auto const &policy = instance.contract.parameters.at(name);
+      double const default_real = common::require_real(
+          policy.default_value,
+          instance.instance_id + "." + name + " default value",
+          [](std::string const &message) { throw ContractFailure(message); });
+      Value::Array materialized;
+      materialized.reserve(extent->names.size());
+      for (auto const &member_name : extent->names) {
+        materialized.emplace_back(
+            Value::Array{Value(member_name), Value(default_real)});
+      }
+      instance.supplied_parameters[name] = Value(std::move(materialized));
+    }
+    resolved.emplace(family, std::move(*extent));
+  }
+
   for (auto &field : instance.contract.fields) {
     if (field.family.empty()) {
       continue;
     }
-    auto const extent = extents.find(field.family);
-    if (extent == extents.end()) {
-      throw ContractFailure("field " + field.semantic_type_id +
-                            " has no parameter that sets the number of " +
-                            field.family);
+    auto const &extent = resolved.at(field.family);
+    int const per_member =
+        field.member_components > 0 ? field.member_components : field.components;
+    if (per_member <= 0) {
+      throw ContractFailure("family field " + field.semantic_type_id +
+                            " must have a positive per-member component count");
     }
-    field.components = extent->second.members;
-    for (auto &semantic : instance.contract.semantic_types) {
-      if (semantic.id == field.semantic_type_id) {
-        semantic.shape = {extent->second.members};
-      }
+    if (extent.members > std::numeric_limits<int>::max() / per_member) {
+      throw ContractFailure("family field " + field.semantic_type_id +
+                            " exceeds component count limit");
     }
+    field.member_components = per_member;
+    field.member_count = extent.members;
+    field.member_names = extent.names;
+    field.components = extent.members * per_member;
   }
 }
 
@@ -373,7 +555,8 @@ void resolve_interpolation(ComponentInstance &instance) {
     if (carrier == fields.end()) {
       fail("the component does not declare that field");
     }
-    if (field.components != 1 || !carrier->interpolation_carrier.empty()) {
+    if (field.components != 1 || !field.family.empty() ||
+        !carrier->interpolation_carrier.empty()) {
       fail("it must be scalar, and the carrier interpolated as it is");
     }
     auto const policy =
@@ -384,22 +567,36 @@ void resolve_interpolation(ComponentInstance &instance) {
     if (policy->second.mutable_at) {
       fail("parameter " + field.interpolation_coefficient + " is steerable");
     }
+    if (policy->second.family != carrier->family) {
+      fail("parameter " + field.interpolation_coefficient +
+           " does not match the carrier's family");
+    }
     auto const value = parameter_value(instance, policy->first);
-    Value::Array items;
-    if (auto const *list = std::get_if<Value::Array>(&value.storage)) {
-      items = *list;
-    } else {
-      items.push_back(value);
-    }
     field.interpolation_coefficients.clear();
-    for (auto const &item : items) {
+    if (policy->second.kind == "family_real") {
+      auto const [names, normalized] =
+          parse_family_mapping(value, "parameter " + field.interpolation_coefficient);
+      (void)names;
+      for (auto const &entry : normalized) {
+        auto const &pair = std::get<Value::Array>(entry.storage);
+        field.interpolation_coefficients.push_back(
+            std::get<double>(pair[1].storage));
+      }
+    } else if (auto const *list = std::get_if<Value::Array>(&value.storage)) {
+      for (auto const &item : *list) {
+        field.interpolation_coefficients.push_back(common::require_real(
+            item, "parameter " + field.interpolation_coefficient, fail));
+      }
+    } else {
       field.interpolation_coefficients.push_back(common::require_real(
-          item, "parameter " + field.interpolation_coefficient, fail));
+          value, "parameter " + field.interpolation_coefficient, fail));
     }
-    if (static_cast<int>(items.size()) != carrier->components) {
+    if (static_cast<int>(field.interpolation_coefficients.size()) !=
+        carrier->components) {
       fail("parameter " + field.interpolation_coefficient + " has " +
-           std::to_string(items.size()) + " values for " +
-           std::to_string(carrier->components) + " carrier components");
+           std::to_string(field.interpolation_coefficients.size()) +
+           " values for " + std::to_string(carrier->components) +
+           " carrier components");
     }
   }
 }

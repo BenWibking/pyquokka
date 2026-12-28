@@ -67,8 +67,12 @@ struct MixtureParameters {
 // material's energy offset.
 struct VelocityTag {};
 struct ThermalEnergyTag {};
+struct LowPartialDensityTag {};
+struct HighPartialDensityTag {};
 using Velocity = pyquokka::Vec3Quantity<VelocityTag>;
 using ThermalEnergy = pyquokka::Quantity<ThermalEnergyTag>;
+using LowPartialDensity = pyquokka::Quantity<LowPartialDensityTag>;
+using HighPartialDensity = pyquokka::Quantity<HighPartialDensityTag>;
 
 struct Sum {
   amrex::Real value = 0.0;
@@ -148,12 +152,13 @@ amrex::Real dt_constraint(TaskContext const &context,
     amrex::Abort("material mixture requires 0 < cfl <= 1 / dimension");
   }
   amrex::Real minimum_spacing = std::numeric_limits<amrex::Real>::infinity();
-  for (int direction = 0; direction < AMREX_SPACEDIM; ++direction) {
-    if (context.periodic[direction] == 0) {
+  pyquokka::for_each_axis([&](auto axis_tag) {
+    constexpr Axis A = axis_tag.value;
+    if (context.periodic.along<A>() == 0) {
       amrex::Abort("material mixture requires periodic boundaries");
     }
-    minimum_spacing = amrex::min(minimum_spacing, context.dx[direction]);
-  }
+    minimum_spacing = amrex::min(minimum_spacing, context.dx.along<A>());
+  });
   amrex::Real const maximum_signal =
       pyquokka::reduce_cells<amrex::ReduceOpMax>(
           views.total_energy,
@@ -194,8 +199,8 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
               pyquokka::GrownCell<mixture_stencil> cell) noexcept {
             return velocity_and_thermal_energy(views, energy_offset, cell);
           });
-  auto const velocity = scratch.view<0>();
-  auto const thermal_energy = scratch.view<1>();
+  auto const velocity = scratch.view<Velocity>();
+  auto const thermal_energy = scratch.view<ThermalEnergy>();
 
   // Set by any face whose state leaves the EOS domain. for_each_face runs its
   // kernel in a noexcept lambda, so the abort has to wait until the loop ends.
@@ -207,6 +212,31 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
     auto const partial_flux = fluxes.partial_density.axis<A>();
     auto const momentum_flux = fluxes.momentum.axis<A>();
     auto const energy_flux = fluxes.total_energy.axis<A>();
+
+    // Reconstruct each material's partial density once per cell along axis A.
+    constexpr auto reach = pyquokka::plugin::axis_stencil(A, 1);
+    auto const partial_edges = pyquokka::derive_family_cells<
+        reach, LowPartialDensity, HighPartialDensity>(
+        partial_density,
+        [=] AMREX_GPU_DEVICE(pyquokka::GrownCell<reach> cell,
+                             MaterialIndex k) noexcept {
+          amrex::Real const minus =
+              partial_density.along<A, -1>(cell, k).raw();
+          amrex::Real const center =
+              partial_density.along<A, 0>(cell, k).raw();
+          amrex::Real const plus =
+              partial_density.along<A, 1>(cell, k).raw();
+          amrex::Real const half_slope =
+              0.5 * pyquokka::hydro::plm_slope(plus - center, center - minus);
+          return amrex::makeTuple(
+              pyquokka::QuantityAccess::make<LowPartialDensity>(center -
+                                                                half_slope),
+              pyquokka::QuantityAccess::make<HighPartialDensity>(center +
+                                                                 half_slope));
+        });
+    auto const low_partial = partial_edges.template view<LowPartialDensity>();
+    auto const high_partial = partial_edges.template view<HighPartialDensity>();
+
     pyquokka::for_each_face(
         energy_flux, [=] AMREX_GPU_DEVICE(pyquokka::LoopFace<A> face) noexcept {
           // PLM value at this face from the cell on side `s` (-1: the cell
@@ -218,14 +248,10 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
                                                            center - minus);
           };
           auto const partial_below = [&](MaterialIndex k) noexcept {
-            return plm(partial_density.neighbor<-2>(face, k).raw(),
-                       partial_density.neighbor<-1>(face, k).raw(),
-                       partial_density.neighbor<0>(face, k).raw(), -1);
+            return high_partial.template neighbor<-1>(face, k).raw();
           };
           auto const partial_above = [&](MaterialIndex k) noexcept {
-            return plm(partial_density.neighbor<-1>(face, k).raw(),
-                       partial_density.neighbor<0>(face, k).raw(),
-                       partial_density.neighbor<1>(face, k).raw(), +1);
+            return low_partial.template neighbor<0>(face, k).raw();
           };
           auto const v0 = velocity.neighbor<-2>(face);
           auto const v1 = velocity.neighbor<-1>(face);
@@ -272,15 +298,16 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
                 pyquokka::hydro::squared_norm(state->velocity);
           }
 
-          constexpr int normal = static_cast<int>(A);
-          auto const flux = pyquokka::hydro::llf_flux(left, right, normal);
-          amrex::Real const speed =
-              pyquokka::hydro::llf_speed(left, right, normal);
+          auto const flux = pyquokka::hydro::llf_flux<A>(left, right);
+          amrex::Real const speed = pyquokka::hydro::llf_speed<A>(left, right);
+          amrex::Real const vn_left =
+              pyquokka::component_along<A>(left.velocity);
+          amrex::Real const vn_right =
+              pyquokka::component_along<A>(right.velocity);
           auto const mass_flux = [&](MaterialIndex k) noexcept {
             amrex::Real const below = partial_below(k);
             amrex::Real const above = partial_above(k);
-            return 0.5 * (below * left.velocity[normal] +
-                          above * right.velocity[normal]) -
+            return 0.5 * (below * vn_left + above * vn_right) -
                    0.5 * speed * (above - below);
           };
           pyquokka::fill_family_flux(
@@ -306,9 +333,10 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
 }
 
 // Compressible Euler equations for N stiffened gases that share one velocity,
-// pressure and temperature in each cell. N is the length of the per-material
-// parameter lists. The evolved Fields are the N partial densities, total
-// momentum and total energy; bulk density is always their sum.
+// pressure and temperature in each cell. N and the material names come from the
+// per-material parameter mappings in the case file (ADR 0009). The evolved
+// Fields are the N partial densities, total momentum and total energy; bulk
+// density is always their sum.
 //
 // Guarantees
 // - Each material's mass, momentum and total energy are conserved to roundoff.
