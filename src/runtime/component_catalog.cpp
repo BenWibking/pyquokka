@@ -43,6 +43,8 @@ std::string parameter_kind_name(plugin::ParameterKind kind) {
     return "real";
   case plugin::ParameterKind::real_vector:
     return "real_vector";
+  case plugin::ParameterKind::family_real:
+    return "family_real";
   case plugin::ParameterKind::semantic_type:
     return "semantic_type";
   }
@@ -63,6 +65,8 @@ compiler::Value parameter_default(plugin::Parameter const &value) {
     }
     return result;
   }
+  case plugin::ParameterKind::family_real:
+    return value.default_real();
   case plugin::ParameterKind::semantic_type:
     return value.default_semantic_type().empty()
                ? compiler::Value(nullptr)
@@ -112,6 +116,10 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
                              semantic.evolution_value(),
                              field.checkpoint_policy_value(),
                              field.amr_policy_value(),
+                             field.family(),
+                             field.family().empty() ? 0 : field.components(),
+                             0,
+                             {},
                              field.interpolation_carrier(),
                              field.interpolation_coefficient(),
                              {}});
@@ -130,6 +138,12 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
     for (auto const &entry : task.read_stencils()) {
       read_stencils.push_back({entry.resource, entry.stencil});
     }
+    std::vector<compiler::FamilyUseContract> family_uses;
+    family_uses.reserve(task.family_uses().size());
+    for (auto const &use : task.family_uses()) {
+      family_uses.push_back(
+          {use.field, use.family, use.member_components, use.resource});
+    }
     result.tasks.push_back({task.id(), task.reads_list(),
                             std::move(read_stencils), task.creates_list(),
                             task.flux_contributions_list(),
@@ -137,7 +151,8 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
                             task.footprint_lower(), task.footprint_upper(),
                             scope_name(task.scope_value()),
                             task.integration_form(),
-                            task.requires_synchronized_hierarchy_value()});
+                            task.requires_synchronized_hierarchy_value(),
+                            std::move(family_uses)});
   }
   for (auto const &parameter : component.parameters()) {
     result.parameters.emplace(
@@ -147,7 +162,8 @@ compiler::ComponentContract build_contract(plugin::Component const &component) {
             parameter_default(parameter),
             parameter.mutable_at_value().empty()
                 ? std::nullopt
-                : std::optional<std::string>(parameter.mutable_at_value())});
+                : std::optional<std::string>(parameter.mutable_at_value()),
+            parameter.family()});
   }
   for (auto const &exposed : component.exposed_fields()) {
     result.exposed_fields.emplace(exposed.name, exposed.semantic_type_id);

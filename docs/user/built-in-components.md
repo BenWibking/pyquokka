@@ -71,6 +71,61 @@ Transport Fluxes for mass, momentum, and total energy.
   [`examples/hydro_richtmeyer_meshkov.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/hydro_richtmeyer_meshkov.py)
   (2D). Recommended with `org.pyquokka.integrator:ssprk2`.
 
+---
+
+### `org.pyquokka.hydro.material:stiffened_gas`
+
+Euler hydrodynamics for any number (`N >= 1`) of stiffened gases that share one
+velocity, pressure and temperature in each cell. Single-material stiffened-gas
+hydro is the `N = 1` case. The materials, their names, and their count come from
+the per-material parameter mappings in the case file; changing them needs no
+rebuild.
+
+It uses the general-EOS HLLC flux, which keeps contacts and shear layers at rest
+sharp. `org.pyquokka.hydro.material:stiffened_gas_llf` is the same operator with
+the more diffusive local Lax-Friedrichs (LLF) flux as a fallback.
+
+```python
+hydro = simulation.add(
+    "org.pyquokka.hydro.material:stiffened_gas",
+    gamma={"gas": 1.4, "water": 4.4},
+    stiffening_pressure={"gas": 0.0, "water": 6.0},
+    energy_offset={"gas": 0.0, "water": -20.0},
+    specific_heat={"gas": 2.0, "water": 0.7},
+)
+```
+
+- **Supported dimensions:** 1D, 2D (periodic CPU).
+- **Stencil footprint:** `[-2, 2]` (2 ghost cells).
+- **Exposed Fields:** `.partial_densities` (a family Field with one scalar
+  member per material, in mapping key order: mass of that material per total
+  cell volume), `.momentum` and `.total_energy`. There is no separate bulk
+  density; it is the sum. In Python callbacks, `block.array` keeps shape
+  `(*spatial, N)` even for `N = 1`, and `block.member(name)` selects a material
+  by name (`block.member_names` lists them in order).
+- **Parameters:** `gamma`, `stiffening_pressure`, `energy_offset` and
+  `specific_heat` are non-empty ordered mappings with identical ordered keys and
+  are not steerable; at least one must be supplied, and omitted siblings
+  broadcast their scalar defaults (`5/3`, `0.0`, `0.0`, `1.0`).
+  `specific_heat` (at constant volume, positive) sets how materials share heat.
+  `cfl` must lie in `(0, 1 / dimension]` and is steerable at `AFTER_COARSE_STEP`.
+- **Valid states:** every partial density is non-negative, their sum is
+  positive, and the thermal energy per volume exceeds the smallest
+  `stiffening_pressure` among the materials present. Anything else stops the
+  run; nothing is floored.
+- **Guarantees:** each material's mass is conserved to roundoff, and a contact
+  between two materials at equal pressure, temperature and velocity stays so to
+  roundoff (bit for bit at rest on one grid with HLLC).
+- **Current limitations:** Periodic boundaries only. HLLC adds less dissipation
+  than LLF, so strong shocks and rarefactions into near-vacuum can leave the EOS
+  domain without first-order fallback, and grid-aligned shocks can grow
+  carbuncles in 2D; `_llf` smears contacts, even at rest. Materials in one cell
+  share a temperature at once, so a moving contact between materials at
+  different temperatures is heated artificially; a pure cell of a stiff material
+  beside a softer one can leave the valid domain; and where three or more
+  materials meet, pressure is uniform only to truncation error. A checkpoint can
+  be restarted only with the same materials in the same order.
+
 ## Time integrators
 
 Both stock integrators advance any compatible set of Method-of-Lines physics

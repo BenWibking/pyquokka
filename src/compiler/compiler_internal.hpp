@@ -40,8 +40,12 @@ std::string resolve_resource(ComponentInstance const &instance,
                              std::string const &resource);
 std::string semantic_type_id_from_resource(std::string resource);
 
+// Sets each family Field's component count, and its Semantic Type's shape, to
+// the common length of that family's parameter lists.
+void resolve_families(ComponentInstance &instance);
+
 // Checks each Field interpolated relative to a carrier and reads its
-// coefficients from the instance's parameters.
+// coefficients from the instance's parameters. Call after resolve_families.
 void resolve_interpolation(ComponentInstance &instance);
 
 ValidatedContracts validate_contracts(CompileInput const &input);

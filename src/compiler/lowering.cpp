@@ -199,7 +199,8 @@ plan_storage(std::vector<ComponentInstance> const &instances,
             : std::string(centering_name(field.layout)) + "_" +
                   persistence_name(field.persistence),
         offset, field.components, footprint, reason, std::move(ghost_axes),
-        field.interpolation_carrier, field.interpolation_coefficients});
+        field.interpolation_carrier, field.interpolation_coefficients,
+        field.member_count, field.member_components, field.member_names});
   }
   return result;
 }

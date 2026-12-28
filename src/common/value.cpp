@@ -422,6 +422,30 @@ bool value_matches_kind(Value const &value, std::string_view kind) {
     return items != nullptr &&
            std::all_of(items->begin(), items->end(), is_finite_numeric);
   }
+  if (kind == "family_real") {
+    auto const *entries = std::get_if<Value::Array>(&value.storage);
+    if (entries == nullptr || entries->empty()) {
+      return false;
+    }
+    std::vector<std::string_view> seen;
+    seen.reserve(entries->size());
+    for (auto const &entry : *entries) {
+      auto const *pair = std::get_if<Value::Array>(&entry.storage);
+      if (pair == nullptr || pair->size() != 2) {
+        return false;
+      }
+      auto const *key = std::get_if<std::string>(&(*pair)[0].storage);
+      if (key == nullptr || key->empty() || !is_finite_numeric((*pair)[1])) {
+        return false;
+      }
+      if (std::find(seen.begin(), seen.end(), std::string_view(*key)) !=
+          seen.end()) {
+        return false;
+      }
+      seen.push_back(*key);
+    }
+    return true;
+  }
   if (kind == "semantic_type") {
     return std::holds_alternative<std::string>(value.storage);
   }
