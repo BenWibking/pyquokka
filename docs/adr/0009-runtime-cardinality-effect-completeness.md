@@ -6,10 +6,10 @@ Accepted (implementation lands with multi-material hydro). Per
 [ADR 0003](0003-stronger-physics-contracts.md) and `AGENTS.md`, the
 implementation lands with its first physics consumer: the multi-material hydro
 operator on branch `feat/material-families`, where the case file chooses the
-materials and their count `N`. The C++ names below match that branch; the
-named-member parameter, separated member-count tracking, ADR 0007 view parity,
-and Python view updates (decisions 1, 2, 6, and 7) land on that branch before
-it merges. Passive scalars and multi-group radiation come later.
+materials and their count `N`. The C++ names below match that branch; the named-member parameter, separated
+member-count tracking, ADR 0007 view parity, family scratch derivation, and
+Python view updates (decisions 1, 2, 5, 6, and 7) land on that branch before it
+merges. Passive scalars and multi-group radiation come later.
 
 ## Context
 
@@ -138,14 +138,28 @@ resource binding already carry a Field's component count as a run-time integer.
      compiler's family model or plan schema.
 2. **Opaque member tokens and ADR 0007 view parity.** `FamilyIndex<Tag>` and
    the family handle `Family<Tag>` (obtained via `.members()` on a family view
-   or per-member parameter) have no public constructors and no integer
-   arithmetic, like `LoopCell` and `LoopFace<A>` in
+   or looked-up per-member parameter view) have no public constructors and no
+   integer arithmetic, like `LoopCell` and `LoopFace<A>` in
    [ADR 0007](0007-bounded-loop-combinators.md) and in line with
-   [ADR 0008](0008-no-positional-indexing-in-user-code.md). Family views and
-   per-member parameters accept only a `FamilyIndex` with their own tag, never
-   an `int`. `FamilyReadView` mirrors `CellReadView`'s statically checked
-   stencil accessors (`at`, `along<A, n>`, `neighbor`) with a `FamilyIndex<Tag>`
-   argument and participates in `TypedTaskBuilder`'s matching valid-box check.
+   [ADR 0008](0008-no-positional-indexing-in-user-code.md). Like ADR 0007
+   decision 6, family views (`FamilyReadView`, `FamilyFaceFluxView`, and
+   directional family flux views) and looked-up per-member parameter views also
+   have private constructors accessible only through `detail::ViewAccess` and
+   `ParameterLookup`, so a plugin cannot wrap arbitrary storage or forge a
+   `Family<Tag>` with a mismatched `N` to bypass decision 6. Family views and
+   looked-up per-member parameter views accept only a `FamilyIndex` with their
+   own tag, never an `int`. `FamilyReadView` mirrors `CellReadView`'s statically
+   checked stencil accessors (`at`, `along<A, n>`, `neighbor`) with a
+   `FamilyIndex<Tag>` argument, and both `FamilyReadView` and family flux views
+   participate in `TypedTaskBuilder`'s matching valid-box check so a
+   `LoopFace<A>` from `for_each_face` is guaranteed in-bounds for
+   `fill_family_flux`. The ADR 0007 bounded loop combinators also accept family
+   views as their box anchor: `for_each_cell`, `reduce_cells`, and
+   `derive_cells<G, Q...>` accept `FamilyReadView` (producing fixed-arity
+   `CellScratch<G, Q...>`; see decision 5 for per-member scratch via
+   `derive_family_cells`), and `for_each_face` accepts `FamilyFaceFluxView`, so
+   a Task with only family Fields does not need a non-family view to drive
+   loops.
 3. **Total fill for outputs.** Family flux and rate views have no public
    `store`. `fill_family_flux(view, face, fn)` owns the loop over members, and
    `fn` must return `FluxOf<Q>` for each one. A matching `fill_family_rate` for
@@ -165,10 +179,30 @@ resource binding already carry a Field's component count as a run-time integer.
      starts from zero returns zero for the stiffening pressures 6 and 11.
    - Because the order is fixed, results do not depend on box layout or rank
      count. Reordering members in the case file changes sums at roundoff.
-5. **No per-cell array of length `N`.** The library offers neither
-   `N`-sized local storage nor `N`-sized scratch, so there is no compiled-in
-   maximum. The mixture solve does not need one: its unknowns are `P` and `T`,
-   and the material terms are recomputed inside `fold_family`.
+5. **No per-cell stack array of length `N`; dynamic family scratch via
+   `derive_family_cells`.** The library offers no per-cell local array of length
+   `N`, so there is no compiled-in maximum. For per-member derived values that
+   should be computed once per cell rather than recomputed at every face (such
+   as PLM/PPM edge states of `partial_density`, mirroring
+   [ADR 0007](0007-bounded-loop-combinators.md) decision 9, or expensive
+   per-member EOS terms), `derive_family_cells<G, Q...>(anchor, fn)` allocates
+   plugin-private `FamilyCellScratch<G, Tag, Q...>` backed by an
+   `amrex::FArrayBox` sized dynamically at run time to `N` members per distinct
+   quantity `Q` (quantity-major, member-major within each quantity) on
+   `anchor`'s update box grown by `G`. `anchor` is a
+   `FamilyReadView<AnchorT, Tag, S>` supplying both the update box and the
+   family's runtime `N`. `derive_family_cells` owns both loops (cells and
+   members), calling `fn(GrownCell<G>, FamilyIndex<Tag>)` once for every cell
+   and member and storing the returned `amrex::GpuTuple<Q...>` (or bare `Q` for
+   a single quantity) directly into the `FArrayBox`, so no cell or member is
+   left unset and no per-cell array of length `N` is needed. Like `CellScratch`
+   (ADR 0007 decision 5), `FamilyCellScratch` is move-only, has no public
+   constructor, forbids duplicate quantity types and positional lookup, deletes
+   `view<Q>()` on temporaries, and hands out `FamilyReadView<Q, Tag, G>` via
+   `view<Q>()` checked under ADR 0005 and ADR 0007 stencil rules. Coupled
+   mixture unknowns (`P`, `T`, sound speed, velocity) still use fixed-arity
+   `derive_cells`, and a subsequent `derive_family_cells` pass can read both
+   `CellScratch` and input family views.
 6. **One member set per tag in a Task.** All read views, output views and
    per-member parameters that a Task binds with the same tag must have the same
    resolved `member_count` and ordered member names.
@@ -240,9 +274,14 @@ pyquokka::fill_family_flux(
 
 ## Consequences
 
-- Within a fill or a fold, a kernel cannot skip a member, or use a raw integer
-  or another family's index. It cannot run past the end of a view or per-member
-  parameter either, because plan validation enforces decision 6.
+- Within a fill, fold, or `derive_family_cells`, a kernel cannot skip a member,
+  or use a raw integer or another family's index. It cannot run past the end of
+  a view or per-member parameter either, because plan validation enforces
+  decision 6.
+- Like `CellScratch` (ADR 0007), `FamilyCellScratch` lives for one callback
+  invocation on one box, is plugin-private (invisible to the `ExecutionPlan`),
+  and is not poisoned by contract auditing; its values are checked for
+  finiteness where they reach a declared output.
 - **Not covered at compile time:** a kernel that never calls the fill at all
   still compiles, and leaves zero flux. The contract audit catches that. A
   member kernel that returns a wrong value, such as zero, is a physics error
@@ -258,11 +297,11 @@ pyquokka::fill_family_flux(
   with its consumer.
 - The first consumer (multi-material hydro) uses only scalar family members
   (`Q::components == 1`), so v1 C++ family views (`FamilyReadView`,
-  `FamilyFaceFluxView`) enforce `Q::components == 1`. Because the compiler and
-  Execution Plan already track `member_count` separately from
-  `member_components`, future PRs can add vector-per-member family views (such
-  as 3-vector fluxes per group in multi-group radiation) without redesigning
-  plan serialization or Task validation.
+  `FamilyFaceFluxView`) and `FamilyCellScratch` enforce `Q::components == 1`.
+  Because the compiler and Execution Plan already track `member_count`
+  separately from `member_components`, future PRs can add vector-per-member
+  family views (such as 3-vector fluxes per group in multi-group radiation)
+  without redesigning plan serialization or Task validation.
 - The change touches public headers under `include/pyquokka/` (adding
   `include/pyquokka/family.hpp` and updating `pyquokka/source/v1/`, changing
   the build identity) and records `member_count`, `member_components`, and
@@ -287,9 +326,14 @@ pyquokka::fill_family_flux(
   unchanged to roundoff; transpose symmetry; bit-identical results for different
   box layouts and with auditing on.
 - **Compile-fail tests:** raw `int` indexing, a `FamilyIndex` from another
-  family, constructing a `FamilyIndex` or `Family`, direct `store` on a family
-  view, calling `mutable_at` on a `FamilyRealParameter`, and a fill kernel with
-  the wrong return type.
+  family, constructing a `FamilyIndex`, `Family`, `FamilyCellScratch`, family
+  view (`FamilyReadView`, `FamilyFaceFluxView`, or directional family flux
+  view), or looked-up per-member parameter view directly, taking `view<Q>()`
+  from a temporary `FamilyCellScratch`, duplicate or absent quantity types in
+  `FamilyCellScratch`, direct `store` on a family view, calling `mutable_at` on
+  a `FamilyRealParameter`, an out-of-stencil `GrownCell<G>` read inside
+  `derive_family_cells`, and a fill or `derive_family_cells` kernel with the
+  wrong return type.
 - **Contract errors and defaults:** non-mapping values (scalars or lists,
   including lists shaped like the Python-to-C++ wire encoding), empty mappings,
   invalid (non-string or empty) keys rejected on the Python side without
@@ -331,8 +375,8 @@ pyquokka::fill_family_flux(
   values returns the smallest value, not zero.
 - **Audit test:** a Task that never fills its family flux aborts under auditing.
 - **Overhead:** extend `tests/cpp/zero_overhead_kernel.cpp` to compare
-  `fill_family_flux` and `fold_family` with hand-written loops, per innermost
-  loop.
+  `fill_family_flux`, `fold_family`, and `derive_family_cells` with
+  hand-written loops, per innermost loop.
 
 ## Deferred extensions
 
