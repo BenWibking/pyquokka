@@ -81,25 +81,39 @@ resource binding already carry a Field's component count as a run-time integer.
    - The ordered keys of those mappings define both the member names and the
      member count `N`. There is no separate count or separate names list that
      could disagree with the parameters.
-   - Non-mapping values (such as scalars or lists), empty mappings, invalid
-     (non-string or empty) member names, invalid values (`bool`, non-numeric,
-     or non-finite reals), or supplied per-member mappings of one family whose
-     ordered key sequences differ (in length, names, or order — including
-     partial subsets of keys) are contract errors raised before the run starts.
-   - **Defaults and omission (per family tag):** within each family tag
-     independently, at least one per-member parameter must be supplied as a
-     mapping to establish the ordered member names and `N` (omitting every
-     per-member parameter of a family is a contract error rather than inventing
-     a synthetic member name). Any other omitted `FamilyRealParameter<Tag>` of
-     that same tag broadcasts its declared scalar default across the resolved
-     ordered member names.
+   - Non-mapping values (such as scalars or lists — including lists shaped like
+     the internal Python-to-C++ wire encoding), empty mappings, invalid
+     (non-string or empty) member names, duplicate member names, invalid values
+     (`bool`, non-numeric, or non-finite reals), or supplied per-member
+     mappings of one family whose ordered key sequences differ (in length,
+     names, or order — including partial subsets of keys) are contract errors
+     raised before the run starts.
+   - **Defaults and omission (per component instance and family tag):** within
+     each component instance and family tag independently, when the component
+     owns a family Field of that tag or declares any
+     `FamilyRealParameter<Tag>`, at least one per-member parameter of that tag
+     must be supplied as a mapping to establish the ordered member names and
+     `N` (omitting every per-member parameter of a family is a contract error
+     rather than inventing a synthetic member name). Any other omitted
+     `FamilyRealParameter<Tag>` of that same component instance and tag
+     broadcasts its declared scalar default across the resolved ordered member
+     names, and is materialized as that ordered per-member sequence in
+     canonical `RuntimeParameterBinding` (and `ResolvedPlan::components`)
+     serialization so `ParameterStore` sees `N` entries and omitting a sibling
+     parameter with default `d` produces the same `ExecutionPlan` and
+     `plan_hash` as supplying `{name: d, ...}` explicitly.
    - **Order-preserving Python-to-C++ transport and plan serialization.**
      Because `Value::Object` is a key-sorted `std::map` and canonical JSON
      sorts object keys, `GraphCompiler` validates on the Python side that every
-     key in a per-member mapping is a non-empty `str` (without coercing keys
-     via `str(...)`) and passes entries to C++ in an order-preserving sequence
-     (rather than a `Value::Object`) so insertion order survives into compiler
-     validation and canonical `RuntimeParameterBinding` serialization.
+     supplied per-member parameter value is a `Mapping` (so a raw list matching
+     the wire format cannot slip past C++ validation) and that every key is a
+     non-empty `str` (without coercing keys via `str(...)`), then passes
+     entries to C++ in an order-preserving sequence (rather than a
+     `Value::Object`) so insertion order survives into compiler validation and
+     canonical `RuntimeParameterBinding` serialization. C++ compiler validation
+     independently rejects non-string, empty, or duplicate member names in that
+     sequence so direct native C++ callers of `compile(...)` observe the same
+     contract and `block.member(name)` keys remain unique.
    - Per-member parameters cannot be steered, because that could change the
      member set or count. `FamilyRealParameter` deletes `mutable_at` at compile
      time, and compiler contract validation rejects any family parameter with a
@@ -121,20 +135,25 @@ resource binding already carry a Field's component count as a run-time integer.
      vector-per-member C++ family views (such as 3-vector fluxes per group in
      multi-group radiation) land with their first consumer without changing the
      compiler's family model or plan schema.
-2. **Opaque member tokens.** `FamilyIndex<Tag>` has no public constructor and no
-   integer arithmetic, like `LoopCell` and `LoopFace<A>` in
+2. **Opaque member tokens and ADR 0007 view parity.** `FamilyIndex<Tag>` and
+   the family handle `Family<Tag>` (obtained via `.members()` on a family view
+   or per-member parameter) have no public constructors and no integer
+   arithmetic, like `LoopCell` and `LoopFace<A>` in
    [ADR 0007](0007-bounded-loop-combinators.md) and in line with
    [ADR 0008](0008-no-positional-indexing-in-user-code.md). Family views and
    per-member parameters accept only a `FamilyIndex` with their own tag, never
-   an `int`.
+   an `int`. `FamilyReadView` mirrors `CellReadView`'s statically checked
+   stencil accessors (`at`, `along<A, n>`, `neighbor`) with a `FamilyIndex<Tag>`
+   argument and participates in `TypedTaskBuilder`'s matching valid-box check.
 3. **Total fill for outputs.** Family flux and rate views have no public
    `store`. `fill_family_flux(view, face, fn)` owns the loop over members, and
    `fn` must return `FluxOf<Q>` for each one. A matching `fill_family_rate` for
    `RateOf<Q>` lands with the first family source; hydro needs only fluxes.
-4. **Total fold for coupled reads.** `fold_family<T>(family, fn)` starts from
-   `T{}`, calls `fn(FamilyIndex<Tag>)` once for every member in ascending order,
-   and combines the results with `T`'s `+=`. `T` may be a struct, so one pass can
-   gather all the sums a Newton step needs.
+4. **Total fold for coupled reads.** `fold_family<T>(family, fn)` takes a
+   `Family<Tag>` handle, starts from `T{}`, calls `fn(FamilyIndex<Tag>)` once
+   for every member in ascending order, and combines the results with `T`'s
+   `+=`. `T` may be a struct, so one pass can gather all the sums a Newton step
+   needs.
    - This is the only way to combine members inside a kernel. `+=` need not be
      addition: the mixture solve also takes the smallest stiffening pressure and
      the largest gamma among the materials present, in the same pass as its
@@ -160,16 +179,21 @@ resource binding already carry a Field's component count as a run-time integer.
      Field's recorded `member_count` and ordered `member_names` — never its
      total `components` — against the Task's other family Fields and per-member
      mappings under the same tag. That rejects binding a non-family Field as a
-     family, binding a family Field under a different `Tag::name` than its owner
+     family, binding a family Field through a non-family read/flux/source
+     binding (even when `N * member_components == Q::components`, such as
+     `N = 1` with a scalar quantity or `N = 3` with a 3-vector quantity),
+     binding a family Field under a different `Tag::name` than its owner
      declared, or mismatches in member count or order, while allowing a future
      Task to bind both scalar (`N` components) and vector (`3 * N` components)
      family Fields of the same `N`-member tag. (If a future generic component
      needs to bind an arbitrary family Field regardless of its owner's tag name,
-     design that relaxation with its consumer.) Without this check, a two-entry
-     parameter folded over a three-member Field would read past its end, and two
-     differently ordered two-entry mappings would silently swap members.
-   - A component without per-member mappings takes `member_count` and member
-     names from the Field.
+     design that relaxation with its consumer.) Without these checks, a
+     two-entry parameter folded over a three-member Field would read past its
+     end, two differently ordered two-entry mappings would silently swap
+     members, and a non-family `Vec3Quantity` read could silently reinterpret
+     three scalar family members as a 3-vector.
+   - A component that declares no `FamilyRealParameter<Tag>` takes
+     `member_count` and member names from the bound Field.
    - Untyped view lookups are private to `detail::InvocationAccess`
      ([ADR 0003](0003-stronger-physics-contracts.md)), so plugins cannot take
      family views from an untyped Task; only internal `detail::InvocationAccess`
@@ -262,21 +286,28 @@ pyquokka::fill_family_flux(
   unchanged to roundoff; transpose symmetry; bit-identical results for different
   box layouts and with auditing on.
 - **Compile-fail tests:** raw `int` indexing, a `FamilyIndex` from another
-  family, constructing a `FamilyIndex`, direct `store` on a family view, and a
-  fill kernel with the wrong return type.
-- **Contract errors and defaults:** non-mapping values (scalars or lists),
-  empty mappings, invalid (non-string or empty) keys rejected on the Python
-  side without coercion, invalid values (`bool`, non-numeric, or non-finite),
-  supplied mappings that disagree in length, names, or insertion order
-  (including partial key subsets) across the Python-to-C++ boundary, omitting
-  all per-member parameters of a family tag, and any family parameter marked
+  family, constructing a `FamilyIndex` or `Family`, direct `store` on a family
+  view, calling `mutable_at` on a `FamilyRealParameter`, and a fill kernel with
+  the wrong return type.
+- **Contract errors and defaults:** non-mapping values (scalars or lists,
+  including lists shaped like the Python-to-C++ wire encoding), empty mappings,
+  invalid (non-string or empty) keys rejected on the Python side without
+  coercion, duplicate or invalid member names rejected by C++ compiler
+  validation, invalid values (`bool`, non-numeric, or non-finite), supplied
+  mappings that disagree in length, names, or insertion order (including
+  partial key subsets) across the Python-to-C++ boundary, omitting all
+  per-member parameters of a family tag on a component that owns a family Field
+  or declares `FamilyRealParameter<Tag>`, and any family parameter marked
   steerable (`mutable_at`); omitted sibling parameters broadcast their scalar
-  defaults independently per family tag; restart with a different member count,
-  names, or order; a Task that binds a non-family Field as a family, binds a
-  family Field under a different `Tag::name` than its owner declared, reads
-  another component's family Field with a different member count or key order
-  from its own per-member mappings, or reads two family Fields of different
-  member sets under the same tag.
+  defaults independently per component instance and family tag and materialize
+  into `RuntimeParameterBinding` so omitting a default matches supplying it
+  explicitly; restart with a different member count, names, or order; a Task
+  that binds a non-family Field as a family, binds a family Field through a
+  non-family read/flux/source binding (including `N = 1` scalar and `N = 3`
+  3-vector collisions), binds a family Field under a different `Tag::name` than
+  its owner declared, reads another component's family Field with a different
+  member count or key order from its own per-member mappings, or reads two
+  family Fields of different member sets under the same tag.
 - **Separate member count vs. `Q::components`:** compiler tests verify that a
   family Field resolves total `components = member_count * member_components`
   (preserving declared per-member shape), records `member_count`,
