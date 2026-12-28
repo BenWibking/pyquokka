@@ -2,13 +2,14 @@
 
 ## Status
 
-Draft for review. Per [ADR 0003](0003-stronger-physics-contracts.md) and
-`AGENTS.md`, the implementation lands with its first physics consumer: the
-multi-material hydro operator on branch `feat/material-families`, where the case
-file chooses the materials and their count `N`. The C++ names below match that
-branch; the named-member parameter, separated member-count tracking, and Python
-view updates (decisions 1, 6, and 7) land on that branch before it merges.
-Passive scalars and multi-group radiation come later.
+Accepted (implementation lands with multi-material hydro). Per
+[ADR 0003](0003-stronger-physics-contracts.md) and `AGENTS.md`, the
+implementation lands with its first physics consumer: the multi-material hydro
+operator on branch `feat/material-families`, where the case file chooses the
+materials and their count `N`. The C++ names below match that branch; the
+named-member parameter, separated member-count tracking, ADR 0007 view parity,
+and Python view updates (decisions 1, 2, 6, and 7) land on that branch before
+it merges. Passive scalars and multi-group radiation come later.
 
 ## Context
 
@@ -212,10 +213,10 @@ resource binding already carry a Field's component count as a run-time integer.
      initialization, read-only during refinement tagging), plus
      `block.member_names` returning the ordered tuple of member names (or `()`
      on a bound non-family Field). Both respect callback lease expiration.
-     Calling `block.member(name)` on a non-family Field or with an unknown name
-     raises an error, and accessing either `block.member(name)` or
-     `block.member_names` on an `AMReXTaggingBlock` without a bound `field`
-     raises `AttributeError` (matching `block.array`).
+     Calling `block.member(name)` with an unknown name raises `KeyError`,
+     calling it on a non-family Field raises an error, and accessing either
+     `block.member(name)` or `block.member_names` on an `AMReXTaggingBlock`
+     without a bound `field` raises `AttributeError` (matching `block.array`).
    - This lets Python simulation scripts name members (complying with
      [ADR 0008](0008-no-positional-indexing-in-user-code.md)) while keeping
      `block.array` uniform across `N = 1` and `N > 1` for vectorized operations.
@@ -322,9 +323,10 @@ pyquokka::fill_family_flux(
   Fields keep shape `(*spatial)`); `block.member(name)` returns writable
   (initialization) and read-only (tagging) views matching `block.array` in
   `block.member_names` order; `block.member_names` returns `()` on a bound
-  non-family Field; unknown names, `block.member(name)` on non-family Fields,
-  expired leases, and `block.member(name)` / `block.member_names` on an
-  unbound `AMReXTaggingBlock` (`AttributeError`) raise errors.
+  non-family Field; unknown names raise `KeyError`, and `block.member(name)` on
+  non-family Fields, expired leases, and `block.member(name)` /
+  `block.member_names` on an unbound `AMReXTaggingBlock` (`AttributeError`)
+  raise errors.
 - **Fold identity:** a fold that takes a minimum over members with positive
   values returns the smallest value, not zero.
 - **Audit test:** a Task that never fills its family flux aborts under auditing.
@@ -332,25 +334,25 @@ pyquokka::fill_family_flux(
   `fill_family_flux` and `fold_family` with hand-written loops, per innermost
   loop.
 
-## Open questions for review
+## Deferred extensions
 
-1. **One Field or `N` Fields?** The earlier draft expanded a family into a list
-   of member Fields. This one uses a single Field with `N` components, because
-   storage is then contiguous by construction and binding needs no name lookup
-   per member. Named members (decisions 1 and 7) keep Python callbacks free of
-   positional indexing and give future scalar consumers, such as the
-   conserved-mass diagnostic, a member name to select by; the remaining cost is
-   that a member has no Semantic Type of its own.
-2. **Mixed kinds of EOS.** Decision 1 covers real-valued parameters, which is
+1. **Mixed kinds of EOS.** Decision 1 covers real-valued parameters, which is
    enough for stiffened gases. Choosing a different EOS kind or data file for
    each material needs a per-member name parameter. That should land with
    tabulated materials.
-3. **Families without parameters.** Passive scalars may have no per-member
+2. **Families without parameters.** Passive scalars may have no per-member
    real-valued mapping to take member names and count from. A dedicated list of
    member names (or count) could supply them; decide with that consumer.
 
 ## Alternatives considered
 
+- **Expand a family into `N` separate Fields:** an earlier draft expanded a
+  family into a list of member Fields, which would give each member its own
+  Semantic Type, but loses guaranteed contiguous storage and requires
+  per-member binding lookups. A single Field with `N` named members (decisions
+  1 and 7) keeps storage contiguous by construction, keeps Python callbacks
+  free of positional indexing, and gives future scalar consumers (such as the
+  conserved-mass diagnostic) a member name to select by.
 - **Rely only on `PYQUOKKA_AUDIT_CONTRACTS=1`:** it sees only the paths an
   audited run exercises, and it cannot detect a sum that skips a member.
 - **Make `N` a C++ template parameter:** changing the number of materials would
