@@ -321,6 +321,11 @@ Value StorageBinding::canonical() const {
         {"carrier", interpolation_carrier},
         {"coefficients", detail::numbers(interpolation_coefficients)}};
   }
+  if (member_count > 0) {
+    result["member_components"] = member_components;
+    result["member_count"] = member_count;
+    result["member_names"] = detail::strings(member_names);
+  }
   return result;
 }
 
@@ -342,6 +347,9 @@ Value RuntimeParameterBinding::canonical() const {
                        {"kind", kind},
                        {"name", name},
                        {"value", value}};
+  if (!family.empty()) {
+    result["family"] = family;
+  }
   result["mutable_at"] = mutable_at ? Value(*mutable_at) : Value(nullptr);
   return result;
 }

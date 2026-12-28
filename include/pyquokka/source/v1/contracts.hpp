@@ -5,6 +5,7 @@
 #include <AMReX.H>
 #include <AMReX_REAL.H>
 
+#include <pyquokka/family.hpp>
 #include <pyquokka/contracts.hpp>
 #include <pyquokka/source/v1/quantity.hpp>
 
@@ -66,6 +67,7 @@ enum class ParameterKind : std::uint8_t {
   integer,
   real,
   real_vector,
+  family_real,
   semantic_type,
 };
 
@@ -224,7 +226,10 @@ public:
   [[nodiscard]] SemanticType const &semantic_type() const noexcept {
     return semantic_type_;
   }
+  // For a family Field this is the per-member component count; the case file
+  // sets the member count N and total stored components are N * components().
   [[nodiscard]] int components() const noexcept { return components_; }
+  [[nodiscard]] std::string const &family() const noexcept { return family_; }
   [[nodiscard]] CheckpointPolicy checkpoint_policy_value() const noexcept {
     return checkpoint_policy_;
   }
@@ -260,6 +265,15 @@ public:
     }
     semantic_type_.shape(value);
     components_ = components;
+    return *this;
+  }
+  // Marks this Field as a runtime-sized family named by Tag (ADR 0009).
+  // Preserves any declared per-member shape (defaulting to scalar, 1).
+  template <typename Tag> Field &members() {
+    static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                  "Family tag must define a non-null, non-empty static "
+                  "constexpr char const* name");
+    family_ = Tag::name;
     return *this;
   }
   Field &dimensions(DimensionSpec value) noexcept {
@@ -302,8 +316,8 @@ public:
   // adds the carried part back with the interpolated carrier (ADR 0010). Use it
   // when part of a Field is carried by another in proportion to a constant, such
   // as the energy offset per unit mass in a total energy; the interpolated state
-  // then does not depend on that constant. The coefficient is a parameter
-  // with one real value per carrier component. It must not be steerable.
+  // then does not depend on that constant. The coefficient is a RealParameter,
+  // or a FamilyRealParameter of the carrier's family. It must not be steerable.
   Field &interpolate_relative_to(Field const &carrier,
                                  Parameter const &coefficient);
 
@@ -312,6 +326,7 @@ private:
   CheckpointPolicy checkpoint_policy_ = CheckpointPolicy::always;
   AmrPolicy amr_policy_ = AmrPolicy::conservative_cell_average;
   int components_ = 1;
+  std::string family_;
   std::string interpolation_carrier_;
   std::string interpolation_coefficient_;
 };
@@ -353,12 +368,14 @@ public:
   [[nodiscard]] std::string const &mutable_at_value() const noexcept {
     return mutable_at_;
   }
+  [[nodiscard]] std::string const &family() const noexcept { return family_; }
 
 protected:
   Parameter(std::string n, ParameterKind k, std::int64_t i, amrex::Real r)
       : name_(std::move(n)), kind_(k), default_int_(i), default_real_(r) {}
   std::vector<amrex::Real> &default_vector() { return default_real_vector_; }
   std::string &semantic_type_default() { return default_semantic_type_; }
+  std::string &family_name() { return family_; }
 
 private:
   std::string name_;
@@ -368,6 +385,7 @@ private:
   std::vector<amrex::Real> default_real_vector_;
   std::string default_semantic_type_;
   std::string mutable_at_;
+  std::string family_;
 };
 
 class IntegerParameter : public Parameter {
@@ -424,6 +442,23 @@ inline Field &Field::interpolate_relative_to(Field const &carrier,
   return *this;
 }
 
+// One real value per member of the family named by Tag (ADR 0009). The case
+// file supplies a non-empty ordered mapping from member name to value; every
+// mapping of one family must have the same ordered keys. Omitted sibling
+// parameters broadcast their scalar default across those keys. It cannot be
+// steered, because that could change the member set or count.
+template <typename Tag> class FamilyRealParameter : public Parameter {
+public:
+  static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                "Family tag must define a non-null, non-empty static "
+                "constexpr char const* name");
+  FamilyRealParameter(std::string n, amrex::Real v)
+      : Parameter(std::move(n), ParameterKind::family_real, 0, v) {
+    family_name() = Tag::name;
+  }
+  FamilyRealParameter &mutable_at(std::string) = delete;
+};
+
 class SemanticTypeParameter : public Parameter {
 public:
   explicit SemanticTypeParameter(std::string n, std::string v = {})
@@ -447,6 +482,7 @@ struct RuntimeParameterValue {
   amrex::Real real = 0.0;
   std::span<amrex::Real const> real_vector{};
   std::string_view semantic_type;
+  std::string_view family;
 };
 
 using RuntimeParameterSpan = std::span<RuntimeParameterValue const>;
@@ -494,6 +530,19 @@ public:
     amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> result{};
     std::copy_n(v.real_vector.data(), AMREX_SPACEDIM, result.data());
     return pyquokka::PerAxis<amrex::Real>{result};
+  }
+  template <typename Tag>
+  [[nodiscard]] pyquokka::FamilyValues<Tag>
+  get(FamilyRealParameter<Tag> const &p) const {
+    static_assert(pyquokka::detail::valid_family_tag<Tag>(),
+                  "Family tag must define a non-null, non-empty static "
+                  "constexpr char const* name");
+    auto const &v = find(p.name());
+    if (v.kind != ParameterKind::family_real || v.family != Tag::name) {
+      amrex::Abort("family parameter tag or kind mismatch");
+    }
+    return pyquokka::detail::FamilyAccess::make<pyquokka::FamilyValues<Tag>>(
+        v.real_vector);
   }
   [[nodiscard]] std::string_view get(SemanticTypeParameter const &p) const {
     auto const &v = find(p.name());

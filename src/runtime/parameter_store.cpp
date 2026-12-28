@@ -161,11 +161,17 @@ ParameterStore::ParameterState ParameterStore::initial_parameters() const {
 common::Value const &
 ParameterStore::parameter(std::string const &component,
                           std::string const &name) const {
+  return parameter_binding(component, name).value;
+}
+
+compiler::RuntimeParameterBinding const &
+ParameterStore::parameter_binding(std::string const &component,
+                                  std::string const &name) const {
   auto const found = parameters_.find({component, name});
   if (found == parameters_.end()) {
     amrex::Abort("runtime parameter is not configured");
   }
-  return found->second.value;
+  return found->second;
 }
 
 int ParameterStore::diagnostic_interval(std::string const &instance_id) const {
@@ -200,6 +206,7 @@ ParameterStore::view(std::string const &instance_id) const {
   built.names.reserve(count);
   built.vectors.reserve(vector_count);
   built.strings.reserve(string_count);
+  built.families.reserve(count);
   built.values.reserve(count);
   for (auto it = begin;
        it != parameters_.end() && it->first.first == instance_id; ++it) {
@@ -207,8 +214,29 @@ ParameterStore::view(std::string const &instance_id) const {
     built.names.push_back(it->first.second);
     plugin::RuntimeParameterValue encoded{};
     encoded.name = built.names.back();
-    if (auto const *integer =
-            std::get_if<std::int64_t>(&entry.value.storage)) {
+    if (entry.kind == "family_real") {
+      auto const *entries =
+          std::get_if<common::Value::Array>(&entry.value.storage);
+      if (entries == nullptr || entries->empty()) {
+        amrex::Abort("invalid family_real runtime parameter");
+      }
+      std::vector<amrex::Real> values;
+      values.reserve(entries->size());
+      for (auto const &item : *entries) {
+        auto const *pair = std::get_if<common::Value::Array>(&item.storage);
+        if (pair == nullptr || pair->size() != 2) {
+          amrex::Abort("invalid family_real runtime parameter entry");
+        }
+        values.push_back(static_cast<amrex::Real>(
+            common::require_real((*pair)[1], entry.name, abort_value)));
+      }
+      built.vectors.push_back(std::move(values));
+      built.families.push_back(entry.family);
+      encoded.kind = plugin::ParameterKind::family_real;
+      encoded.real_vector = built.vectors.back();
+      encoded.family = built.families.back();
+    } else if (auto const *integer =
+                   std::get_if<std::int64_t>(&entry.value.storage)) {
       encoded.kind = plugin::ParameterKind::integer;
       encoded.integer = *integer;
       encoded.real = static_cast<amrex::Real>(*integer);

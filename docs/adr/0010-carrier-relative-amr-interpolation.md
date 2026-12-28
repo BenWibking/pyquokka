@@ -2,8 +2,8 @@
 
 ## Status
 
-Proposed for maintainer review. The runtime support is implemented. Its first
-consumer, the stiffened-gas hydro operator, follows in the next change.
+Proposed for maintainer review. Implemented with its consumer, the
+stiffened-gas material hydro operator.
 
 ## Context
 
@@ -47,8 +47,8 @@ Restriction and refluxing are linear in the state, so they need no change.
   so strong velocity jumps at a refinement boundary can still leave the EOS
   domain, as for an ideal gas. That needs an admissibility check, planned with
   failure handling.
-- Adding the declaration to an operator changes its Execution Plan, so its
-  earlier checkpoints cannot be restarted.
+- Adding the declaration changes the Execution Plan of the stiffened-gas
+  operator, so its earlier checkpoints cannot be restarted.
 
 ## Alternatives considered
 
@@ -64,6 +64,9 @@ Restriction and refluxing are linear in the state, so they need no change.
 
 ## Verification
 
+- `test_energy_offset_does_not_change_an_amr_run` and
+  `test_energy_offsets_only_relabel_energy_with_amr` compare whole two-level runs
+  at different offsets. Both failed before this change.
 - `test_regrid_interpolates_relative_to_carriers` covers new and moved levels,
   bounds and conservation, and checks that the stock interpolater fails on the
   same data.

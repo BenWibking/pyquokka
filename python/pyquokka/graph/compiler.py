@@ -64,18 +64,24 @@ class GraphCompiler:
             raise ContractError(str(exc)) from None
         except backend.NativeGraphValidationError as exc:
             raise GraphValidationError(str(exc)) from None
+        by_instance = {item.instance_id: item for item in instances}
+        for param in native.execution_plan.parameters:
+            if param.kind == "family_real":
+                by_instance[param.instance_id].parameters[param.name] = {
+                    str(key): float(val) for key, val in param.value
+                }
         return CompiledSimulation(
             semantic_graph=native.semantic_graph,
             resolved_plan=native.resolved_plan,
             execution_plan=native.execution_plan,
-            components={item.instance_id: item for item in instances},
+            components=by_instance,
             initial_conditions=callbacks,
             refinement_policy=simulation._refinement_policy,
             refinement_field=(
                 str(
                     self._field_ref_semantic_type(
                         simulation._refinement_field,
-                        {item.instance_id: item for item in instances},
+                        by_instance,
                     )
                 )
                 if simulation._refinement_field is not None
@@ -126,16 +132,49 @@ class GraphCompiler:
                 return [parameter_value(item) for item in value]
             return value
 
+        def family_mapping_value(
+            instance_id: str, param_name: str, value: Any
+        ) -> list[list[Any]]:
+            if not isinstance(value, Mapping):
+                raise ContractError(
+                    f"{instance_id}.{param_name} must be a non-empty ordered "
+                    "mapping from member name to finite real value"
+                )
+            if len(value) == 0:
+                raise ContractError(
+                    f"{instance_id}.{param_name} must be a non-empty ordered "
+                    "mapping from member name to finite real value"
+                )
+            entries: list[list[Any]] = []
+            for key, item in value.items():
+                if not isinstance(key, str) or not key:
+                    raise ContractError(
+                        f"{instance_id}.{param_name} member names must be "
+                        f"non-empty strings, got {key!r}"
+                    )
+                if isinstance(item, bool) or not isinstance(item, (int, float)):
+                    raise ContractError(
+                        f"{instance_id}.{param_name}[{key!r}] must be numeric"
+                    )
+                entries.append([key, float(item)])
+            return entries
+
         component_inputs = []
         for instance, spec in zip(instances, simulation._component_specs):
+            supplied: dict[str, Any] = {}
+            for name, value in spec.parameters.items():
+                policy = instance.contract.parameters.get(name)
+                if policy is not None and policy.kind == "family_real":
+                    supplied[name] = family_mapping_value(
+                        instance.instance_id, name, value
+                    )
+                else:
+                    supplied[name] = parameter_value(value)
             component_inputs.append({
                 "instance_id": instance.instance_id,
                 "component_id": instance.contract.component_id,
                 "role": instance.role,
-                "supplied_parameters": {
-                    name: parameter_value(value)
-                    for name, value in spec.parameters.items()
-                },
+                "supplied_parameters": supplied,
             })
         return {
             "dimension": simulation.dimension,

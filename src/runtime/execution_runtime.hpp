@@ -62,6 +62,9 @@ public:
   void set_stop_requested(bool value) noexcept;
   [[nodiscard]] compiler::Value const &
   parameter(std::string const &component, std::string const &name) const;
+  [[nodiscard]] compiler::RuntimeParameterBinding const &
+  parameter_binding(std::string const &component,
+                    std::string const &name) const;
 
 private:
   void validate() const;

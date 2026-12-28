@@ -573,6 +573,79 @@ scratch quantity the kernel may return it directly.
   allocated on every call and is not shared with the Task's `.timestep()`
   callback.
 
+### Field families sized by the case file
+
+Use a Field family when the case file chooses how many like members there are
+and their names, such as materials. The design is
+[ADR 0009](adr/0009-runtime-cardinality-effect-completeness.md). Name the family
+with a tag carrying a non-null, non-empty `name`, declare one Field for all
+members, and declare at least one parameter with a value per member:
+
+```cpp
+struct Materials { static constexpr char const *name = "materials"; };
+
+Field partial_density("org.example.partial_density.cell_average@1");
+partial_density.members<Materials>().dimensions(DimensionSpec::mass_density());
+FamilyRealParameter<Materials> heat{"specific_heat", 1.0};
+
+// In the typed task:
+.reads<Views>(read_family<PartialDensity, Materials, stencil>(partial_density))
+.contributes_flux<Fluxes>(flux_family<PartialDensity, Materials>(partial_density))
+```
+
+Inside a kernel, the only ways to reach a member are:
+
+```cpp
+auto const total = fold_family<Sum>(density.members(), [&](FamilyIndex<Materials> k) {
+  return Sum{density.neighbor<-1>(face, k).raw() * heat[k]};
+});
+auto const scratch = derive_family_cells<reach, LowDensity, HighDensity>(
+    density, [&](GrownCell<reach> cell, FamilyIndex<Materials> k) {
+      return amrex::makeTuple(
+          QuantityAccess::make<LowDensity>(density.along<A, -1>(cell, k).raw()),
+          QuantityAccess::make<HighDensity>(density.along<A, 1>(cell, k).raw()));
+    });
+fill_family_flux(flux, face, [&](FamilyIndex<Materials> k) {
+  return FluxOf<PartialDensity>::from_raw(speed * density.neighbor<-1>(face, k).raw());
+});
+```
+
+- **Member names and count come from ordered case-file mappings.** At least one
+  per-member parameter of the family must be supplied as a non-empty ordered
+  mapping (`{"gas": 1.4, "rock": 4.4}`); omitted sibling parameters broadcast
+  their scalar default across the same ordered member names. Empty mappings,
+  non-mappings, invalid keys/values, or mappings whose ordered keys differ are
+  contract errors before the run starts. Member names, order, and count are part
+  of the Execution Plan, so a checkpoint cannot be restarted with different
+  ones.
+- **Everything a Task uses of one family must share one member set.** A
+  component may read a family Field that another component owns. All family
+  Fields and per-member mappings a Task binds under one tag must agree on
+  member count and ordered member names (and each binding's per-member
+  component count `Q::components` must match the Field's `member_components`).
+  Binding a family Field through any non-family binding (including untyped or
+  diagnostic Tasks) or under the wrong family tag is a contract error. A
+  component without per-member parameters takes the member set from the bound
+  Field.
+- **No member can be skipped or selected by integer.** `fold_family` starts from
+  `T{}` and applies `+=` once per member in order; `T` may be a struct that
+  gathers several sums, or takes a minimum. `derive_family_cells` allocates
+  dynamic plugin-private `FamilyCellScratch` for per-member derived values.
+  `fill_family_flux` stores a `FluxOf<Q>` for every member. Family views and
+  `FamilyValues<Tag>` have private constructors accessible only through
+  `detail::FamilyAccess`.
+- **Stencil checks and loop anchors match `CellReadView`.** `for_each_cell`,
+  `reduce_cells`, `derive_cells`, and `derive_family_cells` accept
+  `FamilyReadView`, and `for_each_face` accepts `FamilyFaceFluxView`.
+- **Python callbacks name members.** `block.array` keeps a trailing member axis
+  `(*spatial, N)` even when `N = 1`, `block.member(name)` returns the spatial
+  view for that member, and `block.member_names` returns the ordered tuple of
+  member names.
+- **Not covered:** a kernel that never calls `fill_family_flux` compiles and
+  leaves zero flux; run with `PYQUOKKA_AUDIT_CONTRACTS=1` to catch it. There is
+  no per-cell stack array of length N, no family rate output yet, and v1 C++
+  family views support scalar members only.
+
 ### AMR interpolation of coupled Fields
 
 AMR limits each Field separately when it fills fine ghost cells or creates fine
