@@ -485,6 +485,227 @@ void test_split_sources_are_symmetric() {
   hierarchy.clear();
 }
 
+// Exact-flow multiplicative split source: u(t + dt) = u(t) * exp(dt), so its
+// rate over dt is u * (exp(dt) - 1) / dt (exact inverse under -dt).
+pyquokka::plugin::Component const &exp_growth_operator_component() {
+  using namespace pyquokka::plugin;
+  static Component const component = [] {
+    Component c = Component::operator_component("test:exp_growth");
+    c.task(
+        Task("exp_growth")
+            .split_source()
+            .timestep([](OperatorInvocation const &) { return amrex::Real{0.4}; })
+            .evaluate_rhs([](OperatorInvocation const &invocation) {
+              amrex::Real const dt = invocation.context().dt;
+              amrex::Real const factor =
+                  dt == 0.0 ? amrex::Real{1.0} : std::expm1(dt) / dt;
+              auto const reads =
+                  detail::InvocationAccess::raw_reads(invocation);
+              auto const sources =
+                  detail::InvocationAccess::raw_sources(invocation);
+              auto const in = reads[0].view.array();
+              auto const out = sources[0].view.array();
+              amrex::ParallelFor(
+                  sources[0].view.region(),
+                  [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                    out(i, j, k, 0) = factor * in(i, j, k, 0);
+                  });
+              return 0;
+            }));
+    return c;
+  }();
+  return component;
+}
+
+// Two non-commuting split sources (exp_growth then constant) on 2 AMR levels
+// with SSP-RK2: both forward (c = 0, ahead = +dt_fine/2) and backward (c = 1,
+// ahead = -dt_fine/2, undoing the reversed post-stage kick) coarse-to-fine
+// ghost shifts must apply sources in forward order (exp_growth then constant).
+void test_split_sources_undo_in_exact_order_on_amr() {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  using namespace pyquokka::plugin;
+  std::vector<std::pair<double, amrex::Real>> recorded_ghosts;
+  Component observer = Component::operator_component("test:ghost_observer");
+  observer.task(
+      Task("observe")
+          .method_of_lines()
+          .timestep([](OperatorInvocation const &) { return amrex::Real{0.4}; })
+          .evaluate_rhs([&](OperatorInvocation const &invocation) {
+            auto const &context = invocation.context();
+            if (context.level == 1) {
+              auto const reads =
+                  detail::InvocationAccess::raw_reads(invocation);
+              auto const valid = amrex::grow(reads[0].view.region(), -1);
+              if (valid.smallEnd() == amrex::IntVect(8)) {
+                amrex::IntVect ghost = valid.smallEnd();
+                ghost[0] -= 1;
+                recorded_ghosts.emplace_back(
+                    context.time, reads[0].view.array()(ghost, 0));
+              }
+            }
+            return 0;
+          }));
+
+  pyquokka::runtime::AmrHierarchyCallbacks hierarchy_callbacks;
+  hierarchy_callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                                      amrex::MultiFab &state) {
+    state.setVal(1.0);
+  };
+  hierarchy_callbacks.tag_cells = [](int level, amrex::Geometry const &,
+                                     amrex::MultiFab const &,
+                                     amrex::TagBoxArray &tags) {
+    if (level == 0) {
+      tags.setVal(amrex::TagBox::SET,
+                  amrex::Box(amrex::IntVect(4), amrex::IntVect(11)), 0);
+    }
+  };
+  pyquokka::runtime::AmrHierarchy hierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(16), 1, 2, 1, 1, uniform_array<int>(1)},
+      std::move(hierarchy_callbacks));
+  hierarchy.initialize_from_scratch(0.0);
+
+  pyquokka::compiler::InvocationBinding const exp_growth{
+      "exp_growth",
+      "exp_growth",
+      &exp_growth_operator_component(),
+      {{"scalar", "cell_state", 0, 1, 0}},
+      {},
+      {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  pyquokka::compiler::InvocationBinding const constant{
+      "source",
+      "local_source",
+      &source_operator_component(),
+      {},
+      {},
+      {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  pyquokka::compiler::InvocationBinding const observe{
+      "observer",
+      "observe",
+      &observer,
+      {{"scalar", "cell_state", 0, 1, 1}},
+      {},
+      {},
+      {}};
+  pyquokka::compiler::ExecutionPlan plan;
+  plan.bound_nodes = {
+      BoundNode{.op = NodeOp::BeginCoarseStep, .level = -1},
+      BoundNode{.op = NodeOp::ApplySplitSources,
+                .level = 0,
+                .time_offset = 0.0,
+                .dt_scale = 0.5,
+                .invocations = {exp_growth, constant}},
+      BoundNode{.op = NodeOp::FillGhosts, .level = 0},
+      BoundNode{.op = NodeOp::Advance,
+                .level = 0,
+                .time_offset = 0.0,
+                .dt_scale = 1.0,
+                .invocations = {observe},
+                .stage_index = 0,
+                .stage_count = 2,
+                .start_weight = 0.0,
+                .input_weight = 1.0,
+                .rhs_weight = 1.0,
+                .flux_weight = 0.5},
+      BoundNode{.op = NodeOp::Advance,
+                .level = 0,
+                .time_offset = 1.0,
+                .dt_scale = 1.0,
+                .invocations = {observe},
+                .stage_index = 1,
+                .stage_count = 2,
+                .start_weight = 0.5,
+                .input_weight = 0.5,
+                .rhs_weight = 0.5,
+                .flux_weight = 0.5},
+      BoundNode{.op = NodeOp::ApplySplitSources,
+                .level = 0,
+                .time_offset = 1.0,
+                .dt_scale = 0.5,
+                .invocations = {exp_growth, constant}},
+      BoundNode{.op = NodeOp::BeginSubcycle, .level = 1, .repeat_count = 2},
+      BoundNode{.op = NodeOp::ApplySplitSources,
+                .level = 1,
+                .time_offset = 0.0,
+                .dt_scale = 0.25,
+                .invocations = {exp_growth, constant}},
+      BoundNode{.op = NodeOp::FillPatch,
+                .level = 1,
+                .coarse_temporal_interpolation = true},
+      BoundNode{.op = NodeOp::Advance,
+                .level = 1,
+                .time_offset = 0.0,
+                .dt_scale = 0.5,
+                .invocations = {observe},
+                .stage_index = 0,
+                .stage_count = 2,
+                .start_weight = 0.0,
+                .input_weight = 1.0,
+                .rhs_weight = 1.0,
+                .flux_weight = 0.5},
+      BoundNode{.op = NodeOp::Advance,
+                .level = 1,
+                .time_offset = 1.0,
+                .dt_scale = 0.5,
+                .invocations = {observe},
+                .stage_index = 1,
+                .stage_count = 2,
+                .start_weight = 0.5,
+                .input_weight = 0.5,
+                .rhs_weight = 0.5,
+                .flux_weight = 0.5},
+      BoundNode{.op = NodeOp::ApplySplitSources,
+                .level = 1,
+                .time_offset = 1.0,
+                .dt_scale = 0.25,
+                .invocations = {exp_growth, constant}},
+      BoundNode{.op = NodeOp::CommitFineSubstep, .level = 1},
+      BoundNode{.op = NodeOp::EndSubcycle, .level = 1},
+      BoundNode{.op = NodeOp::AverageDown, .level = 0},
+      BoundNode{.op = NodeOp::CommitCoarseStep, .level = 0},
+  };
+  pyquokka::runtime::RunCallbacks callbacks;
+  callbacks.steering_commands = [](int, double, std::string_view) {
+    return std::vector<pyquokka::runtime::SteeringCommand>{};
+  };
+  pyquokka::runtime::RunSession session(
+      plan, hierarchy, std::filesystem::temp_directory_path(),
+      pyquokka::compiler::Value::Object{{"identity", 1}},
+      pyquokka::compiler::Value::Object{{"plan", 1}}, "split-amr-order-test",
+      std::move(callbacks));
+  session.initialize();
+  auto const outcome = session.run(0.1, 0, 0.0);
+  assert(outcome.coarse_steps == 1);
+  // Two substeps x two stages on level 1 -> 4 recorded ghosts on the owning rank.
+  int recorded_count = static_cast<int>(recorded_ghosts.size());
+  amrex::ParallelDescriptor::ReduceIntSum(recorded_count);
+  assert(recorded_count == 4);
+  if (!recorded_ghosts.empty()) {
+    assert(recorded_ghosts.size() == 4);
+    double const dt = 0.1;
+    double const h_fine = 0.25 * dt;
+    // Substep 1, stage 0 (t = 0, ahead = +h_fine): S_1(+h) o S_0(+h) on u = 1.
+    double const expected_start = 1.0 * std::exp(h_fine) + 2.0 * h_fine;
+    assert(std::abs(recorded_ghosts[0].second - expected_start) < 1.0e-13);
+    // Coarse state at t = dt after Start(exp, const) and End(const, exp):
+    //   u_coarse(dt) = exp(dt/2) * (1.0 * exp(dt/2) + 2*(dt/2) + 2*(dt/2))
+    double const u_coarse_end =
+        (std::exp(0.5 * dt) + 2.0 * dt) * std::exp(0.5 * dt);
+    // Substep 2, stage 1 (t = dt, ahead = -h_fine): exact inverse of
+    // End = exp(+h) o const(+h) is const(-h) o exp(-h), i.e., exp(-h) FIRST.
+    // Passing reversed = true would give (u_coarse_end - 2*h_fine) * exp(-h_fine),
+    // which differs by ~1.23e-3 here.
+    double const expected_end =
+        u_coarse_end * std::exp(-h_fine) - 2.0 * h_fine;
+    assert(std::abs(recorded_ghosts[3].second - expected_end) < 1.0e-13);
+  }
+  hierarchy.clear();
+}
+
 // Component n < AMREX_SPACEDIM is the momentum along axis n; the last is a
 // scalar. `kinds` holds the lower and upper rule of each axis for a scalar.
 using BoundaryKinds = std::array<std::array<int, 2>, AMREX_SPACEDIM>;
@@ -2318,7 +2539,8 @@ int main(int argc, char **argv) {
     test_contract_sentinel_auditing();
     test_local_source_stage_update();
     test_ssprk2_stage_execution();
-  test_split_sources_are_symmetric();
+    test_split_sources_are_symmetric();
+    test_split_sources_undo_in_exact_order_on_amr();
     test_fine_ghost_fill_is_properly_nested();
     test_regrid_interpolates_relative_to_carriers();
     test_physical_boundary_fill();
