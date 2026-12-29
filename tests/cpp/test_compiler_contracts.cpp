@@ -348,6 +348,45 @@ int main() {
       "real_vector", Value(Value::Array{Value(1.0), Value(2.0)}), std::nullopt};
   expect_contract_failure(std::move(wrong_count),
                           "has 2 values for 1 carrier components");
+  auto empty_carrier_with_coeff = carried_input();
+  empty_carrier_with_coeff.components[0]
+      .contract.fields[1]
+      .interpolation_carrier.clear();
+  expect_contract_failure(std::move(empty_carrier_with_coeff),
+                          "without a carrier field");
+  auto int_coeff = carried_input();
+  int_coeff.components[0].contract.parameters["offset"] = {
+      "int", Value(std::int64_t{-5}), std::nullopt};
+  expect_contract_failure(std::move(int_coeff),
+                          "must have real");
+  auto kind_mismatch = carried_input();
+  kind_mismatch.components[0].contract.parameters["offset"] = {
+      "real_vector", Value(Value::Array{Value(1.0), Value(2.0)}), std::nullopt};
+  kind_mismatch.components[0].supplied_parameters["offset"] = Value(1.0);
+  expect_contract_failure(std::move(kind_mismatch),
+                          "does not match declared kind real_vector");
+  auto nonfinite_coeff = carried_input();
+  nonfinite_coeff.components[0].supplied_parameters["offset"] =
+      Value(std::numeric_limits<double>::quiet_NaN());
+  expect_contract_failure(std::move(nonfinite_coeff),
+                          "does not match declared kind real");
+  auto chained_carrier = carried_input();
+  {
+    auto &contract = chained_carrier.components[0].contract;
+    auto third_sem = contract.semantic_types[0];
+    third_sem.id = "test.third@1";
+    contract.semantic_types.push_back(third_sem);
+    auto third = contract.fields[0];
+    third.semantic_type_id = third_sem.id;
+    third.interpolation_carrier = "test.energy@1";
+    third.interpolation_coefficient = "offset";
+    contract.fields.push_back(third);
+    contract.owns.push_back(third_sem.id);
+    contract.provides.push_back("field:" + third_sem.id);
+    chained_carrier.initial_conditions.emplace(third_sem.id, "test.initialize");
+  }
+  expect_contract_failure(std::move(chained_carrier),
+                          "the carrier interpolated as it is");
 
   // Structured metadata negative contract tests:
   auto none_evolution = local_source_input();
