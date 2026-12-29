@@ -42,14 +42,14 @@ def check_boundary_ledger(root: Path, comm) -> None:
     simulation = case("open")
     result = simulation.run(stop_time=0.1)
     last = result.diagnostics[-1]["values"]
-    totals = tuple(result.boundary_outflow[simulation.energy].ravel())
+    totals = tuple(result.boundary_outflow[simulation.energy].array.ravel())
     if len(set(comm.allgather(totals))) != 1:
         raise RuntimeError("MPI ranks disagree on the boundary outflow")
     if not last["outflow"] > 0.0 or last["relative_mass_error"] > 1.0e-13:
         raise RuntimeError(f"open-boundary energy budget does not close: {last}")
     restarted = case("open-restarted")
     again = restarted.run(stop_time=0.1, restart=result.checkpoints[0])
-    if tuple(again.boundary_outflow[restarted.energy].ravel()) != totals:
+    if tuple(again.boundary_outflow[restarted.energy].array.ravel()) != totals:
         raise RuntimeError("two-rank restart changed the boundary outflow")
 
 

@@ -207,6 +207,40 @@ std::vector<amrex::Real> decode_boundary_outflow(Value const &value) {
   return result;
 }
 
+std::optional<std::size_t>
+expected_state_components(Value::Object const &plan) {
+  auto const found = plan.find("storage");
+  if (found == plan.end()) {
+    return std::nullopt;
+  }
+  auto const *items = std::get_if<Value::Array>(&found->second.storage);
+  if (items == nullptr) {
+    return std::nullopt;
+  }
+  int total = 0;
+  for (auto const &entry : *items) {
+    auto const *binding = std::get_if<Value::Object>(&entry.storage);
+    if (binding == nullptr) {
+      continue;
+    }
+    auto const bundle = binding->find("bundle");
+    auto const offset = binding->find("component_offset");
+    auto const comps = binding->find("components");
+    if (bundle == binding->end() || offset == binding->end() ||
+        comps == binding->end()) {
+      continue;
+    }
+    auto const *bundle_name = std::get_if<std::string>(&bundle->second.storage);
+    auto const *offset_val = std::get_if<std::int64_t>(&offset->second.storage);
+    auto const *comps_val = std::get_if<std::int64_t>(&comps->second.storage);
+    if (bundle_name != nullptr && *bundle_name == "cell_state" &&
+        offset_val != nullptr && comps_val != nullptr) {
+      total = std::max(total, static_cast<int>(*offset_val + *comps_val));
+    }
+  }
+  return static_cast<std::size_t>(total);
+}
+
 Value::Array decode_steering_log(std::string const &jsonl) {
   Value::Array result;
   std::istringstream lines(jsonl);
@@ -295,6 +329,15 @@ RestartRecord inspect_impl(Path const &checkpoint,
       parse_json_file(checkpoint / "DiagnosticState.json", "diagnostic state"));
   result.boundary_outflow = decode_boundary_outflow(
       parse_json_file(checkpoint / "BoundaryOutflow.json", "boundary outflow"));
+  if (auto const components = expected_state_components(expected_plan)) {
+    std::size_t const expected_size =
+        *components * static_cast<std::size_t>(2 * AMREX_SPACEDIM);
+    if (result.boundary_outflow.size() != expected_size) {
+      mismatch("checkpoint boundary outflow size mismatch: expected " +
+               std::to_string(expected_size) + ", got " +
+               std::to_string(result.boundary_outflow.size()));
+    }
+  }
   result.steering_log =
       decode_steering_log(read_text(checkpoint / "SteeringLog.jsonl"));
 

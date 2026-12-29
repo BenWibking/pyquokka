@@ -25,8 +25,12 @@ error. An isolated collision also needs the amount of material that escaped.
 4. The ledger is part of the evolved state. Checkpoints store it in
    `BoundaryOutflow.json`, and the checkpoint schema becomes version 6.
 5. Consumers:
-   - `conserved_mass` reports `outflow` and measures drift of `mass + outflow`.
-   - `RunResult.boundary_outflow` gives every Field per component and side.
+   - `conserved_mass` reports `outflow` and measures drift of `mass + outflow`
+     via scalar-only `invocation.boundary_outflow(field)`.
+   - `RunResult.boundary_outflow[field]` returns a read-only
+     `FieldBoundaryOutflow` accessed by named axis (`"x"`, `"y"`), side
+     (`"lower"`, `"upper"`), `.total`, and `.member(name)` for Field Families
+     (ADR 0008, ADR 0009).
 
 This is not the conservation ledger of ADR 0016, which describes exchanges between
 gas and particles.

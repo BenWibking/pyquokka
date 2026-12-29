@@ -10,12 +10,14 @@ A budget cannot tell sides apart, so exact fluxes check each side.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 import pyquokka as qk
+from pyquokka.errors import CheckpointMismatchError
 
 from .test_boundaries import (
     ALL,
@@ -40,7 +42,7 @@ def outflow(simulation, result) -> np.ndarray:
     """(component, axis, side), in the order of ``stack_components``."""
     return np.concatenate(
         [
-            result.boundary_outflow[field]
+            result.boundary_outflow[field].array
             for field in (simulation.mass, simulation.momentum, simulation.energy)
         ]
     )
@@ -193,7 +195,7 @@ def test_conserved_mass_accounts_for_what_leaves(tmp_path: Path) -> None:
     assert last["mass"] < 0.99 * first["mass"]
     assert last["relative_mass_error"] < 1.0e-13
     assert last["outflow"] == pytest.approx(
-        result.boundary_outflow[simulation.mass].sum(), rel=1.0e-14
+        result.boundary_outflow[simulation.mass].total, rel=1.0e-14
     )
 
 
@@ -231,3 +233,82 @@ def test_ledger_survives_a_restart(tmp_path: Path) -> None:
     assert np.any(expected != 0.0)
     assert np.array_equal(outflow(resumed_simulation, resumed), expected)
     assert resumed.diagnostics == whole.diagnostics
+    assert resumed.boundary_outflow == whole.boundary_outflow
+
+
+def test_boundary_outflow_named_api_and_family_members(tmp_path: Path) -> None:
+    """ADR 0008 / ADR 0009: named axis/side/member access and read-only arrays."""
+    from .test_boundaries import THREE_MATERIALS
+
+    cells = (16,) * DIMENSION
+    simulation = build(
+        tmp_path,
+        THREE_MATERIALS,
+        random_flow(7, cells),
+        cells=cells,
+        boundaries=[(WALL, OUTFLOW)] * DIMENSION,
+        spacing=1.0 / 16,
+    )
+    result = simulation.run(stop_time=0.05)
+
+    energy = result.boundary_outflow[simulation.energy]
+    assert isinstance(energy.total, float)
+    assert isinstance(energy.side("x", "upper"), float)
+    assert energy.side("x", "lower") == 0.0
+    assert energy.axis("x") == (energy.side("x", "lower"), energy.side("x", "upper"))
+    assert not energy.array.flags.writeable
+    with pytest.raises(ValueError, match="only available for family"):
+        energy.member("gas")
+    with pytest.raises(ValueError, match="axis must be"):
+        energy.side("z", "upper")
+    with pytest.raises(ValueError, match="side must be"):
+        energy.side("x", "left")
+
+    momentum = result.boundary_outflow[simulation.momentum]
+    wall_impulse = momentum.side("x", "lower")
+    assert wall_impulse.shape == (3,)
+    assert not wall_impulse.flags.writeable
+    assert wall_impulse[0] < 0.0
+    assert wall_impulse[1] == 0.0
+
+    masses = result.boundary_outflow[simulation.mass]
+    assert masses.member_names == ("gas", "water", "ice")
+    for name in masses.member_names:
+        part = masses.member(name)
+        assert isinstance(part.total, float)
+        assert part.side("x", "lower") == 0.0
+        assert part.side("x", "upper") >= 0.0
+    assert sum(masses.member(n).total for n in masses.member_names) == pytest.approx(
+        masses.total.sum(), rel=1.0e-14
+    )
+    with pytest.raises(KeyError):
+        masses.member("unknown")
+
+
+def test_verify_checkpoint_rejects_wrong_boundary_outflow_length(
+    tmp_path: Path,
+) -> None:
+    """CheckpointManager::inspect validates BoundaryOutflow.json length."""
+    cells = (16,) * DIMENSION
+    simulation = build(
+        tmp_path / "run",
+        EULER,
+        random_flow(3, cells),
+        cells=cells,
+        boundaries=[(WALL, OUTFLOW)] * DIMENSION,
+        spacing=1.0 / 16,
+    )
+
+    @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def save(status):
+        return [qk.RequestCheckpoint()] if status.coarse_step == 1 else []
+
+    result = simulation.run(stop_time=0.05)
+    checkpoint = result.checkpoints[0]
+    compiled = simulation.compile()
+    qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
+
+    outflow_file = checkpoint / "BoundaryOutflow.json"
+    outflow_file.write_text(json.dumps([0.0]), encoding="utf-8")
+    with pytest.raises(CheckpointMismatchError, match="boundary outflow size mismatch"):
+        qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
