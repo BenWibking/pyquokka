@@ -485,6 +485,67 @@ void test_split_sources_are_symmetric() {
   hierarchy.clear();
 }
 
+// A plan whose only operators are split sources (empty Advance invocations)
+// is valid according to schedule validation and must execute via RunSession.
+void test_split_source_only_plan_runs() {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  pyquokka::runtime::AmrHierarchyCallbacks hierarchy_callbacks;
+  hierarchy_callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                                      amrex::MultiFab &state) {
+    state.setVal(1.0);
+  };
+  pyquokka::runtime::AmrHierarchy hierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(8), 0, 8, 1, 0, uniform_array<int>(1)},
+      std::move(hierarchy_callbacks));
+  hierarchy.initialize_from_scratch(0.0);
+  pyquokka::compiler::InvocationBinding const growth{
+      "growth",
+      "growth",
+      &growth_operator_component(),
+      {{"scalar", "cell_state", 0, 1, 0}},
+      {},
+      {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  pyquokka::compiler::InvocationBinding const constant{
+      "source",
+      "local_source",
+      &source_operator_component(),
+      {},
+      {},
+      {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  pyquokka::compiler::ExecutionPlan plan;
+  plan.bound_nodes = {
+      BoundNode{NodeOp::BeginCoarseStep, -1},
+      BoundNode{NodeOp::ApplySplitSources, 0, 0.0, 0.5, false, std::nullopt,
+                {growth, constant}},
+      BoundNode{NodeOp::FillGhosts, 0},
+      BoundNode{NodeOp::Advance, 0, 0.0, 1.0, false, std::nullopt, {}, 0, 1},
+      BoundNode{NodeOp::ApplySplitSources, 0, 1.0, 0.5, false, std::nullopt,
+                {growth, constant}},
+      BoundNode{NodeOp::CommitCoarseStep, 0},
+  };
+  pyquokka::runtime::RunCallbacks callbacks;
+  callbacks.steering_commands = [](int, double, std::string_view) {
+    return std::vector<pyquokka::runtime::SteeringCommand>{};
+  };
+  pyquokka::runtime::RunSession session(
+      plan, hierarchy, std::filesystem::temp_directory_path(),
+      pyquokka::compiler::Value::Object{{"identity", 1}},
+      pyquokka::compiler::Value::Object{{"plan", 1}}, "split-only-test",
+      std::move(callbacks));
+  session.initialize();
+  auto const outcome = session.run(0.1, 0, 0.0);
+  assert(outcome.coarse_steps == 1);
+  double const expected = (1.0 * 1.05 + 0.1 + 0.1) * 1.05;
+  assert(std::abs(hierarchy.old_state(0).min(0) - expected) < 1.0e-14);
+  assert(std::abs(hierarchy.old_state(0).max(0) - expected) < 1.0e-14);
+  hierarchy.clear();
+}
+
 // Exact-flow multiplicative split source: u(t + dt) = u(t) * exp(dt), so its
 // rate over dt is u * (exp(dt) - 1) / dt (exact inverse under -dt).
 pyquokka::plugin::Component const &exp_growth_operator_component() {
@@ -2540,6 +2601,7 @@ int main(int argc, char **argv) {
     test_local_source_stage_update();
     test_ssprk2_stage_execution();
     test_split_sources_are_symmetric();
+    test_split_source_only_plan_runs();
     test_split_sources_undo_in_exact_order_on_amr();
     test_fine_ghost_fill_is_properly_nested();
     test_regrid_interpolates_relative_to_carriers();
