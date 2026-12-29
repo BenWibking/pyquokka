@@ -416,7 +416,7 @@ bind_checked_flux_view(View view, std::optional<amrex::Box> &expected) {
   pyquokka::for_each_axis([&](auto axis_tag) {
     constexpr pyquokka::Axis A = axis_tag.value;
     constexpr int dir = static_cast<int>(A);
-    auto const &region = view.template axis<A>().region();
+    amrex::Box const region = view.template axis<A>().region();
     amrex::Box const cells = amrex::enclosedCells(region, dir);
     require_matching_valid_box(
         expected, cells, "typed flux views must match the valid box faces");
