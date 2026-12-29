@@ -15,9 +15,9 @@ from test_mixture_hydro import FIVE, build, interacting
 
 
 def check_boundary_ledger(root: Path, comm) -> None:
-    """Each rank owns some boundary faces; the totals must include them all."""
+    """Each rank owns one open side with nonzero outflow; totals sum both ranks."""
     # Imported late, after the backend dimension is chosen.
-    from tests.test_boundaries import EULER, OUTFLOW, WALL, build, random_flow
+    from tests.test_boundaries import EULER, OUTFLOW, build, random_flow
 
     def case(name: str):
         simulation = build(
@@ -25,7 +25,7 @@ def check_boundary_ledger(root: Path, comm) -> None:
             EULER,
             random_flow(4, (64,)),
             cells=(64,),
-            boundaries=[(WALL, OUTFLOW)],
+            boundaries=[(OUTFLOW, OUTFLOW)],
             spacing=1.0 / 64,
             tag=lambda x, *_: x > 0.6,
         )
@@ -42,9 +42,12 @@ def check_boundary_ledger(root: Path, comm) -> None:
     simulation = case("open")
     result = simulation.run(stop_time=0.1)
     last = result.diagnostics[-1]["values"]
-    totals = tuple(result.boundary_outflow[simulation.energy].array.ravel())
+    energy_out = result.boundary_outflow[simulation.energy]
+    totals = tuple(energy_out.array.ravel())
     if len(set(comm.allgather(totals))) != 1:
         raise RuntimeError("MPI ranks disagree on the boundary outflow")
+    if not (energy_out.side("x", "lower") > 0.0 and energy_out.side("x", "upper") > 0.0):
+        raise RuntimeError(f"both open sides must record nonzero outflow: {totals}")
     if not last["outflow"] > 0.0 or last["relative_mass_error"] > 1.0e-13:
         raise RuntimeError(f"open-boundary energy budget does not close: {last}")
     restarted = case("open-restarted")
