@@ -284,7 +284,9 @@ RunOutcome RunSession::run(double stop_time, int start_step,
   }
   bool const has_operator = std::any_of(
       plan_.bound_nodes.begin(), plan_.bound_nodes.end(), [](auto const &node) {
-        return node.op == compiler::NodeOp::Advance && node.stage_index == 0 &&
+        return ((node.op == compiler::NodeOp::Advance &&
+                 node.stage_index == 0) ||
+                node.op == compiler::NodeOp::ApplySplitSources) &&
                !node.invocations.empty();
       });
   if (!has_operator) {
