@@ -169,11 +169,17 @@ def outer_speeds(eos, left, right, normal: int = 0):
         + shock_factor * np.maximum(pressures[0] - pressures[1], 0.0) / right[:, DENSITY]
     )
     down = np.minimum(
-        np.minimum(left[:, VX + normal] - left_shock, velocity[:, normal] - sound),
+        np.minimum(
+            np.minimum(left[:, VX + normal] - left_shock, velocity[:, normal] - sound),
+            right[:, VX + normal],
+        ),
         0.0,
     )
     up = np.maximum(
-        np.maximum(right[:, VX + normal] + right_shock, velocity[:, normal] + sound),
+        np.maximum(
+            np.maximum(right[:, VX + normal] + right_shock, velocity[:, normal] + sound),
+            left[:, VX + normal],
+        ),
         0.0,
     )
     return down, up
@@ -485,6 +491,22 @@ def test_hllc_tension_next_to_gas_keeps_waves_ordered(normal_velocity: float) ->
     assert s_left < 0.0 < s_right
     assert s_left < s_star < s_right
     assert -1.0e6 < p_star < 1.0
+
+
+def test_hllc_near_gamma_one_collision_keeps_waves_ordered() -> None:
+    """High-Mach converging collision near gamma = 1 keeps S_L < S_* < S_R.
+
+    Regression test: with gamma = 1.01 (gruneisen = 0.01), the Roe sound speed
+    grows too slowly with |u_L - u_R| and placed S_* outside [S_L, S_R] until
+    S_L <= u_R and S_R >= u_L were enforced.
+    """
+    eos = (1.01, 0.0, 0.0)
+    left = np.array([[1.0, 10.0, 0.0, 0.0, 100.0]])
+    right = np.array([[1.0, -10.0, 0.0, 0.0, 100.0]])
+    fan = testing.hllc_wave_fan(left, right, eos, eos, 0)
+    s_left, s_star, s_right, _, _ = fan[0]
+    assert s_left < 0.0 < s_right
+    assert s_left < s_star < s_right
 
 
 @given(cases(1), cases(1), st.sampled_from([0, 1, 2]))

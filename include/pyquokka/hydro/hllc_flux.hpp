@@ -40,12 +40,11 @@ struct SignalSpeeds {
 //
 // Each side also bounds the shock speed driven by a positive pressure jump into
 // that side:
-//   c_shock^2 = c^2 + (1 + gruneisen / 2) * max(P_other - P, 0) / rho.
-// Across different stiffening pressures (for example condensed matter in
-// tension beside gas), both acoustic sound speeds can be small compared to
-// sqrt(|P_r - P_l| / rho). Including this term keeps the contact speed S_*
-// inside [S_L, S_R], vanishes for equal pressures (preserving contacts bit for
-// bit), and equals the exact shock speed on a stationary stiffened-gas shock.
+//   c_shock^2 = c^2 + (1 + gruneisen / 2) * max(P_other - P, 0) / rho,
+// and bounds S_L <= u_r, S_R >= u_l. Together these guarantee S_L < S_* < S_R
+// unconditionally across arbitrary stiffening pressures and converging
+// collisions (including near gamma = 1), vanish for equal pressures (preserving
+// contacts bit for bit), and preserve exact stationary stiffened-gas shocks.
 template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE SignalSpeeds
 signal_speeds(PrimitiveState const &l, PrimitiveState const &r,
@@ -76,8 +75,10 @@ signal_speeds(PrimitiveState const &l, PrimitiveState const &r,
       r.sound_speed * r.sound_speed +
       shock_factor * amrex::max(l.pressure - r.pressure, amrex::Real(0.0)) /
           r.density);
-  return {amrex::min(u_left - left_shock, roe_velocity - roe_sound),
-          amrex::max(u_right + right_shock, roe_velocity + roe_sound)};
+  return {amrex::min(amrex::min(u_left - left_shock, roe_velocity - roe_sound),
+                     u_right),
+          amrex::max(amrex::max(u_right + right_shock, roe_velocity + roe_sound),
+                     u_left)};
 }
 
 // The state at the interface: one of the two inputs, compressed by an outer wave

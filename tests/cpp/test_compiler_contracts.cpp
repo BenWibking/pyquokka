@@ -416,6 +416,22 @@ void verify_family_extents() {
         "with 1 components per member, but its owner declares 3");
   }
 
+  // Duplicate mixed family + non-family read of the same family Field, and an
+  // empty-resource wildcard FamilyUseContract, must both be rejected.
+  {
+    auto const owner = family_instance("owner", "weight", 3);
+    auto mixed = family_instance("reader", "rate", 3);
+    mixed.contract.tasks[0].reads.push_back(mixed.contract.tasks[0].reads[0]);
+    expect_contract_failure(family_input({owner, mixed}),
+                            "through a non-family read binding");
+
+    auto wildcard = family_instance("untyped_reader");
+    wildcard.contract.tasks[0].family_uses.push_back(
+        {"test.members.cell_average@1", "species", 1, ""});
+    expect_contract_failure(family_input({owner, wildcard}),
+                            "without a bound resource");
+  }
+
   // Non-family binding (including untyped Task) on a family Field is rejected,
   // even when N = 1 (scalar collision) or N = 3 (3-vector collision).
   for (int n : {1, 3}) {

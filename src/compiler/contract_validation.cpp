@@ -355,8 +355,15 @@ void validate_family_uses(ComponentInstance const &instance,
                           std::map<std::string, FieldSchema> const &fields) {
   auto extents = family_extents(instance);
 
-  // Validate every declared family_use entry on the Task.
+  // Validate every declared family_use entry on the Task, and count each
+  // (field, resolved resource) pair so every family access matches 1-to-1.
+  std::map<std::pair<std::string, std::string>, int> family_use_counts;
   for (auto const &use : task.family_uses) {
+    if (use.resource.empty()) {
+      throw ContractFailure("task " + task.id + " of " + instance.instance_id +
+                            " declares family use for " + use.field +
+                            " without a bound resource");
+    }
     auto const field = fields.find(use.field);
     if (field == fields.end()) {
       throw ContractFailure("task " + task.id + " of " + instance.instance_id +
@@ -395,19 +402,20 @@ void validate_family_uses(ComponentInstance const &instance,
           format_member_names(found->second.names) + ", " + use.field +
           " has " + format_member_names(names));
     }
+    ++family_use_counts[{use.field, resolve_resource(instance, use.resource)}];
   }
 
   // Reject binding any family Field through a non-family read/create/flux/
-  // source access (including untyped and diagnostic Tasks, even when
-  // N * member_components == Q::components).
-  auto const has_family_use = [&](std::string const &field_id,
-                                  std::string const &resolved_resource) {
-    return std::any_of(
-        task.family_uses.begin(), task.family_uses.end(),
-        [&](FamilyUseContract const &use) {
-          return use.field == field_id &&
-                 (use.resource.empty() || use.resource == resolved_resource);
-        });
+  // source access (including untyped, diagnostic, or duplicate mixed-binding
+  // Tasks, even when N * member_components == Q::components).
+  auto const consume_family_use = [&](std::string const &field_id,
+                                      std::string const &resolved_resource) {
+    auto it = family_use_counts.find({field_id, resolved_resource});
+    if (it == family_use_counts.end() || it->second <= 0) {
+      return false;
+    }
+    --(it->second);
+    return true;
   };
   auto const check_resources = [&](std::vector<std::string> const &resources,
                                    char const *access_kind) {
@@ -416,7 +424,7 @@ void validate_family_uses(ComponentInstance const &instance,
       auto const field_id = semantic_type_id_from_resource(resolved);
       auto const found = fields.find(field_id);
       if (found != fields.end() && !found->second.family.empty() &&
-          !has_family_use(field_id, resolved)) {
+          !consume_family_use(field_id, resolved)) {
         throw ContractFailure(
             "task " + task.id + " of " + instance.instance_id + " binds family "
             "field " +

@@ -984,3 +984,59 @@ def test_restart_requires_the_same_materials(tmp_path: Path) -> None:
     ):
         with pytest.raises(FatalRuntimeError, match="checkpoint identity mismatch"):
             with_checkpoint(name, other).run(**restart)
+
+
+def test_family_mapping_handles_numpy_scalars_and_int_overflow(tmp_path: Path) -> None:
+    """NumPy real scalars are accepted; overflowing Python ints and bools raise ContractError."""
+    def make_sim(gamma_map):
+        sim = qk.Simulation(
+            dimension=DIMENSION,
+            domain=qk.Domain(
+                cells=(8,) * DIMENSION,
+                lower=(0.0,) * DIMENSION,
+                upper=(1.0,) * DIMENSION,
+                periodic=(True,) * DIMENSION,
+            ),
+            amr=qk.AMR(
+                max_level=0,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=8,
+            ),
+            output_directory=tmp_path / "out",
+        )
+        hydro = sim.add(
+            COMPONENT,
+            gamma=gamma_map,
+            stiffening_pressure={"gas": np.float32(0.0)},
+            specific_heat={"gas": np.int64(1)},
+            energy_offset={"gas": np.int32(0)},
+        )
+        sim.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        @sim.initial_condition(hydro.partial_densities)
+        def init_p(ctx):
+            for block in ctx.blocks():
+                for member_name in block.member_names:
+                    block.member(member_name)[...] = 1.0
+
+        @sim.initial_condition(hydro.momentum)
+        def init_m(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 0.0
+
+        @sim.initial_condition(hydro.total_energy)
+        def init_e(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 5.0
+
+        return sim
+
+    compiled = make_sim({"gas": np.float32(1.4)}).compile()
+    assert compiled.plan_hash
+
+    with pytest.raises(ContractError, match="overflows float"):
+        make_sim({"gas": 10**400}).compile()
+
+    with pytest.raises(ContractError, match="must be numeric"):
+        make_sim({"gas": np.bool_(True)}).compile()

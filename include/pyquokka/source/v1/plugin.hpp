@@ -92,8 +92,8 @@ public:
   // Recorded by TypedTaskBuilder, so that plan compilation can check that every
   // family Field and per-member mapping the Task uses has the same member set
   // and per-member component count (ADR 0009).
-  Task &uses_family(Field const &field, int member_components = 1,
-                    std::string resource = {}) {
+  Task &uses_family(Field const &field, int member_components,
+                    std::string resource) {
     if (!field.family().empty()) {
       family_uses_.push_back(
           {field.id(), field.family(), member_components, std::move(resource)});
