@@ -334,19 +334,55 @@ public:
   static_assert(QuantityT::components == 1,
                 "family members must be scalar quantities");
 
+  using quantity_type = QuantityT;
+  using tag_type = Tag;
+  using flux_type = FluxOf<QuantityT>;
+
   template <Axis A>
-  [[nodiscard]] FamilyFaceFluxView<QuantityT, Tag, A> axis() const {
+  [[nodiscard]] FamilyFaceFluxView<QuantityT, Tag, A> const &
+  axis() const noexcept {
     static_assert(static_cast<std::size_t>(A) < AMREX_SPACEDIM);
-    return detail::FamilyAccess::make<FamilyFaceFluxView<QuantityT, Tag, A>>(
-        views_[static_cast<int>(A)]);
+    if constexpr (A == Axis::x) {
+      return x_;
+    }
+#if AMREX_SPACEDIM >= 2
+    else if constexpr (A == Axis::y) {
+      return y_;
+    }
+#endif
+#if AMREX_SPACEDIM >= 3
+    else if constexpr (A == Axis::z) {
+      return z_;
+    }
+#endif
   }
 
 private:
   friend struct detail::FamilyAccess;
   explicit FamilyDirectionalFluxView(
       amrex::Array<RealFaceFluxView, AMREX_SPACEDIM> const &views)
-      : views_(views) {}
-  amrex::Array<RealFaceFluxView, AMREX_SPACEDIM> views_;
+      : x_(detail::FamilyAccess::make<FamilyFaceFluxView<QuantityT, Tag, Axis::x>>(
+            views[0]))
+#if AMREX_SPACEDIM >= 2
+        ,
+        y_(detail::FamilyAccess::make<FamilyFaceFluxView<QuantityT, Tag, Axis::y>>(
+            views[1]))
+#endif
+#if AMREX_SPACEDIM >= 3
+        ,
+        z_(detail::FamilyAccess::make<FamilyFaceFluxView<QuantityT, Tag, Axis::z>>(
+            views[2]))
+#endif
+  {
+  }
+
+  FamilyFaceFluxView<QuantityT, Tag, Axis::x> x_;
+#if AMREX_SPACEDIM >= 2
+  FamilyFaceFluxView<QuantityT, Tag, Axis::y> y_;
+#endif
+#if AMREX_SPACEDIM >= 3
+  FamilyFaceFluxView<QuantityT, Tag, Axis::z> z_;
+#endif
 };
 
 // Bounded loop combinators anchored by family views (ADR 0009 decision 2).
