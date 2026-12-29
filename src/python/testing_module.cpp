@@ -293,10 +293,11 @@ OutputRealArray stiffened_gas_state(InputRealArray const &states,
   return result;
 }
 
-OutputRealArray material_flux(InputRealArray const &left,
-                              InputRealArray const &right,
-                              std::array<amrex::Real, 3> parameters, int normal,
-                              std::string const &solver) {
+OutputRealArray two_material_flux(InputRealArray const &left,
+                                  InputRealArray const &right,
+                                  std::array<amrex::Real, 3> left_parameters,
+                                  std::array<amrex::Real, 3> right_parameters,
+                                  int normal, std::string const &solver) {
   if (solver != "hllc" && solver != "llf") {
     throw std::invalid_argument("solver must be hllc or llf");
   }
@@ -326,8 +327,10 @@ OutputRealArray material_flux(InputRealArray const &left,
     for (std::size_t n = 0; n < count; ++n) {
       auto const *l_row = left.data() + n * state_width;
       auto const *r_row = right.data() + n * state_width;
-      auto const l_eos = single_material_eos(l_row[0], l_row[4], parameters);
-      auto const r_eos = single_material_eos(r_row[0], r_row[4], parameters);
+      auto const l_eos =
+          single_material_eos(l_row[0], l_row[4], left_parameters);
+      auto const r_eos =
+          single_material_eos(r_row[0], r_row[4], right_parameters);
       auto const l = complete(l_row, l_eos);
       auto const r = complete(r_row, r_eos);
       amrex::Real const gruneisen = amrex::max(l_eos.gruneisen, r_eos.gruneisen);
@@ -337,6 +340,65 @@ OutputRealArray material_flux(InputRealArray const &left,
       write_flux(solver == "hllc" ? evaluate(pyquokka::hydro::Hllc{})
                                   : evaluate(pyquokka::hydro::Llf{}),
                  result.data() + n * state_width);
+    }
+  });
+  return result;
+}
+
+OutputRealArray material_flux(InputRealArray const &left,
+                              InputRealArray const &right,
+                              std::array<amrex::Real, 3> parameters, int normal,
+                              std::string const &solver) {
+  return two_material_flux(left, right, parameters, parameters, normal, solver);
+}
+
+// Columns 0-4 are (S_L, S_*, S_R, P_*, from_left).
+OutputRealArray hllc_wave_fan(InputRealArray const &left,
+                              InputRealArray const &right,
+                              std::array<amrex::Real, 3> left_parameters,
+                              std::array<amrex::Real, 3> right_parameters,
+                              int normal) {
+  require_rows(left, "left");
+  require_rows(right, "right");
+  if (left.shape(0) != right.shape(0)) {
+    throw std::invalid_argument("left and right batches differ in length");
+  }
+  if (normal < 0 || normal >= 3) {
+    throw std::invalid_argument("normal must be 0, 1, or 2");
+  }
+  auto const count = left.shape(0);
+  auto result = new_rows(count);
+  auto const complete = [](amrex::Real const *row,
+                           pyquokka::hydro::MixtureState const &eos) {
+    PrimitiveState state{};
+    state.density = row[0];
+    state.velocity = {row[1], row[2], row[3]};
+    state.pressure = eos.pressure;
+    state.sound_speed = eos.sound_speed;
+    state.total_energy =
+        row[0] * (row[4] + 0.5 * pyquokka::hydro::squared_norm(state.velocity));
+    return state;
+  };
+  with_axis(normal, [&](auto axis_tag) {
+    constexpr pyquokka::Axis A = axis_tag.value;
+    for (std::size_t n = 0; n < count; ++n) {
+      auto const *l_row = left.data() + n * state_width;
+      auto const *r_row = right.data() + n * state_width;
+      auto const l_eos =
+          single_material_eos(l_row[0], l_row[4], left_parameters);
+      auto const r_eos =
+          single_material_eos(r_row[0], r_row[4], right_parameters);
+      auto const l = complete(l_row, l_eos);
+      auto const r = complete(r_row, r_eos);
+      amrex::Real const gruneisen = amrex::max(l_eos.gruneisen, r_eos.gruneisen);
+      auto const signal = pyquokka::hydro::signal_speeds<A>(l, r, gruneisen);
+      auto const fan = pyquokka::hydro::Hllc::fan<A>(l, r, gruneisen);
+      auto *out = result.data() + n * state_width;
+      out[0] = signal.down;
+      out[1] = fan.velocity;
+      out[2] = signal.up;
+      out[3] = fan.pressure;
+      out[4] = fan.from_left ? 1.0 : 0.0;
     }
   });
   return result;
@@ -508,6 +570,11 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
   module.def("material_flux", &material_flux, nb::arg("left"),
              nb::arg("right"), nb::arg("eos"), nb::arg("normal"),
              nb::arg("solver"));
+  module.def("two_material_flux", &two_material_flux, nb::arg("left"),
+             nb::arg("right"), nb::arg("left_eos"), nb::arg("right_eos"),
+             nb::arg("normal"), nb::arg("solver"));
+  module.def("hllc_wave_fan", &hllc_wave_fan, nb::arg("left"), nb::arg("right"),
+             nb::arg("left_eos"), nb::arg("right_eos"), nb::arg("normal"));
   module.def("initialize_amrex_with_exceptions",
              &initialize_amrex_with_exceptions);
   module.def("read_plotfile", &read_plotfile, nb::arg("path"));

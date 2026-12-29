@@ -112,8 +112,10 @@ struct StiffenedGasMixture {
           return term;
         });
     amrex::Real const target = thermal_energy - present.softest;
-    if (!present.admissible || !(present.density > 0.0) || !(target > 0.0) ||
-        !std::isfinite(target)) {
+    if (!present.admissible || !(present.density > 0.0) ||
+        !(present.heat > 0.0) || !std::isfinite(present.heat) ||
+        !(present.gas > 0.0) || !std::isfinite(present.gas) ||
+        !(target > 0.0) || !std::isfinite(target)) {
       return result;
     }
 
@@ -157,35 +159,60 @@ struct StiffenedGasMixture {
     amrex::Real low = amrex::max(
         target * (softest_gas.s / (present.gamma_max * present.heat)),
         std::numeric_limits<amrex::Real>::min());
+    if (!(high > 0.0) || !std::isfinite(high) || !(low <= high)) {
+      return result;
+    }
     // Exact when all d_k vanish.
-    amrex::Real x = amrex::min(high, target * present.gas / present.heat);
+    amrex::Real x =
+        amrex::Clamp(target * (present.gas / present.heat), low, high);
     constexpr amrex::Real tolerance =
         8.0 * std::numeric_limits<amrex::Real>::epsilon();
+    constexpr amrex::Real bracket_residual_limit = 64.0 * tolerance;
     constexpr int maximum_iterations = 200;
     for (int iteration = 0; iteration < maximum_iterations; ++iteration) {
       Sums const sums = sums_at(x);
-      amrex::Real const ratio = x * sums.n / (sums.s * target);
+      if (!(sums.n > 0.0) || !std::isfinite(sums.n) || !(sums.s > 0.0) ||
+          !std::isfinite(sums.s)) {
+        return result;
+      }
+      // Keep every factor dimensionless so extreme rho * cv or target scales do
+      // not overflow or underflow intermediate products.
+      amrex::Real const ratio = (x / target) * (sums.n / sums.s);
       // d log H / d log x, which lies in (0, 1]. This form is a sum of two
       // non-negative terms (the second by the Cauchy-Schwarz inequality), so
       // it stays accurate when only a trace of the softest material is present.
-      amrex::Real const spread = amrex::max(
-          sums.near * sums.far - sums.cross * sums.cross, amrex::Real(0.0));
-      amrex::Real const slope =
-          (sums.near * present.heat + spread) / (sums.n * sums.s);
-      if (!(ratio > 0.0) || !std::isfinite(ratio) || !(slope > 0.0)) {
+      amrex::Real const near_s = sums.near / sums.s;
+      amrex::Real const far_n = sums.far / sums.n;
+      amrex::Real const cross_s = sums.cross / sums.s;
+      amrex::Real const cross_n = sums.cross / sums.n;
+      amrex::Real const spread =
+          amrex::max(near_s * far_n - cross_s * cross_n, amrex::Real(0.0));
+      amrex::Real const slope = near_s * (present.heat / sums.n) + spread;
+      if (!(ratio > 0.0) || !std::isfinite(ratio) || !(slope > 0.0) ||
+          !std::isfinite(slope)) {
         return result;
       }
-      if (std::abs(ratio - 1.0) <= tolerance ||
-          high - low <= tolerance * high) {
+      bool const residual_converged = std::abs(ratio - 1.0) <= tolerance;
+      bool const bracket_collapsed = high - low <= tolerance * high;
+      if (residual_converged || bracket_collapsed) {
+        // Reject a collapsed bracket whose residual is still large (for
+        // example when the true root underflowed below DBL_MIN).
+        if (!residual_converged &&
+            std::abs(ratio - 1.0) > bracket_residual_limit) {
+          return result;
+        }
         result.pressure = x - present.softest;
         result.temperature = x / sums.s;
-        result.sound_speed =
-            std::sqrt((target + x) * x / (present.density * target * slope));
-        result.gruneisen = x / (target * slope);
+        result.gruneisen = (x / target) / slope;
+        amrex::Real const enthalpy =
+            (target / present.density) + (x / present.density);
+        result.sound_speed = std::sqrt(result.gruneisen * enthalpy);
         result.valid = std::isfinite(result.pressure) &&
                        std::isfinite(result.temperature) &&
+                       std::isfinite(result.gruneisen) &&
                        std::isfinite(result.sound_speed) &&
-                       result.temperature > 0.0 && result.sound_speed > 0.0;
+                       result.temperature > 0.0 && result.gruneisen > 0.0 &&
+                       result.sound_speed > 0.0;
         return result;
       }
       if (ratio > 1.0) {

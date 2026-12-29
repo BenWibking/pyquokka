@@ -133,13 +133,14 @@ def interface_scale(eos, left, right) -> np.ndarray:
 
 
 def outer_speeds(eos, left, right, normal: int = 0):
-    """Einfeldt/Roe outer wave speeds, clipped at zero, from the textbook Roe average.
+    """Einfeldt/Roe + pressure-jump outer wave speeds, clipped at zero.
 
     The enthalpy is built from P + P_inf, which turns a stiffened gas into an
-    ideal one. The kernel instead averages sound speeds.
+    ideal one. The kernel instead averages sound speeds and includes the
+    Rankine-Hugoniot pressure-jump shock bound.
     """
     gamma, stiffening, offset = eos
-    roots, velocities, enthalpies, signals = [], [], [], []
+    roots, velocities, enthalpies, signals, pressures, sounds = [], [], [], [], [], []
     for states, sign in ((left, -1.0), (right, 1.0)):
         density, velocity = states[:, DENSITY], states[:, VELOCITY]
         thermal = density * (states[:, ENERGY] - offset) - stiffening
@@ -147,6 +148,8 @@ def outer_speeds(eos, left, right, normal: int = 0):
         velocities.append(velocity)
         enthalpies.append(gamma * thermal / density + 0.5 * (velocity**2).sum(1))
         sound = np.sqrt(gamma * (gamma - 1.0) * thermal / density)
+        sounds.append(sound)
+        pressures.append((gamma - 1.0) * thermal - stiffening)
         signals.append(velocity[:, normal] + sign * sound)
     total = roots[0] + roots[1]
     velocity = (roots[0][:, None] * velocities[0] + roots[1][:, None] * velocities[1])
@@ -156,8 +159,23 @@ def outer_speeds(eos, left, right, normal: int = 0):
     sound = np.sqrt(
         np.maximum((gamma - 1.0) * (enthalpy - 0.5 * (velocity**2).sum(1)), 0.0)
     )
-    down = np.minimum(np.minimum(signals[0], velocity[:, normal] - sound), 0.0)
-    up = np.maximum(np.maximum(signals[1], velocity[:, normal] + sound), 0.0)
+    shock_factor = 0.5 * (gamma + 1.0)
+    left_shock = np.sqrt(
+        sounds[0] ** 2
+        + shock_factor * np.maximum(pressures[1] - pressures[0], 0.0) / left[:, DENSITY]
+    )
+    right_shock = np.sqrt(
+        sounds[1] ** 2
+        + shock_factor * np.maximum(pressures[0] - pressures[1], 0.0) / right[:, DENSITY]
+    )
+    down = np.minimum(
+        np.minimum(left[:, VX + normal] - left_shock, velocity[:, normal] - sound),
+        0.0,
+    )
+    up = np.maximum(
+        np.maximum(right[:, VX + normal] + right_shock, velocity[:, normal] + sound),
+        0.0,
+    )
     return down, up
 
 
@@ -447,3 +465,74 @@ def test_donor_cell_update_stays_in_the_eos_domain(solver, case, cfl) -> None:
         + np.abs(ratio[:, 0]) * (np.abs(upper[:, 4]) + np.abs(lower[:, 4]))
     )
     report_failure((thermal + noise) / noise, cells, eos=eos, cfl=cfl)
+
+
+@pytest.mark.parametrize("normal_velocity", [0.0, 3.0])
+def test_hllc_tension_next_to_gas_keeps_waves_ordered(normal_velocity: float) -> None:
+    """Condensed matter in tension beside ideal gas (Pi_L != Pi_R).
+
+    Regression test: without the Rankine-Hugoniot pressure-jump wave-speed
+    bound, both acoustic sound speeds are O(1) while P_R - P_L ~ 1e6, placing
+    S_* five orders of magnitude outside [S_L, S_R] at u = 0 and triggering a
+    bogus supersonic upwind branch at u = +3.
+    """
+    water = (4.4, 1.0e6, 0.0)  # P_L = -1e6 + 1, c_L ~ 2.1
+    gas = (1.4, 0.0, 0.0)  # P_R = +1, c_R ~ 1.18
+    left = np.array([[1.0, normal_velocity, 0.0, 0.0, (1.0 / 3.4 + 1.0e6)]])
+    right = np.array([[1.0, normal_velocity, 0.0, 0.0, (1.0 / 0.4)]])
+    fan = testing.hllc_wave_fan(left, right, water, gas, 0)
+    s_left, s_star, s_right, p_star, _ = fan[0]
+    assert s_left < 0.0 < s_right
+    assert s_left < s_star < s_right
+    assert -1.0e6 < p_star < 1.0
+
+
+@given(cases(1), cases(1), st.sampled_from([0, 1, 2]))
+def test_two_material_hllc_wave_fan_and_symmetry(left_case, right_case, normal) -> None:
+    """Distinct EOSs across a face keep S_L <= S_* <= S_R and reflection symmetry."""
+    left_eos, left, _ = left_case
+    right_eos, right, _ = right_case
+    left, right = left[:, 0], right[:, 0]
+    keep = evaluate(left_eos, left)[2] & evaluate(right_eos, right)[2]
+    left, right = left[keep], right[keep]
+    if not len(left):
+        return
+    fan = testing.hllc_wave_fan(left, right, left_eos, right_eos, normal)
+    s_left, s_star, s_right = fan[:, 0], fan[:, 1], fan[:, 2]
+    subsonic = (s_left < 0.0) & (s_right > 0.0)
+    if np.any(subsonic):
+        scale = np.maximum(np.abs(s_left[subsonic]), np.abs(s_right[subsonic]))
+        margin = np.minimum(
+            s_star[subsonic] - s_left[subsonic],
+            s_right[subsonic] - s_star[subsonic],
+        )
+        assert np.all(margin >= -16.0 * EPS * scale), (margin / scale).min()
+
+    flux = testing.two_material_flux(left, right, left_eos, right_eos, normal, "hllc")
+    mirrored = testing.two_material_flux(
+        reflect(right, normal), reflect(left, normal), right_eos, left_eos, normal, "hllc"
+    )
+    expected = -flux
+    expected[:, VX + normal] *= -1.0
+    scale = np.maximum(
+        interface_scale(left_eos, left, right),
+        interface_scale(right_eos, left, right),
+    )
+    # Cross-material pressure jump can exceed single-EOS acoustic speeds.
+    dp = np.abs(evaluate(left_eos, left)[0] - evaluate(right_eos, right)[0])
+    shock_speed = np.sqrt(
+        (1.0 + 0.5 * max(left_eos[0], right_eos[0]))
+        * dp
+        / np.minimum(left[:, DENSITY], right[:, DENSITY])
+    )
+    density = np.maximum(left[:, DENSITY], right[:, DENSITY])
+    energy = max(left_eos[0], right_eos[0]) * np.maximum(
+        energy_scale(left_eos, left), energy_scale(right_eos, right)
+    )
+    scale[:, 0] = np.maximum(scale[:, 0], density * shock_speed)
+    scale[:, VELOCITY] = np.maximum(
+        scale[:, VELOCITY], (density * shock_speed**2 + energy)[:, None]
+    )
+    scale[:, 4] = np.maximum(scale[:, 4], energy * shock_speed)
+    margin = 16.0 * EPS - (np.abs(mirrored - expected) / scale).max(axis=1)
+    report_failure(margin / EPS, np.stack([left, right], 1), left_eos=left_eos, right_eos=right_eos)

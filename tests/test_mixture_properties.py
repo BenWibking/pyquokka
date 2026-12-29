@@ -261,3 +261,52 @@ def test_newton_overshoot_is_bracketed() -> None:
     )
     assert valid[0]
     assert pressure[0] == pytest.approx(excess, rel=1.0e-9)
+
+
+def test_underflowed_root_below_dbl_min_is_rejected() -> None:
+    """A trace soft material whose true root x* < DBL_MIN must not return valid.
+
+    Regression test: clamping `low` to DBL_MIN and exiting on bracket collapse
+    without checking the residual returned valid=True with ratio ~ 2.0 (2x
+    energy error) and a sound speed off by 150 orders of magnitude.
+    """
+    eos = (np.array([1.4, 2.0]), np.array([0.0, 1.0]), np.array([1.0, 1.0]))
+    partial = np.array([[1.0e-312, 1.0]])
+    thermal = np.array([1.0])
+    _, _, _, valid = solve(eos, partial, thermal)
+    assert not valid[0]
+
+
+@pytest.mark.parametrize(
+    ("density", "thermal"),
+    [
+        (1.0e-165, 1.0),
+        (1.0e165, 1.0),
+        (1.0e100, 1.0e160),
+    ],
+)
+def test_extreme_binary64_scales_stay_valid_and_exact(
+    density: float, thermal: float
+) -> None:
+    """Dimensionless ratio/slope/sound-speed formulas avoid squaring rho*cv or u.
+
+    Regression test: unnormalized `(sums.near * present.heat) / (sums.n * sums.s)`
+    and `(target + x) * x` overflowed or underflowed at 1e+/-154 even for N=1.
+    """
+    gamma = 1.4
+    result = testing.mixture_state(
+        np.array([[density]]),
+        np.array([thermal]),
+        [[gamma], [0.0], [1.0]],
+    )
+    pressure, temperature, sound, valid, gruneisen = result[0]
+    assert valid == 1.0
+    assert np.isclose(pressure, (gamma - 1.0) * thermal, rtol=1.0e-13, atol=0.0)
+    assert np.isclose(temperature, thermal / density, rtol=1.0e-13, atol=0.0)
+    assert np.isclose(
+        sound,
+        np.sqrt(gamma * (gamma - 1.0) * (thermal / density)),
+        rtol=1.0e-13,
+        atol=0.0,
+    )
+    assert np.isclose(gruneisen, gamma - 1.0, rtol=1.0e-13, atol=0.0)

@@ -28,14 +28,24 @@ struct SignalSpeeds {
   amrex::Real up = 0.0;
 };
 
-// Outer wave speeds of HLLC: the outermost of each state's own signal and the
-// Roe average's. down < up always, because roe_sound > 0.
+// Outer wave speeds of HLLC: the outermost of the Roe average's signal and each
+// side's Rankine-Hugoniot pressure-jump shock speed. down < up always, because
+// roe_sound > 0.
 //
 // `gruneisen` is dP/d(rho e) at fixed density. The Roe-averaged sound speed is
 //   c^2 = <c^2> + gruneisen / 2 * w_l w_r |u_r - u_l|^2,   w ~ sqrt(rho),
 // which is exact for a stiffened gas and an approximation otherwise. The term
 // in u_r - u_l is Einfeldt's, whose coefficient 1/2 is too small for
 // gamma > 2, as in water.
+//
+// Each side also bounds the shock speed driven by a positive pressure jump into
+// that side:
+//   c_shock^2 = c^2 + (1 + gruneisen / 2) * max(P_other - P, 0) / rho.
+// Across different stiffening pressures (for example condensed matter in
+// tension beside gas), both acoustic sound speeds can be small compared to
+// sqrt(|P_r - P_l| / rho). Including this term keeps the contact speed S_*
+// inside [S_L, S_R], vanishes for equal pressures (preserving contacts bit for
+// bit), and equals the exact shock speed on a stationary stiffened-gas shock.
 template <pyquokka::Axis Normal>
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE SignalSpeeds
 signal_speeds(PrimitiveState const &l, PrimitiveState const &r,
@@ -57,8 +67,17 @@ signal_speeds(PrimitiveState const &l, PrimitiveState const &r,
                 share_right * r.sound_speed * r.sound_speed +
                 0.5 * gruneisen * share_left * share_right *
                     squared_norm(jump));
-  return {amrex::min(u_left - l.sound_speed, roe_velocity - roe_sound),
-          amrex::max(u_right + r.sound_speed, roe_velocity + roe_sound)};
+  amrex::Real const shock_factor = 1.0 + 0.5 * gruneisen;
+  amrex::Real const left_shock = std::sqrt(
+      l.sound_speed * l.sound_speed +
+      shock_factor * amrex::max(r.pressure - l.pressure, amrex::Real(0.0)) /
+          l.density);
+  amrex::Real const right_shock = std::sqrt(
+      r.sound_speed * r.sound_speed +
+      shock_factor * amrex::max(l.pressure - r.pressure, amrex::Real(0.0)) /
+          r.density);
+  return {amrex::min(u_left - left_shock, roe_velocity - roe_sound),
+          amrex::max(u_right + right_shock, roe_velocity + roe_sound)};
 }
 
 // The state at the interface: one of the two inputs, compressed by an outer wave
