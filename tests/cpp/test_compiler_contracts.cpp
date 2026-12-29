@@ -763,6 +763,25 @@ int main() {
     auto const storage = compile(bounded).execution_plan.storage;
     assert(storage[0].reflects_as_vector && !storage[0].decides_outflow);
   }
+  {
+    auto bad_vector_width = bounded;
+    bad_vector_width.components[0].contract.fields[0].components = 2;
+    bad_vector_width.components[0].contract.semantic_types[0].shape = {2};
+    expect_contract_failure(std::move(bad_vector_width),
+                            "must have 3 components, got 2");
+  }
+  {
+    auto vec_owner = family_instance("vec_owner", "weight", 2);
+    vec_owner.contract.fields[0].spatial_vector = true;
+    auto family_vector_bounded = family_input({vec_owner});
+    family_vector_bounded.mesh.periodic[0] = 0;
+    family_vector_bounded.mesh.boundaries.assign(
+        PYQUOKKA_SPACEDIM, {BoundaryKind::periodic, BoundaryKind::periodic});
+    family_vector_bounded.mesh.boundaries[0] = {BoundaryKind::reflecting,
+                                                BoundaryKind::reflecting};
+    expect_contract_failure(std::move(family_vector_bounded),
+                            "cannot be both a family and a spatial_vector");
+  }
   bounded.mesh.boundaries[0][1] = BoundaryKind::outflow;
   expect_contract_failure(bounded, "this simulation has 0 and 1");
   bounded.components[0].contract.semantic_types[0].dimensions =
