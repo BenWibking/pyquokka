@@ -312,3 +312,232 @@ def test_verify_checkpoint_rejects_wrong_boundary_outflow_length(
     outflow_file.write_text(json.dumps([0.0]), encoding="utf-8")
     with pytest.raises(CheckpointMismatchError, match="boundary outflow size mismatch"):
         qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
+
+
+def test_verify_checkpoint_rejects_v5_schema_without_boundary_outflow(
+    tmp_path: Path,
+) -> None:
+    """Pre-ledger v5 checkpoints (schema=5, no BoundaryOutflow.json) are rejected."""
+    cells = (16,) * DIMENSION
+    simulation = build(
+        tmp_path / "run",
+        EULER,
+        random_flow(3, cells),
+        cells=cells,
+        boundaries=[(WALL, OUTFLOW)] * DIMENSION,
+        spacing=1.0 / 16,
+    )
+
+    @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def save(status):
+        return [qk.RequestCheckpoint()] if status.coarse_step == 1 else []
+
+    result = simulation.run(stop_time=0.05)
+    checkpoint = result.checkpoints[0]
+    compiled = simulation.compile()
+
+    header_file = checkpoint / "Header.json"
+    header = json.loads(header_file.read_text(encoding="utf-8"))
+    header["schema"] = 5
+    header_file.write_text(json.dumps(header), encoding="utf-8")
+    (checkpoint / "BoundaryOutflow.json").unlink()
+
+    with pytest.raises(CheckpointMismatchError, match="unsupported checkpoint schema"):
+        qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
+
+
+def test_forward_euler_boundary_budget_closes_with_amr(tmp_path: Path) -> None:
+    """Boundary ledger budget closes for single-stage subcycled Forward Euler."""
+    cells = (32,) * DIMENSION
+    spacing = 1.0 / 32
+    boundaries = ((WALL, OUTFLOW),) * DIMENSION
+    sim = qk.Simulation(
+        dimension=DIMENSION,
+        domain=qk.Domain(
+            cells=cells,
+            lower=(0.0,) * DIMENSION,
+            upper=(1.0,) * DIMENSION,
+            periodic=(False,) * DIMENSION,
+            boundaries=boundaries,
+        ),
+        amr=qk.AMR(
+            max_level=1,
+            refinement_ratio=2,
+            subcycling=True,
+            max_grid_size=16,
+        ),
+        output_directory=tmp_path,
+        plot_interval=1,
+    )
+    hydro = sim.add("org.pyquokka.hydro:euler_hllc", gamma=GAMMA, cfl=0.2)
+    sim.set_integrator("org.pyquokka.integrator:subcycled_forward_euler")
+
+    @sim.initial_condition(hydro.density)
+    def init_rho(ctx):
+        for block in ctx.blocks():
+            x = block.cell_centers("x")
+            block.array[...] = 1.2 + 0.2 * np.cos(2.0 * np.pi * x)
+
+    @sim.initial_condition(hydro.momentum)
+    def init_mom(ctx):
+        for block in ctx.blocks():
+            x = block.cell_centers("x")
+            block.array[...] = 0.0
+            block.array[..., 0] = 0.5 * (1.2 + 0.2 * np.cos(2.0 * np.pi * x))
+
+    @sim.initial_condition(hydro.total_energy)
+    def init_e(ctx):
+        for block in ctx.blocks():
+            x = block.cell_centers("x")
+            rho = 1.2 + 0.2 * np.cos(2.0 * np.pi * x)
+            block.array[...] = 1.5 / (GAMMA - 1.0) + 0.5 * rho * 0.25
+
+    @sim.refinement_policy
+    def refine(ctx):
+        for block in ctx.blocks():
+            mask = block.cell_centers("x") > 0.5
+            if DIMENSION == 2:
+                mask = mask & np.isfinite(block.cell_centers("y"))
+            block.tag_where(mask)
+
+    result = sim.run(stop_time=0.05)
+    assert result.coarse_steps >= 3
+    left = np.concatenate(
+        [
+            result.boundary_outflow[field].array
+            for field in (hydro.density, hydro.momentum, hydro.total_energy)
+        ]
+    )
+    before, magnitude = integrals(result.plotfiles[0], spacing)
+    after, _ = integrals(result.plotfiles[-1], spacing)
+    scale = magnitude + np.abs(left).sum((1, 2))
+    assert np.all(np.abs(after + left.sum((1, 2)) - before) <= 1.0e-13 * scale)
+    assert result.boundary_outflow[hydro.density].side("x", "upper") > 0.0
+
+
+@pytest.mark.skipif(DIMENSION != 2, reason="non-square dx != dy is 2D-only")
+def test_non_square_cells_record_exact_wall_impulses_and_budget(
+    tmp_path: Path,
+) -> None:
+    """With dx != dy, x-faces integrate over dy and y-faces integrate over dx.
+
+    Swapping dx and dy in face_area makes the x-wall impulse off by 2x and the
+    y-wall impulse off by 0.5x.
+    """
+    cells = (16, 16)
+    lx, ly = 1.0, 0.5
+    dx, dy = lx / cells[0], ly / cells[1]
+    pressure, density, stop_time = 0.7, 1.1, 0.1
+
+    def make_nonsquare(directory: Path, boundaries, *, uniform: bool):
+        sim = qk.Simulation(
+            dimension=2,
+            domain=qk.Domain(
+                cells=cells,
+                lower=(0.0, 0.0),
+                upper=(lx, ly),
+                periodic=(False, False),
+                boundaries=boundaries,
+            ),
+            amr=qk.AMR(
+                max_level=1,
+                refinement_ratio=2,
+                subcycling=True,
+                max_grid_size=8,
+            ),
+            output_directory=directory,
+            plot_interval=None if uniform else 1,
+        )
+        hydro = sim.add("org.pyquokka.hydro:euler_hllc", gamma=GAMMA, cfl=0.4)
+        sim.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        # Piecewise-constant on coarse cells so L1 averages down to L0 exactly at t=0.
+        base = random_flow(5, cells)(0)
+        base_vel = base.velocity.copy()
+        base_vel[0] = np.abs(base_vel[0]) + 0.5
+        base_vel[1] = -(np.abs(base_vel[1]) + 0.5)
+        base_mom = base.density * base_vel
+        base_e = base.pressure / (GAMMA - 1.0) + 0.5 * base.density * (base_vel**2).sum(0)
+
+        def coarse_index(block):
+            ix = np.floor(np.ravel(block.cell_centers("x")) / dx).astype(int)
+            iy = np.floor(np.ravel(block.cell_centers("y")) / dy).astype(int)
+            return np.ix_(ix, iy)
+
+        @sim.initial_condition(hydro.density)
+        def init_rho(ctx):
+            for block in ctx.blocks():
+                if uniform:
+                    block.array[...] = density
+                else:
+                    block.array[...] = base.density[coarse_index(block)]
+
+        @sim.initial_condition(hydro.momentum)
+        def init_mom(ctx):
+            for block in ctx.blocks():
+                block.array[...] = 0.0
+                if not uniform:
+                    where = coarse_index(block)
+                    block.array[..., 0] = base_mom[0][where]
+                    block.array[..., 1] = base_mom[1][where]
+                    block.array[..., 2] = base_mom[2][where]
+
+        @sim.initial_condition(hydro.total_energy)
+        def init_e(ctx):
+            for block in ctx.blocks():
+                if uniform:
+                    block.array[...] = pressure / (GAMMA - 1.0)
+                else:
+                    block.array[...] = base_e[coarse_index(block)]
+
+        @sim.refinement_policy
+        def refine(ctx):
+            for block in ctx.blocks():
+                mask = (block.cell_centers("x") < 0.4) & np.isfinite(
+                    block.cell_centers("y")
+                )
+                block.tag_where(mask)
+
+        return sim, hydro
+
+    wall_sim, wall_hydro = make_nonsquare(
+        tmp_path / "walls", ((WALL, WALL), (WALL, WALL)), uniform=True
+    )
+    wall_res = wall_sim.run(stop_time=stop_time)
+    mom_out = wall_res.boundary_outflow[wall_hydro.momentum]
+    assert mom_out.side("x", "lower")[0] == pytest.approx(
+        -pressure * stop_time * ly, rel=1.0e-12
+    )
+    assert mom_out.side("x", "upper")[0] == pytest.approx(
+        pressure * stop_time * ly, rel=1.0e-12
+    )
+    assert mom_out.side("y", "lower")[1] == pytest.approx(
+        -pressure * stop_time * lx, rel=1.0e-12
+    )
+    assert mom_out.side("y", "upper")[1] == pytest.approx(
+        pressure * stop_time * lx, rel=1.0e-12
+    )
+
+    open_sim, open_hydro = make_nonsquare(
+        tmp_path / "open", ((WALL, OUTFLOW), (OUTFLOW, WALL)), uniform=False
+    )
+    open_res = open_sim.run(stop_time=0.05)
+    left = np.concatenate(
+        [
+            open_res.boundary_outflow[field].array
+            for field in (
+                open_hydro.density,
+                open_hydro.momentum,
+                open_hydro.total_energy,
+            )
+        ]
+    )
+    before_state = stack_components(testing.read_plotfile(str(open_res.plotfiles[0])))[0]
+    after_state = stack_components(testing.read_plotfile(str(open_res.plotfiles[-1])))[0]
+    volume = dx * dy
+    before = before_state.sum((1, 2)) * volume
+    after = after_state.sum((1, 2)) * volume
+    scale = np.abs(before_state).sum((1, 2)) * volume + np.abs(left).sum((1, 2))
+    assert np.all(np.abs(after + left.sum((1, 2)) - before) <= 1.0e-13 * scale)
+    assert open_res.boundary_outflow[open_hydro.density].side("x", "upper") > 0.0
+    assert open_res.boundary_outflow[open_hydro.density].side("y", "lower") > 0.0
