@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -154,17 +156,30 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
 void validate_split_sources(std::vector<ResolvedNode> const &nodes,
                             bool present, int max_level) {
   std::vector<int> started(static_cast<std::size_t>(max_level + 1), 0);
+  std::optional<int> active_level;
+  constexpr char const *kBarrierError =
+      "the integrator must apply split sources for half a step directly around "
+      "each level's stages without intervening regrids or cross-level "
+      "operations";
   for (std::size_t index = 0; index < nodes.size(); ++index) {
     auto const &node = nodes[index];
     if (node.op == NodeOp::ApplySplitSources) {
-      if (!present || !node.level || !node.dt_divisor ||
+      if (!present || !node.level || !node.dt_divisor || *node.dt_divisor <= 0 ||
           node.time != TimePoint::Start ||
           started[static_cast<std::size_t>(*node.level)] != 0) {
         throw GraphFailure("split sources are applied outside a level's step");
       }
+      if (active_level && *active_level != *node.level) {
+        throw GraphFailure(kBarrierError);
+      }
       started[static_cast<std::size_t>(*node.level)] = *node.dt_divisor;
+      active_level = *node.level;
     } else if (present && node.op == NodeOp::Advance) {
       // Stage sequences have already been validated.
+      if (!node.dt_divisor || *node.dt_divisor <= 0 ||
+          *node.dt_divisor > std::numeric_limits<int>::max() / 2) {
+        throw GraphFailure("advance timestep divisor is invalid");
+      }
       int const half = 2 * *node.dt_divisor;
       auto &start = started[static_cast<std::size_t>(*node.level)];
       index += static_cast<std::size_t>(node.stage_count);
@@ -177,6 +192,24 @@ void validate_split_sources(std::vector<ResolvedNode> const &nodes,
                            "step before and after its stages");
       }
       start = 0;
+      active_level.reset();
+    } else if (present && active_level) {
+      bool const allowed_between =
+          node.level == active_level &&
+          (node.op == NodeOp::FillGhosts || node.op == NodeOp::FillPatch ||
+           node.op == NodeOp::ZeroFluxRegister);
+      if (!allowed_between) {
+        bool const has_following_advance = std::any_of(
+            nodes.begin() + static_cast<std::ptrdiff_t>(index + 1), nodes.end(),
+            [&](ResolvedNode const &later) {
+              return later.op == NodeOp::Advance && later.level == active_level;
+            });
+        if (!has_following_advance) {
+          throw GraphFailure(
+              "split sources are applied without a following advance");
+        }
+        throw GraphFailure(kBarrierError);
+      }
     }
   }
   if (std::any_of(started.begin(), started.end(),

@@ -547,6 +547,14 @@ void test_split_sources() {
          "outside a level's step");
   reject([](Nodes &nodes) { nodes.insert(nodes.begin() + 9, nodes[1]); },
          "without a following advance");
+  // Regridding or a zero divisor between Start and Advance must be rejected.
+  reject(
+      [](Nodes &nodes) {
+        nodes.insert(nodes.begin() + 2, node(99, NodeOp::MaybeRegrid, 0));
+      },
+      "without intervening regrids");
+  reject([](Nodes &nodes) { nodes[1].dt_divisor = 0; },
+         "outside a level's step");
   // Ghosts filled before the first half step are stale.
   reject([](Nodes &nodes) { std::swap(nodes[1], nodes[2]); },
          "Advance on level 0 requires GhostsValid(level=0)");
