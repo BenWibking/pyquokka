@@ -1040,3 +1040,150 @@ def test_family_mapping_handles_numpy_scalars_and_int_overflow(tmp_path: Path) -
 
     with pytest.raises(ContractError, match="must be numeric"):
         make_sim({"gas": np.bool_(True)}).compile()
+
+
+def stiffened_riemann(left_eos, left, right_eos, right, xi):
+    """Exact 1D two-material stiffened-gas Riemann solution at x/t = ``xi``.
+
+    ``left_eos`` / ``right_eos`` are ``(gamma, stiffening)``; ``left`` / ``right``
+    are ``(rho, u, p)``. Returns ``(rho_left, rho_right, u, p)``.
+    """
+    gl, pl_inf = left_eos
+    gr, pr_inf = right_eos
+
+    def sound(eos, state):
+        g, pinf = eos
+        return np.sqrt(g * (state[2] + pinf) / state[0])
+
+    def wave_dv(p_star, eos, state):
+        g, pinf = eos
+        rho, _, p = state
+        pe = p + pinf
+        ps = p_star + pinf
+        if p_star > p:
+            return (p_star - p) * np.sqrt(
+                2.0 / rho / ((g + 1.0) * ps + (g - 1.0) * pe)
+            )
+        c = sound(eos, state)
+        return 2.0 * c / (g - 1.0) * ((ps / pe) ** ((g - 1.0) / (2.0 * g)) - 1.0)
+
+    low = -min(pl_inf, pr_inf) + 1.0e-12
+    high = max(left[2], right[2]) * 100.0 + max(pl_inf, pr_inf) + 10.0
+    for _ in range(200):
+        mid = 0.5 * (low + high)
+        if (
+            wave_dv(mid, left_eos, left)
+            + wave_dv(mid, right_eos, right)
+            + right[1]
+            - left[1]
+            > 0.0
+        ):
+            high = mid
+        else:
+            low = mid
+    p_star = 0.5 * (low + high)
+    u_star = 0.5 * (
+        left[1]
+        + right[1]
+        + wave_dv(p_star, right_eos, right)
+        - wave_dv(p_star, left_eos, left)
+    )
+
+    def side(eos, state, sign, speed):
+        g, pinf = eos
+        rho, u, p = state[0], sign * state[1], state[2]
+        us = sign * u_star
+        c = sound(eos, state)
+        pe, ps = p + pinf, p_star + pinf
+        if p_star > p:
+            shock = u + c * np.sqrt(
+                (g + 1.0) / (2.0 * g) * ps / pe + (g - 1.0) / (2.0 * g)
+            )
+            ratio, k = ps / pe, (g - 1.0) / (g + 1.0)
+            inside = (rho * (ratio + k) / (k * ratio + 1.0), us, p_star)
+            return [np.where(speed > shock, a, b) for a, b in zip((rho, u, p), inside)]
+        cs = c * (ps / pe) ** ((g - 1.0) / (2.0 * g))
+        fan_c = 2.0 / (g + 1.0) * (c - 0.5 * (g - 1.0) * (u - speed))
+        ratio = np.maximum(fan_c / c, 1.0e-30)
+        fan = (
+            rho * ratio ** (2.0 / (g - 1.0)),
+            2.0 / (g + 1.0) * (-c + 0.5 * (g - 1.0) * u + speed),
+            pe * ratio ** (2.0 * g / (g - 1.0)) - pinf,
+        )
+        inside = (rho * (ps / pe) ** (1.0 / g), us, p_star)
+        return [
+            np.where(speed > u + c, a, np.where(speed > us + cs, b, d))
+            for a, b, d in zip((rho, u, p), fan, inside)
+        ]
+
+    behind = side(left_eos, left, -1.0, -xi)
+    ahead = side(right_eos, right, 1.0, xi)
+    on_left = xi < u_star
+    rho_l = np.where(on_left, behind[0], 0.0)
+    rho_r = np.where(on_left, 0.0, ahead[0])
+    u = np.where(on_left, -behind[1], ahead[1])
+    p = np.where(on_left, behind[2], ahead[2])
+    return rho_l, rho_r, u, p
+
+
+def test_two_material_riemann_shock_tube_converges_to_exact_solution(
+    tmp_path: Path,
+) -> None:
+    """Two-material stiffened-gas shock tube (Pi_L != Pi_R, gamma_L != gamma_R)
+    converges to the exact analytical Riemann solution.
+
+    Catches a wrong cross-material HLLC/LLF flux, wrong carried-mass compression
+    factor, or broken mixture EOS pressure/sound-speed recovery across a shock
+    and contact discontinuity.
+    """
+    mats = Materials(
+        gamma=[4.4, 1.4],
+        stiffening=[6.0, 0.0],
+        offset=[-20.0, 0.0],
+        heat=[0.7, 2.0],
+        names=("water", "gas"),
+    )
+    left_state = (1.0, 0.0, 10.0)
+    right_state = (0.5, 0.0, 1.0)
+    stop_time = 0.02
+
+    def initial_averages(lower, upper):
+        x = 0.5 * (lower + upper)
+        on_left = x < 0.5
+        rho_w = np.where(on_left, left_state[0], 0.0)
+        rho_g = np.where(on_left, 0.0, right_state[0])
+        p = np.where(on_left, left_state[2], right_state[2])
+        # rho (e - q) = (P + gamma P_inf) / (gamma - 1) for pure material cells.
+        e_w = (p + mats.gamma[0] * mats.stiffening[0]) / (mats.gamma[0] - 1.0)
+        e_g = (p + mats.gamma[1] * mats.stiffening[1]) / (mats.gamma[1] - 1.0)
+        energy = np.where(on_left, e_w + rho_w * mats.offset[0], e_g + rho_g * mats.offset[1])
+        zero = np.zeros_like(x)
+        return np.array([rho_w, rho_g, zero, zero, energy])
+
+    errors = []
+    for cells in (64, 128):
+        _, final = run_to(
+            tmp_path / f"n{cells}", stop_time, mats, initial_averages, cells=cells
+        )
+        state = final[0]
+        x = (np.arange(cells) + 0.5) / cells
+        window = (x > 0.25) & (x < 0.75)
+        xi = (x[window] - 0.5) / stop_time
+        ex_w, ex_g, ex_u, ex_p = stiffened_riemann(
+            (mats.gamma[0], mats.stiffening[0]),
+            left_state,
+            (mats.gamma[1], mats.stiffening[1]),
+            right_state,
+            xi,
+        )
+        got_p, _, got_u = mats.recover(state[:, window])
+        err = (
+            np.mean(np.abs(state[0, window] - ex_w))
+            + np.mean(np.abs(state[1, window] - ex_g))
+            + np.mean(np.abs(got_u - ex_u))
+            + np.mean(np.abs(got_p - ex_p)) / 10.0
+        )
+        errors.append(err)
+
+    assert errors[1] < 0.7 * errors[0], f"shock tube did not converge: {errors}"
+    assert errors[1] < 0.15, f"shock tube error too large: {errors}"
