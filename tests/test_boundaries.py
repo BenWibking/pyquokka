@@ -617,3 +617,32 @@ def test_a_wall_needs_as_many_cells_as_ghost_cells(tmp_path: Path) -> None:
     )
     with pytest.raises(ContractError, match="needs at least 2 cells"):
         simulation.compile()
+
+
+@pytest.mark.parametrize(
+    "operator", [EULER, THREE_MATERIALS], ids=["euler", "three_materials"]
+)
+def test_physical_boundaries_pass_contract_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator: Operator
+) -> None:
+    """PYQUOKKA_AUDIT_CONTRACTS=1 passes with reflecting + outflow boundaries
+    and AMR, and changes no bit of the evolved state."""
+    cells = (16,) * DIMENSION
+    flow = random_flow(2, cells)
+    states = []
+    for audit in "01":
+        monkeypatch.setenv("PYQUOKKA_AUDIT_CONTRACTS", audit)
+        states.append(
+            final_state(
+                tmp_path / audit,
+                operator,
+                flow,
+                cells=cells,
+                boundaries=[(WALL, OUTFLOW)] * DIMENSION,
+                spacing=1.0 / 16,
+                tag=lambda x, *_: (x < 0.25) | (x > 0.75),
+                stop_time=0.05,
+            )
+        )
+    for plain, audited in zip(*states):
+        np.testing.assert_array_equal(plain, audited)

@@ -1098,7 +1098,8 @@ void test_regrid_interpolates_relative_to_carriers() {
     }
     pyquokka::runtime::fill_patch_two_levels(
         fine, 0.0, coarse, 0.0, coarse, 1.0, 0.0, hierarchy.geometry(0),
-        hierarchy.geometry(1), 2, hierarchy.interpolater());
+        hierarchy.geometry(1), 2, hierarchy.interpolater(),
+        hierarchy.boundary_rules());
     bool bounded = true;
     int checked_ghosts = 0;
     for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
@@ -1172,7 +1173,8 @@ void test_regrid_interpolates_relative_to_carriers() {
       auto &coarse = hierarchy.old_state(0);
       pyquokka::runtime::fill_patch_two_levels(
           fine, 0.0, coarse, 0.0, coarse, 1.0, 0.0, hierarchy.geometry(0),
-          hierarchy.geometry(1), 2, hierarchy.interpolater());
+          hierarchy.geometry(1), 2, hierarchy.interpolater(),
+          hierarchy.boundary_rules());
       std::vector<amrex::Real> thermals;
       for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
         auto const values = fine.const_array(iterator);
@@ -1252,7 +1254,8 @@ void test_regrid_interpolates_relative_to_carriers() {
     auto &coarse = hierarchy.old_state(0);
     pyquokka::runtime::fill_patch_two_levels(
         fine, 0.0, coarse, 0.0, coarse, 1.0, 0.0, hierarchy.geometry(0),
-        hierarchy.geometry(1), 2, hierarchy.interpolater());
+        hierarchy.geometry(1), 2, hierarchy.interpolater(),
+        hierarchy.boundary_rules());
     for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
       auto const values = fine.const_array(iterator);
       for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
