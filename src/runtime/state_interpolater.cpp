@@ -7,6 +7,8 @@
 #include <AMReX_FArrayBox.H>
 #include <AMReX_GpuLaunch.H>
 
+#include <cmath>
+#include <set>
 #include <utility>
 
 namespace pyquokka::runtime {
@@ -33,7 +35,32 @@ void add_carried(amrex::FArrayBox &state, amrex::Box const &region,
 
 StateInterpolater::StateInterpolater(
     std::vector<InterpolationReference> references)
-    : references_(std::move(references)) {}
+    : references_(std::move(references)) {
+  std::set<int> targets;
+  for (auto const &reference : references_) {
+    if (reference.target < 0 || reference.carrier_offset < 0 ||
+        reference.coefficients.empty()) {
+      amrex::Abort("invalid state interpolation reference");
+    }
+    if (!targets.insert(reference.target).second) {
+      amrex::Abort("duplicate state interpolation target");
+    }
+    for (amrex::Real const coefficient : reference.coefficients) {
+      if (!std::isfinite(coefficient)) {
+        amrex::Abort("non-finite state interpolation coefficient");
+      }
+    }
+  }
+  for (auto const &reference : references_) {
+    int const end =
+        reference.carrier_offset + static_cast<int>(reference.coefficients.size());
+    for (int component = reference.carrier_offset; component < end; ++component) {
+      if (targets.contains(component)) {
+        amrex::Abort("state interpolation carrier cannot itself be a target");
+      }
+    }
+  }
+}
 
 amrex::Box StateInterpolater::CoarseBox(amrex::Box const &fine, int ratio) {
   return amrex::cell_cons_interp.CoarseBox(fine, ratio);
@@ -57,7 +84,8 @@ void StateInterpolater::interp(
     return;
   }
   for (auto const &reference : references_) {
-    if (crse_comp != 0 || fine_comp != 0 || reference.target >= ncomp ||
+    if (crse_comp != 0 || fine_comp != 0 || reference.target < 0 ||
+        reference.carrier_offset < 0 || reference.target >= ncomp ||
         reference.carrier_offset +
                 static_cast<int>(reference.coefficients.size()) >
             ncomp) {

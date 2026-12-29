@@ -261,6 +261,12 @@ void resolve_interpolation(ComponentInstance &instance) {
   auto &fields = instance.contract.fields;
   for (auto &field : fields) {
     if (field.interpolation_carrier.empty()) {
+      if (!field.interpolation_coefficient.empty()) {
+        throw ContractFailure("field " + field.semantic_type_id +
+                              " declares interpolation coefficient " +
+                              field.interpolation_coefficient +
+                              " without a carrier field");
+      }
       continue;
     }
     auto const fail = [&](std::string const &problem) {
@@ -283,10 +289,19 @@ void resolve_interpolation(ComponentInstance &instance) {
     if (policy == instance.contract.parameters.end()) {
       fail("no parameter " + field.interpolation_coefficient);
     }
+    if (policy->second.kind != "real" && policy->second.kind != "real_vector") {
+      fail("parameter " + field.interpolation_coefficient +
+           " must have real or real_vector kind, not " + policy->second.kind);
+    }
     if (policy->second.mutable_at) {
       fail("parameter " + field.interpolation_coefficient + " is steerable");
     }
     auto const value = parameter_value(instance, policy->first);
+    if (!common::value_matches_kind(value, policy->second.kind)) {
+      throw ContractFailure(instance.instance_id + "." + policy->first +
+                            " does not match declared kind " +
+                            policy->second.kind);
+    }
     Value::Array items;
     if (auto const *list = std::get_if<Value::Array>(&value.storage)) {
       items = *list;
