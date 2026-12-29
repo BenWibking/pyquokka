@@ -45,26 +45,74 @@ def extract_function_instructions(asm_text: str, symbol: str) -> list[str]:
 
 
 def innermost_loop_sizes(items: list[tuple[str, str]]) -> list[int]:
-    """Instruction count of every innermost loop, found from backward branches."""
+    """Instruction count of every innermost CFG loop.
+
+    Builds the intra-function control-flow graph so backward branches to a
+    shared epilogue (which return without reaching the branch again) are not
+    misclassified as loops.
+    """
+    n = len(items)
     position = {text: i for i, (kind, text) in enumerate(items) if kind == "label"}
-    loops = set()
+    succ: list[list[int]] = [[] for _ in range(n)]
+    pred: list[list[int]] = [[] for _ in range(n)]
+    backedges: list[tuple[int, int]] = []
+
+    def add_edge(src: int, dst: int) -> None:
+        succ[src].append(dst)
+        pred[dst].append(src)
+
     for i, (kind, text) in enumerate(items):
+        if kind == "label":
+            if i + 1 < n:
+                add_edge(i, i + 1)
+            continue
+        if re.match(r"(?:rep\s+)?ret\w*(?:\s|$)", text):
+            continue
+        is_call = bool(re.match(r"(?:callq?|blr?)\s", text))
+        is_uncond = bool(re.match(r"(?:jmpq?|br?)\s", text))
         # x86 jumps start with j; Arm branches with b, cb or tb.
-        if kind == "insn" and re.match(r"(?:j|b|cb|tb)", text):
-            start = position.get(re.split(r"[\s,]+", text)[-1])
-            if start is not None and start < i:
-                loops.add((start, i))
+        is_branch = not is_call and bool(re.match(r"(?:j|b|cb|tb)", text))
+        if is_branch:
+            target = position.get(re.split(r"[\s,]+", text)[-1])
+            if target is not None:
+                add_edge(i, target)
+                if target < i:
+                    backedges.append((target, i))
+        if not is_uncond and i + 1 < n:
+            add_edge(i, i + 1)
+
+    def reachable(
+        start: int, adj: list[list[int]], stop: int | None = None
+    ) -> set[int]:
+        seen = {start}
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            if node == stop:
+                continue
+            for nxt in adj[node]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return seen
+
+    by_head: dict[int, set[int]] = {}
+    for head, tail in backedges:
+        fwd = reachable(head, succ)
+        if tail not in fwd:
+            continue
+        bwd = reachable(tail, pred, stop=head)
+        by_head.setdefault(head, set()).update(fwd & bwd)
+
+    loop_bodies = [frozenset(body) for body in by_head.values()]
     innermost = [
-        (start, end)
-        for start, end in loops
-        if not any(
-            other != (start, end) and start <= other[0] and other[1] <= end
-            for other in loops
-        )
+        body
+        for body in loop_bodies
+        if not any(other < body for other in loop_bodies)
     ]
     return sorted(
-        sum(kind == "insn" for kind, _ in items[start : end + 1])
-        for start, end in innermost
+        sum(items[idx][0] == "insn" for idx in body)
+        for body in innermost
     )
 
 

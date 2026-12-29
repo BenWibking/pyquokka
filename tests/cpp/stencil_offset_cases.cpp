@@ -9,8 +9,17 @@
 #include <pyquokka/family.hpp>
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/resolved_view.hpp>
+#if defined(CASE_CONSTRUCT_DIAGNOSTIC_CELL) ||                                 \
+    defined(CASE_CONSTRUCT_DIAGNOSTIC_SCALAR_VIEW) ||                          \
+    defined(CASE_DIAGNOSTIC_LEVEL_BY_POSITION) ||                              \
+    defined(CASE_DIAGNOSTIC_INCLUDED_RAW)
 #include <pyquokka/source/v1/invocations.hpp>
+#endif
+#if defined(CASE_BINDING_STENCIL_MISMATCH) ||                                  \
+    defined(CASE_FAMILY_TAG_EMPTY) ||                                          \
+    defined(CASE_FAMILY_PARAMETER_MUTABLE_AT)
 #include <pyquokka/source/v1/plugin.hpp>
+#endif
 
 namespace {
 
@@ -74,6 +83,7 @@ struct FamilyTotal {
   }
 };
 
+#ifndef STENCIL_NEGATIVE_CASE
 [[maybe_unused]] amrex::Real
 allowed_family(WideFamily const &view, XFamilyFlux const &flux,
                pyquokka::FamilyValues<Species> const &weight) {
@@ -223,6 +233,8 @@ allowed(WideView const &view, PointView const &point, XFluxView const &xflux,
                                               derived.neighbor<0>(xface).raw()));
       });
 }
+
+#endif // STENCIL_NEGATIVE_CASE
 
 #if defined(CASE_CELL_X_BELOW)
 amrex::Real rejected(WideView const &view, LoopCell cell) {
