@@ -453,12 +453,19 @@ pyquokka::plugin::Component const &pushing_operator_component() {
             .evaluate_rhs([](OperatorInvocation const &invocation) {
               auto const fluxes =
                   detail::InvocationAccess::raw_fluxes(invocation);
-              auto const flux = fluxes[0].view;
-              auto const values = flux.array();
-              amrex::ParallelFor(flux.region(),
-                                 [=](int i, int j, int k) noexcept {
-                                   values(i, j, k, AMREX_SPACEDIM) = 1.0;
-                                 });
+              for (auto const &entry : fluxes) {
+                auto const flux = entry.view;
+                auto const values = flux.array();
+                int const comps = flux.components();
+                bool const is_x = flux.direction() == 0;
+                amrex::ParallelFor(
+                    flux.region(), [=](int i, int j, int k) noexcept {
+                      for (int n = 0; n < comps; ++n) {
+                        values(i, j, k, n) =
+                            (is_x && n == AMREX_SPACEDIM) ? 1.0 : 0.0;
+                      }
+                    });
+              }
               amrex::Gpu::streamSynchronize();
               return 0;
             }));
