@@ -961,6 +961,26 @@ void test_boundary_fluxes_are_exact() {
         }
       }
     }
+
+    // NaN fluxes emitted by an operator must never be masked into 0.0 by
+    // limit_fluxes on either open outflow or wall / closed outflow faces.
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      storage[axis].setVal(std::numeric_limits<amrex::Real>::quiet_NaN());
+    }
+    pyquokka::runtime::PhysicalBoundary(
+        geometry, {vector_conditions(kinds), {0}, 0, {mass}})
+        .limit_fluxes(state, fluxes);
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      for (amrex::MFIter iterator(storage[axis]); iterator.isValid();
+           ++iterator) {
+        auto const values = storage[axis].const_array(iterator);
+        for (amrex::BoxIterator face(iterator.validbox()); face.ok(); ++face) {
+          for (int n = 0; n < components; ++n) {
+            assert(std::isnan(values(face(), n)));
+          }
+        }
+      }
+    }
   }
 }
 

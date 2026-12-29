@@ -9,6 +9,7 @@
 #include <AMReX_TagParallelFor.H>
 
 #include <array>
+#include <cmath>
 #include <utility>
 
 namespace pyquokka::runtime {
@@ -262,8 +263,12 @@ void PhysicalBoundary::limit_fluxes(
             leaving(region.state(inside, momentum + region.axis), region.side);
         for (int n = 0; n < components; ++n) {
           amrex::Real &flux = region.flux(face, n);
+          // Never mask a NaN flux into 0.0 on any boundary face.
+          if (std::isnan(flux)) {
+            continue;
+          }
           bool const vanishes =
-              open ? mass[n] != 0 && !(region.side * flux > 0.0)
+              open ? mass[n] != 0 && region.side * flux < 0.0
                    : axes[n] != region.axis;
           if (vanishes) {
             flux = 0.0;
