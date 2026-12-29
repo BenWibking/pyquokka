@@ -254,8 +254,11 @@ std::uint64_t StepExecutor::execute_coarse_step(
                              (fill_time - coarse_time) / interval,
                              hierarchy.new_state(coarse_level), 0, 0,
                              scratch.components, 0);
+    // Both forward shifts (ahead > 0, matching Start = S_1(+h) o S_0(+h)) and
+    // backward shifts (ahead < 0, inverting End = S_0(+h) o S_1(+h) via
+    // (S_0 o S_1)^{-1} = S_1(-h) o S_0(-h)) apply sources in forward order.
     apply_split_sources(*split.invocations,
-                        {coarse_level, fill_time, ahead, ahead < 0.0}, coarse,
+                        {coarse_level, fill_time, ahead, false}, coarse,
                         *scratch.source_scratch, scratch.flux_scratch, hierarchy,
                         level_steps.at(coarse_index), parameters);
     fill(coarse, fill_time, coarse);
