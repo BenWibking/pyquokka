@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import enum
+import math
+import numbers
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -152,11 +154,21 @@ class GraphCompiler:
                         f"{instance_id}.{param_name} member names must be "
                         f"non-empty strings, got {key!r}"
                     )
-                if isinstance(item, bool) or not isinstance(item, (int, float)):
+                if isinstance(item, bool) or not isinstance(item, numbers.Real):
                     raise ContractError(
                         f"{instance_id}.{param_name}[{key!r}] must be numeric"
                     )
-                entries.append([key, float(item)])
+                try:
+                    numeric = float(item)
+                except OverflowError as exc:
+                    raise ContractError(
+                        f"{instance_id}.{param_name}[{key!r}] overflows float"
+                    ) from exc
+                if not math.isfinite(numeric):
+                    raise ContractError(
+                        f"{instance_id}.{param_name}[{key!r}] must be finite"
+                    )
+                entries.append([key, numeric])
             return entries
 
         component_inputs = []
