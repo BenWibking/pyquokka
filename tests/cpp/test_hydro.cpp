@@ -1,4 +1,6 @@
+#include <pyquokka/hydro/hllc_flux.hpp>
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
+#include <pyquokka/hydro/llf_flux.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -93,5 +95,87 @@ int main() {
   invalid.total_energy = 0.0;
   assert(!valid(conserved_to_primitive(invalid, gamma)));
   assert(!valid_gamma(1.0));
+
+  // General-EOS HllcFan::carried and Llf::fan::carried across all four wave
+  // regimes (supersonic right, subsonic S_* >= 0, subsonic S_* < 0, supersonic
+  // left) and cross-EOS states (Pi_L != Pi_R, gamma_L != gamma_R).
+  {
+    auto make_stiff = [](amrex::Real rho, amrex::Real u, amrex::Real p,
+                         amrex::Real g, amrex::Real pinf) {
+      PrimitiveState s{};
+      s.density = rho;
+      s.velocity = {u, 0.25, -0.5};
+      s.pressure = p;
+      s.sound_speed = std::sqrt(g * (p + pinf) / rho);
+      s.total_energy =
+          (p + g * pinf) / (g - 1.0) +
+          0.5 * rho * (u * u + 0.25 * 0.25 + 0.5 * 0.5);
+      return s;
+    };
+    struct Regime {
+      PrimitiveState l;
+      PrimitiveState r;
+      amrex::Real gruneisen;
+      bool expect_from_left;
+      bool expect_supersonic;
+    };
+    std::array<Regime, 4> const regimes = {{
+        // 0 <= S_L (supersonic rightward)
+        {make_stiff(1.5, 12.0, 2.0, 4.4, 6.0),
+         make_stiff(0.8, 10.0, 1.5, 1.4, 0.0), 3.4, true, true},
+        // S_L < 0 <= S_* (subsonic rightward)
+        {make_stiff(1.5, 0.5, 5.0, 4.4, 6.0),
+         make_stiff(0.8, 0.1, 1.0, 1.4, 0.0), 3.4, true, false},
+        // S_* < 0 < S_R (subsonic leftward)
+        {make_stiff(0.8, -0.1, 1.0, 1.4, 0.0),
+         make_stiff(1.5, -0.5, 5.0, 4.4, 6.0), 3.4, false, false},
+        // S_R <= 0 (supersonic leftward)
+        {make_stiff(0.8, -10.0, 1.5, 1.4, 0.0),
+         make_stiff(1.5, -12.0, 2.0, 4.4, 6.0), 3.4, false, true},
+    }};
+    for (auto const &c : regimes) {
+      auto const hllc_fan = Hllc::fan<pyquokka::Axis::x>(c.l, c.r, c.gruneisen);
+      auto const hllc_euler = hllc_fan.euler<pyquokka::Axis::x>(c.l, c.r);
+      assert(hllc_fan.from_left == c.expect_from_left);
+      if (c.expect_supersonic) {
+        assert(close(hllc_fan.compression, 1.0));
+      }
+      amrex::Real const l1 = 0.3 * c.l.density;
+      amrex::Real const l2 = 0.7 * c.l.density;
+      amrex::Real const r1 = 0.6 * c.r.density;
+      amrex::Real const r2 = 0.4 * c.r.density;
+      amrex::Real const f1 =
+          hllc_fan.carried(l1, r1, c.l.velocity[0], c.r.velocity[0]);
+      amrex::Real const f2 =
+          hllc_fan.carried(l2, r2, c.l.velocity[0], c.r.velocity[0]);
+      assert(close(f1 + f2, hllc_euler.mass));
+      if (c.expect_from_left) {
+        assert(hllc_fan.carried(l1, 999.0, c.l.velocity[0], c.r.velocity[0]) ==
+               f1);
+        assert(hllc_fan.carried(0.0, r2, c.l.velocity[0], c.r.velocity[0]) ==
+               0.0);
+      } else {
+        assert(hllc_fan.carried(999.0, r1, c.l.velocity[0], c.r.velocity[0]) ==
+               f1);
+        assert(hllc_fan.carried(l2, 0.0, c.l.velocity[0], c.r.velocity[0]) ==
+               0.0);
+      }
+
+      auto const llf_fan = Llf::fan<pyquokka::Axis::x>(c.l, c.r, c.gruneisen);
+      auto const llf_euler = llf_fan.euler<pyquokka::Axis::x>(c.l, c.r);
+      amrex::Real const lf1 =
+          llf_fan.carried(l1, r1, c.l.velocity[0], c.r.velocity[0]);
+      amrex::Real const lf2 =
+          llf_fan.carried(l2, r2, c.l.velocity[0], c.r.velocity[0]);
+      assert(close(lf1 + lf2, llf_euler.mass));
+    }
+
+    // Cross-EOS stationary contact: carried flux is bit-exact zero in HLLC.
+    auto const stat_l = make_stiff(2.0, 0.0, 2.0, 4.4, 6.0);
+    auto const stat_r = make_stiff(0.5, 0.0, 2.0, 1.4, 0.0);
+    auto const stat_fan = Hllc::fan<pyquokka::Axis::x>(stat_l, stat_r, 3.4);
+    assert(stat_fan.carried(stat_l.density, 0.0, 0.0, 0.0) == 0.0);
+    assert(stat_fan.carried(0.0, stat_r.density, 0.0, 0.0) == 0.0);
+  }
   return 0;
 }

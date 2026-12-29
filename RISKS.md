@@ -291,8 +291,11 @@ leaves out the multidimensional carbuncle sensor, dual energy, PPM, and FOFC.
 It documents these omissions, but later ports may not. Behavior that differs
 from Quokka is hard to notice without side-by-side runs.
 
-`tests/test_material_hydro.py` compares the stiffened-gas operator with output
-from Quokka itself; the gamma-law port has no such comparison yet.
+Neither the gamma-law port nor the stiffened-gas port yet has an automated
+side-by-side comparison against Quokka itself (they are currently tested
+against exact analytical solutions and property tests in
+`tests/test_hydro.py`, `tests/test_mixture_hydro.py`, and
+`tests/test_material_properties.py`).
 
 Mitigations: require every port to state its Quokka commit and list what it
 omitted. Add a test that compares against Quokka on a shared problem.
