@@ -17,9 +17,14 @@ pressure, energy, sound speed and entropy, but no pressure derivatives.
 
 1. Standard HLLC (Toro et al. 1994; Batten et al. 1997) with Einfeldt/Roe outer
    wave speeds (`c_roe^2 = <c^2> + (gruneisen / 2) w_l w_r |u_r - u_l|^2`,
-   `w ~ sqrt(rho)`). Besides pressure and sound speed it needs only
-   `gruneisen = dP/d(rho e)` at fixed density, which a density-temperature table
-   gives by differencing along one density.
+   `w ~ sqrt(rho)`), bounded on each side by the Rankine-Hugoniot pressure-jump
+   shock speed (`c_shock^2 = c^2 + (1 + gruneisen / 2) max(P_other - P, 0) / rho`).
+   The pressure-jump bound keeps `S_*` inside `[S_L, S_R]` across materials with
+   different stiffening pressures (such as condensed matter in tension beside
+   gas), vanishes for equal pressures, and matches the exact shock speed on a
+   stationary stiffened-gas shock. Besides pressure and sound speed it needs
+   only `gruneisen = dP/d(rho e)` at fixed density, which a density-temperature
+   table gives by differencing along one density.
 2. Every material's mass moves with the one velocity of the interface state. A
    contact at rest therefore gets no mass flux of any material.
 3. HLLC is the default flux under `org.pyquokka.hydro.material:stiffened_gas`.
