@@ -619,6 +619,342 @@ void test_regrid_interpolates_relative_to_carriers() {
   assert(regrids_keep_thermal_energy_bounded(true));
   // The same data must break the stock interpolater, or it tests nothing.
   assert(!regrids_keep_thermal_energy_bounded(false));
+
+  // Verify FillPatch ghost-cell interpolation across coarse-fine boundaries
+  // keeps thermal energy admissible (and that stock interpolation breaks it).
+  auto fill_patch_bounded = [](bool use_reference) {
+    constexpr amrex::Real q1 = -40.0;
+    constexpr amrex::Real q2 = 7.0;
+    constexpr amrex::Real thermal_low = 0.5;
+    constexpr amrex::Real thermal_high = 1.5;
+    pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+    callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                              amrex::MultiFab &state) {
+      for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+        auto const values = state.array(iterator);
+        for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+          amrex::Real const rho1 = 0.1 + 5.0 * scattered(cell(), 1);
+          amrex::Real const rho2 = 0.1 + 5.0 * scattered(cell(), 2);
+          values(cell(), 0) = rho1;
+          values(cell(), 1) = rho2;
+          values(cell(), 2) =
+              thermal_low +
+              (thermal_high - thermal_low) * scattered(cell(), 3) + q1 * rho1 +
+              q2 * rho2;
+        }
+      }
+    };
+    callbacks.tag_cells = [](int level, amrex::Geometry const &,
+                             amrex::MultiFab const &,
+                             amrex::TagBoxArray &tags) {
+      if (level == 0) {
+        tags.setVal(amrex::TagBox::SET,
+                    amrex::Box(amrex::IntVect(16), amrex::IntVect(31)), 0);
+      }
+    };
+    pyquokka::runtime::AmrHierarchyConfig config{
+        uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+        uniform_array<int>(64), 1, 2, 3, 2, uniform_array<int>(1)};
+    if (use_reference) {
+      config.interpolation_references = {{2, 0, {q1, q2}}};
+    }
+    pyquokka::runtime::AmrHierarchy hierarchy(config, callbacks);
+    hierarchy.initialize_from_scratch(0.0);
+    assert(hierarchy.level_count() == 2);
+    auto &fine = hierarchy.old_state(1);
+    auto &coarse = hierarchy.old_state(0);
+    for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
+      auto const values = fine.array(iterator);
+      for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+        if (!iterator.validbox().contains(cell())) {
+          for (int c = 0; c < 3; ++c) {
+            values(cell(), c) = std::numeric_limits<amrex::Real>::quiet_NaN();
+          }
+        }
+      }
+    }
+    pyquokka::runtime::fill_patch_two_levels(
+        fine, 0.0, coarse, 0.0, coarse, 1.0, 0.0, hierarchy.geometry(0),
+        hierarchy.geometry(1), 2, hierarchy.interpolater());
+    bool bounded = true;
+    int checked_ghosts = 0;
+    for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
+      auto const values = fine.const_array(iterator);
+      for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+        if (!iterator.validbox().contains(cell())) {
+          ++checked_ghosts;
+          amrex::Real const thermal = values(cell(), 2) -
+                                      q1 * values(cell(), 0) -
+                                      q2 * values(cell(), 1);
+          bounded = bounded && std::isfinite(thermal) &&
+                    thermal > thermal_low - 1.0e-12 &&
+                    thermal < thermal_high + 1.0e-12;
+        }
+      }
+    }
+    amrex::ParallelDescriptor::ReduceIntSum(checked_ghosts);
+    assert(checked_ghosts > 0);
+    int all_bounded = bounded ? 1 : 0;
+    amrex::ParallelDescriptor::ReduceIntMin(all_bounded);
+    hierarchy.clear();
+    return all_bounded != 0;
+  };
+  assert(fill_patch_bounded(true));
+  assert(!fill_patch_bounded(false));
+
+  // Shift invariance: adding q1 * rho1 + q2 * rho2 to component 2 leaves the
+  // reconstructed thermal energy invariant on both regridded and ghost cells.
+  {
+    auto run_shifted = [](amrex::Real q1, amrex::Real q2, bool use_ref) {
+      pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+      callbacks.initialize = [=](int, amrex::Real, amrex::Geometry const &,
+                                 amrex::MultiFab &state) {
+        for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+          auto const values = state.array(iterator);
+          for (amrex::BoxIterator cell(iterator.validbox()); cell.ok();
+               ++cell) {
+            amrex::Real const rho1 = 0.1 + 5.0 * scattered(cell(), 1);
+            amrex::Real const rho2 = 0.1 + 5.0 * scattered(cell(), 2);
+            amrex::Real const thermal = 0.5 + scattered(cell(), 3);
+            values(cell(), 0) = rho1;
+            values(cell(), 1) = rho2;
+            values(cell(), 2) = thermal + q1 * rho1 + q2 * rho2;
+          }
+        }
+      };
+      callbacks.tag_cells = [](int level, amrex::Geometry const &,
+                               amrex::MultiFab const &,
+                               amrex::TagBoxArray &tags) {
+        if (level == 0) {
+          tags.setVal(amrex::TagBox::SET,
+                      amrex::Box(amrex::IntVect(16), amrex::IntVect(31)), 0);
+        }
+      };
+      pyquokka::runtime::AmrHierarchyConfig config{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(64), 1, 2, 3, 2, uniform_array<int>(1)};
+      if (use_ref) {
+        config.interpolation_references = {{2, 0, {q1, q2}}};
+      }
+      pyquokka::runtime::AmrHierarchy hierarchy(config, callbacks);
+      hierarchy.initialize_from_scratch(0.0);
+      auto &fine = hierarchy.old_state(1);
+      auto &coarse = hierarchy.old_state(0);
+      pyquokka::runtime::fill_patch_two_levels(
+          fine, 0.0, coarse, 0.0, coarse, 1.0, 0.0, hierarchy.geometry(0),
+          hierarchy.geometry(1), 2, hierarchy.interpolater());
+      std::vector<amrex::Real> thermals;
+      for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
+        auto const values = fine.const_array(iterator);
+        for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+          thermals.push_back(values(cell(), 2) - q1 * values(cell(), 0) -
+                             q2 * values(cell(), 1));
+        }
+      }
+      hierarchy.clear();
+      return thermals;
+    };
+    constexpr amrex::Real big_q1 = -1.0e5;
+    constexpr amrex::Real big_q2 = 3.0e5;
+    auto const base = run_shifted(0.0, 0.0, false);
+    auto const shifted = run_shifted(big_q1, big_q2, true);
+    assert(base.size() == shifted.size());
+    int total_cells = static_cast<int>(base.size());
+    amrex::ParallelDescriptor::ReduceIntSum(total_cells);
+    assert(total_cells > 0);
+    for (std::size_t i = 0; i < base.size(); ++i) {
+      assert(std::abs(shifted[i] - base[i]) < 1.0e-8);
+    }
+  }
+
+  // Linear-data exactness: smooth linear (rho1, rho2, thermal) with large
+  // carrier offsets is reconstructed exactly on both regridded and ghost cells.
+  {
+    constexpr amrex::Real q1 = -5.0e4;
+    constexpr amrex::Real q2 = 2.0e4;
+    auto expected_rho1 = [](amrex::Geometry const &g, amrex::IntVect const &c) {
+      return 1.0 + 0.7 * linear_profile(g, c);
+    };
+    auto expected_rho2 = [](amrex::Geometry const &g, amrex::IntVect const &c) {
+      return 2.5 - 0.4 * linear_profile(g, c);
+    };
+    auto expected_thermal = [](amrex::Geometry const &g,
+                               amrex::IntVect const &c) {
+      return 0.8 + 0.3 * linear_profile(g, c);
+    };
+    int tagged_low = -1;
+    pyquokka::runtime::AmrHierarchyCallbacks callbacks;
+    callbacks.initialize = [=](int, amrex::Real,
+                               amrex::Geometry const &geometry,
+                               amrex::MultiFab &state) {
+      for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
+        auto const values = state.array(iterator);
+        for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+          amrex::Real const r1 = expected_rho1(geometry, cell());
+          amrex::Real const r2 = expected_rho2(geometry, cell());
+          amrex::Real const th = expected_thermal(geometry, cell());
+          values(cell(), 0) = r1;
+          values(cell(), 1) = r2;
+          values(cell(), 2) = th + q1 * r1 + q2 * r2;
+        }
+      }
+    };
+    callbacks.tag_cells = [&](int level, amrex::Geometry const &,
+                              amrex::MultiFab const &,
+                              amrex::TagBoxArray &tags) {
+      if (level == 0 && tagged_low >= 0) {
+        tags.setVal(amrex::TagBox::SET,
+                    amrex::Box(amrex::IntVect(tagged_low),
+                               amrex::IntVect(tagged_low + 15)),
+                    0);
+      }
+    };
+    pyquokka::runtime::AmrHierarchyConfig config{
+        uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+        uniform_array<int>(64), 1, 2, 3, 2, uniform_array<int>(1)};
+    config.interpolation_references = {{2, 0, {q1, q2}}};
+    pyquokka::runtime::AmrHierarchy hierarchy(config, callbacks);
+    hierarchy.initialize_from_scratch(0.0);
+    tagged_low = 16;
+    hierarchy.regrid_level(0, 0.0);
+    assert(hierarchy.level_count() == 2);
+    auto &fine = hierarchy.old_state(1);
+    auto &coarse = hierarchy.old_state(0);
+    pyquokka::runtime::fill_patch_two_levels(
+        fine, 0.0, coarse, 0.0, coarse, 1.0, 0.0, hierarchy.geometry(0),
+        hierarchy.geometry(1), 2, hierarchy.interpolater());
+    for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
+      auto const values = fine.const_array(iterator);
+      for (amrex::BoxIterator cell(iterator.fabbox()); cell.ok(); ++cell) {
+        amrex::Real const r1 = expected_rho1(hierarchy.geometry(1), cell());
+        amrex::Real const r2 = expected_rho2(hierarchy.geometry(1), cell());
+        amrex::Real const th = expected_thermal(hierarchy.geometry(1), cell());
+        amrex::Real const got_th = values(cell(), 2) - q1 * values(cell(), 0) -
+                                   q2 * values(cell(), 1);
+        assert(std::abs(values(cell(), 0) - r1) < 1.0e-12);
+        assert(std::abs(values(cell(), 1) - r2) < 1.0e-12);
+        assert(std::abs(got_th - th) < 1.0e-8);
+      }
+    }
+    hierarchy.clear();
+  }
+
+  // End-to-end compiler -> ExecutionPlan -> InterpolationReference wiring.
+  {
+    using namespace pyquokka::compiler;
+    CompileInput input;
+    input.dimension = PYQUOKKA_SPACEDIM;
+    input.mesh.dimension = PYQUOKKA_SPACEDIM;
+    input.mesh.lower.assign(PYQUOKKA_SPACEDIM, 0.0);
+    input.mesh.upper.assign(PYQUOKKA_SPACEDIM, 1.0);
+    input.mesh.base_cells.assign(PYQUOKKA_SPACEDIM, 64);
+    input.mesh.max_level = 1;
+    input.mesh.refinement_ratio = 2;
+    input.mesh.subcycling = true;
+    input.mesh.max_grid_size = 16;
+    input.mesh.regrid_interval = -1;
+    input.mesh.periodic.assign(PYQUOKKA_SPACEDIM, 1);
+
+    ComponentContract op;
+    op.component_id = "test:carrier_op";
+    op.kind = "operator";
+    auto make_sem = [](std::string id, pyquokka::DimensionSpec dim) {
+      SemanticType s;
+      s.id = std::move(id);
+      s.dimensions = dim;
+      s.layout = pyquokka::Layout::cell;
+      s.sampling = pyquokka::Sampling::cell_average;
+      s.persistence = pyquokka::Persistence::checkpointed;
+      s.evolution = pyquokka::Evolution::conserved;
+      s.measure = pyquokka::Measure::proper;
+      s.frame = pyquokka::Frame::none;
+      return s;
+    };
+    op.semantic_types = {
+        make_sem("test.carrier@1", pyquokka::DimensionSpec::mass_density()),
+        make_sem("test.energy@1", pyquokka::DimensionSpec::energy_density()),
+    };
+    FieldSchema carrier_field;
+    carrier_field.semantic_type_id = "test.carrier@1";
+    carrier_field.components = 2;
+    FieldSchema energy_field = carrier_field;
+    energy_field.semantic_type_id = "test.energy@1";
+    energy_field.components = 1;
+    energy_field.interpolation_carrier = "test.carrier@1";
+    energy_field.interpolation_coefficient = "offsets";
+    op.fields = {carrier_field, energy_field};
+    op.owns = {"test.carrier@1", "test.energy@1"};
+    op.provides = {"field:test.carrier@1", "field:test.energy@1",
+                   "effect:physical_source:test.energy@1"};
+    op.parameters["offsets"] = {
+        "real_vector", Value(Value::Array{Value(-40.0), Value(7.0)}),
+        std::nullopt};
+    TaskContract task;
+    task.id = "step";
+    task.reads = {"test.carrier@1", "test.energy@1"};
+    task.source_contributions = {"source:test.energy@1"};
+    task.scope = "level";
+    task.integration_form = "method_of_lines";
+    op.tasks = {task};
+    op.source_contribute_authority = {"source:test.energy@1"};
+
+    ComponentContract integ;
+    integ.component_id = "test:integrator";
+    integ.kind = "integrator";
+    input.components = {
+        {"op", "operator", op, {}, nullptr},
+        {"integ", "integrator", integ, {}, nullptr},
+    };
+    input.integrator_nodes = {
+        ResolvedNode(0, NodeOp::BeginCoarseStep),
+        ResolvedNode(1, NodeOp::FillGhosts),
+        ResolvedNode(2, NodeOp::Advance),
+        ResolvedNode(3, NodeOp::FillPatch),
+        ResolvedNode(4, NodeOp::Advance),
+        ResolvedNode(5, NodeOp::CommitFineSubstep),
+        ResolvedNode(6, NodeOp::AverageDown),
+        ResolvedNode(7, NodeOp::Diagnostics),
+        ResolvedNode(8, NodeOp::SteeringSafePoint),
+        ResolvedNode(9, NodeOp::OptionalCheckpoint),
+        ResolvedNode(10, NodeOp::CommitCoarseStep),
+    };
+    input.integrator_nodes[0].level = 0;
+    input.integrator_nodes[1].level = 0;
+    input.integrator_nodes[2].level = 0;
+    input.integrator_nodes[2].dt_divisor = 1;
+    input.integrator_nodes[2].stage_index = 0;
+    input.integrator_nodes[2].stage_count = 1;
+    input.integrator_nodes[3].level = 1;
+    input.integrator_nodes[4].level = 1;
+    input.integrator_nodes[4].dt_divisor = 2;
+    input.integrator_nodes[4].stage_index = 0;
+    input.integrator_nodes[4].stage_count = 1;
+    input.integrator_nodes[5].level = 1;
+    input.integrator_nodes[6].level = 0;
+    input.integrator_nodes[8].safe_point = SafePoint::AfterCoarseStep;
+    input.integrator_nodes[10].level = 0;
+    input.initial_conditions = {{"test.carrier@1", "init"},
+                                {"test.energy@1", "init"}};
+    auto const compiled = compile(input);
+    std::vector<pyquokka::runtime::InterpolationReference> refs;
+    for (auto const &item : compiled.execution_plan.storage) {
+      if (!item.interpolation_carrier.empty()) {
+        auto const carrier = std::find_if(
+            compiled.execution_plan.storage.begin(),
+            compiled.execution_plan.storage.end(), [&](auto const &other) {
+              return other.semantic_type_id == item.interpolation_carrier;
+            });
+        assert(carrier != compiled.execution_plan.storage.end());
+        refs.push_back({item.component_offset, carrier->component_offset,
+                        {item.interpolation_coefficients.begin(),
+                         item.interpolation_coefficients.end()}});
+      }
+    }
+    assert(refs.size() == 1);
+    assert(refs[0].target == 2);
+    assert(refs[0].carrier_offset == 0);
+    assert((refs[0].coefficients == std::vector<amrex::Real>{-40.0, 7.0}));
+  }
 }
 
 pyquokka::runtime::AmrHierarchy make_periodic_sine_hierarchy(int cells) {

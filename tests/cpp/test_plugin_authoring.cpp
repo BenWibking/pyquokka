@@ -1102,6 +1102,25 @@ int main(int argc, char **argv) {
     rejected_timestep = true;
   }
   assert(rejected_timestep);
+  {
+    Field carrier("test.carrier.cell_average@1");
+    carrier.dimensions(DimensionSpec::mass_density())
+        .centering(Centering::cell, Sampling::cell_average)
+        .persistence(Persistence::checkpointed)
+        .evolution(Evolution::conserved);
+    RealParameter offset("energy_offset", -40.0);
+    Field energy("test.energy.cell_average@1");
+    energy.dimensions(DimensionSpec::energy_density())
+        .centering(Centering::cell, Sampling::cell_average)
+        .persistence(Persistence::checkpointed)
+        .evolution(Evolution::conserved)
+        .interpolate_relative_to(carrier, offset);
+    auto relative = Component::operator_component("test:relative_interp");
+    relative.field(carrier).field(energy).parameter(offset);
+    assert(relative.fields().size() == 2);
+    assert(relative.fields()[1].interpolation_carrier() == carrier.id());
+    assert(relative.fields()[1].interpolation_coefficient() == offset.name());
+  }
   verify_typed_views_and_constitutive(failure);
   if (!failure.empty()) {
     std::cout << "FATAL_CASE_RETURNED" << std::endl;
