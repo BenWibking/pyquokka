@@ -578,31 +578,45 @@ public:
     amrex::ParallelDescriptor::ReduceRealMax(local_value);
     return HierarchyReduction<amrex::Real, Max>(local_value);
   }
-  // Net amount of one component that has left the domain since the start of the
-  // run, over all sides. Its volume integral plus this is constant unless a
+  // Net amount of one scalar Field that has left the domain since the start of
+  // the run, over all sides. Its volume integral plus this is constant unless a
   // Local Source changes it. Zero on a periodic domain.
   [[nodiscard]] HierarchyReduction<amrex::Real, Sum>
-  boundary_outflow(SemanticTypeParameter const &field,
-                   int component = 0) const {
-    auto const id = parameters_.get(field);
-    constexpr std::size_t sides = 2 * AMREX_SPACEDIM;
-    for (auto const &entry : hierarchy_->outflow) {
-      if (entry.semantic_type_id != id) {
-        continue;
-      }
-      auto const first = static_cast<std::size_t>(component) * sides;
-      if (component < 0 || first + sides > entry.values.size()) {
-        amrex::Abort("diagnostic outflow component is out of range");
-      }
-      amrex::Real total = 0.0;
-      for (amrex::Real const value : entry.values.subspan(first, sides)) {
-        total += value;
-      }
-      return HierarchyReduction<amrex::Real, Sum>(total);
-    }
-    amrex::Abort("missing diagnostic outflow");
-    return HierarchyReduction<amrex::Real, Sum>(0.0);
+  boundary_outflow(SemanticTypeParameter const &field) const {
+    return boundary_outflow_by_id(parameters_.get(field));
   }
+  [[nodiscard]] HierarchyReduction<amrex::Real, Sum>
+  boundary_outflow(Field const &field) const {
+    return boundary_outflow_by_id(field.id());
+  }
+
+private:
+  [[nodiscard]] HierarchyReduction<amrex::Real, Sum>
+  boundary_outflow_by_id(std::string_view id) const {
+    constexpr std::size_t sides = 2 * AMREX_SPACEDIM;
+    NamedBoundaryOutflow const *found = nullptr;
+    for (auto const &entry : hierarchy_->outflow) {
+      if (entry.semantic_type_id == id) {
+        if (found != nullptr) {
+          amrex::Abort("duplicate diagnostic outflow");
+        }
+        found = &entry;
+      }
+    }
+    if (found == nullptr) {
+      amrex::Abort("missing diagnostic outflow");
+    }
+    if (found->values.size() != sides) {
+      amrex::Abort("diagnostic boundary_outflow requires a scalar field");
+    }
+    amrex::Real total = 0.0;
+    for (amrex::Real const value : found->values) {
+      total += value;
+    }
+    return HierarchyReduction<amrex::Real, Sum>(total);
+  }
+
+public:
   [[nodiscard]] IoProcessorResult<amrex::Real>
   broadcast_from_io(amrex::Real value) const {
     amrex::ParallelDescriptor::Bcast(

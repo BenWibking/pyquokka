@@ -126,12 +126,16 @@ domain_2d = qk.Domain(
 
   ```python
   result = simulation.run(stop_time=1.0)
-  escaped = result.boundary_outflow[hydro.density]  # (component, axis, side)
-  escaped[0, 0, 1]  # mass that left through the upper x side
+  escaped = result.boundary_outflow[hydro.density]
+  escaped.side("x", "upper")  # mass that left through the upper x side
+  escaped.total               # net mass that left across all sides
+  # For a Field Family (e.g. partial densities), select a member by name:
+  # result.boundary_outflow[hydro.partial_densities].member("water").side("x", "upper")
   ```
 
-  Sides are (lower, upper), and amounts are outward positive. For normal
-  momentum, a wall records its impulse. In 2D, amounts are per unit depth.
+  Sides are `"lower"` and `"upper"`, and amounts are outward positive. For
+  normal momentum, a wall records its impulse. In 2D, amounts are per unit
+  depth.
 
 ### `qk.AMR`
 

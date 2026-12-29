@@ -4,11 +4,117 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from .amr_driver import AxisName
 from .checkpoint import checkpoint_identity
+
+SideName = Literal["lower", "upper"]
+_AXIS_NAMES: tuple[AxisName, ...] = ("x", "y", "z")
+_SIDE_NAMES: tuple[SideName, ...] = ("lower", "upper")
+
+
+@dataclass(frozen=True)
+class FieldBoundaryOutflow:
+    """Read-only time-integrated outward flux of one Field across domain sides."""
+
+    _values: np.ndarray
+    member_names: tuple[str, ...] = ()
+    _member_components: int = 1
+    _axis_names: tuple[AxisName, ...] = ("x",)
+
+    def __post_init__(self) -> None:
+        arr = np.array(self._values, dtype=np.float64, copy=True)
+        arr.flags.writeable = False
+        object.__setattr__(self, "_values", arr)
+
+    def _axis_index(self, axis: AxisName) -> int:
+        if axis not in self._axis_names:
+            choices = " or ".join(f'"{name}"' for name in self._axis_names)
+            message = f"axis must be {choices}, not {axis!r}"
+            if isinstance(axis, str):
+                raise ValueError(message)
+            raise TypeError(message)
+        return self._axis_names.index(axis)
+
+    @staticmethod
+    def _side_index(side: SideName) -> int:
+        if side not in _SIDE_NAMES:
+            message = f'side must be "lower" or "upper", not {side!r}'
+            if isinstance(side, str):
+                raise ValueError(message)
+            raise TypeError(message)
+        return _SIDE_NAMES.index(side)
+
+    @property
+    def _is_scalar(self) -> bool:
+        return not self.member_names and self._values.shape[0] == 1
+
+    @property
+    def array(self) -> np.ndarray:
+        """Read-only array of shape (components, dimension, 2)."""
+        view = self._values.view()
+        view.flags.writeable = False
+        return view
+
+    @property
+    def total(self) -> float | np.ndarray:
+        """Net amount that left across all sides."""
+        summed = self._values.sum(axis=(1, 2))
+        if self._is_scalar:
+            return float(summed[0])
+        out = np.array(summed, dtype=np.float64, copy=True)
+        out.flags.writeable = False
+        return out
+
+    def side(self, axis: AxisName, side: SideName) -> float | np.ndarray:
+        """Amount that left through one named side, e.g. side('x', 'upper')."""
+        ax = self._axis_index(axis)
+        sd = self._side_index(side)
+        sliced = self._values[:, ax, sd]
+        if self._is_scalar:
+            return float(sliced[0])
+        out = np.array(sliced, dtype=np.float64, copy=True)
+        out.flags.writeable = False
+        return out
+
+    def axis(self, axis: AxisName) -> tuple[float, float] | np.ndarray:
+        """(lower, upper) amounts along one named axis."""
+        ax = self._axis_index(axis)
+        sliced = self._values[:, ax, :]
+        if self._is_scalar:
+            return (float(sliced[0, 0]), float(sliced[0, 1]))
+        out = np.array(sliced, dtype=np.float64, copy=True)
+        out.flags.writeable = False
+        return out
+
+    def member(self, name: str) -> "FieldBoundaryOutflow":
+        """Boundary outflow of one named Field Family member."""
+        if not self.member_names:
+            raise ValueError("member() is only available for family fields")
+        if not isinstance(name, str) or name not in self.member_names:
+            raise KeyError(name)
+        index = self.member_names.index(name)
+        start = index * self._member_components
+        stop = start + self._member_components
+        return FieldBoundaryOutflow(
+            self._values[start:stop],
+            member_names=(),
+            _member_components=self._member_components,
+            _axis_names=self._axis_names,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, FieldBoundaryOutflow):
+            return NotImplemented
+        return (
+            self.member_names == other.member_names
+            and self._member_components == other._member_components
+            and self._axis_names == other._axis_names
+            and np.array_equal(self._values, other._values)
+        )
 
 if TYPE_CHECKING:
     from .graph.compiler import CompiledSimulation, ResolvedComponentInstance
@@ -50,10 +156,11 @@ class RunResult:
     wall_time_seconds: float = 0.0
     cell_updates: int = 0
     stopped_by_steering: bool = False
-    # Amount of each Field that has left through each side since the start of the
-    # run, with shape (components, dimension, 2); the last axis is (lower, upper).
-    # Negative amounts have entered.
-    boundary_outflow: dict["FieldRef", np.ndarray] = field(default_factory=dict)
+    # Amount of each Field that has left through each domain side since the
+    # start of the run, accessed by named axis/side and family member name.
+    boundary_outflow: dict["FieldRef", FieldBoundaryOutflow] = field(
+        default_factory=dict
+    )
 
 
 class ExecutionRuntime:
@@ -157,21 +264,31 @@ class ExecutionRuntime:
             boundary_outflow=self._outflow_from_native(outcome["boundary_outflow"]),
         )
 
-    def _outflow_from_native(self, totals: list[float]) -> dict["FieldRef", np.ndarray]:
+    def _outflow_from_native(
+        self, totals: list[float]
+    ) -> dict["FieldRef", FieldBoundaryOutflow]:
         from .simulation import FieldRef
 
+        axis_names = _AXIS_NAMES[: self.simulation.dimension]
         by_component = np.array(totals, dtype=np.float64).reshape(
             -1, self.simulation.dimension, 2
         )
         by_type = {
-            item.semantic_type_id: by_component[
-                item.component_offset : item.component_offset + item.components
-            ]
+            item.semantic_type_id: FieldBoundaryOutflow(
+                by_component[
+                    item.component_offset : item.component_offset + item.components
+                ],
+                member_names=tuple(item.member_names),
+                _member_components=(
+                    item.member_components if item.member_names else item.components
+                ),
+                _axis_names=axis_names,
+            )
             for item in self.compiled.execution_plan.storage
             if item.bundle == "cell_state"
         }
         return {
-            FieldRef(instance_id, name): by_type[semantic_type_id].copy()
+            FieldRef(instance_id, name): by_type[semantic_type_id]
             for instance_id, instance in self.components.items()
             for name, semantic_type_id in instance.contract.exposed_fields.items()
             if semantic_type_id in by_type
