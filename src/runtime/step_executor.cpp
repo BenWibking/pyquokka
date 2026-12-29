@@ -531,6 +531,9 @@ std::uint64_t StepExecutor::execute_coarse_step(
       split_progress[level_index] =
           at_end ? SplitProgress{} : SplitProgress{&node.invocations, half_dt};
       if (interpolated && at_end) {
+        if (scratch.unsplit_start == nullptr) {
+          amrex::Abort("final split sources have no saved unsplit start state");
+        }
         amrex::MultiFab::Copy(start, *scratch.unsplit_start, 0, 0,
                               scratch.components, 0);
       }
