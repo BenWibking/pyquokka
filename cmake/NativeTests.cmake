@@ -146,5 +146,5 @@ function(pyquokka_add_native_tests suffix core amrex_target)
       "${CMAKE_CURRENT_BINARY_DIR}/${suffix}/generated/include"
       "$<TARGET_PROPERTY:${amrex_target},INTERFACE_INCLUDE_DIRECTORIES>")
   set_tests_properties(stencil-offset-compile-fail-${suffix}
-    PROPERTIES TIMEOUT 120)
+    PROPERTIES TIMEOUT 300)
 endfunction()

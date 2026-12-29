@@ -306,7 +306,7 @@ def precompile_headers(
 def compile_case(
     base: list[str], source: str, macro: str | None
 ) -> subprocess.CompletedProcess[str]:
-    define = [] if macro is None else [f"-D{macro}"]
+    define = [] if macro is None else ["-DSTENCIL_NEGATIVE_CASE", f"-D{macro}"]
     cmd = [*base, "-fsyntax-only", *define, source]
     return subprocess.run(cmd, capture_output=True, text=True)
 
