@@ -28,6 +28,17 @@ struct SignalSpeeds {
   amrex::Real up = 0.0;
 };
 
+// Evaluates w_l * v_l + w_r * v_r with a canonical operand order so FMA
+// contraction cannot break reflection symmetry when (l, r) swap.
+[[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+symmetric_weighted_sum(amrex::Real w_l, amrex::Real v_l, amrex::Real w_r,
+                       amrex::Real v_r) noexcept {
+  if (w_l == w_r) {
+    return w_l * (v_l + v_r);
+  }
+  return w_l < w_r ? (w_l * v_l + w_r * v_r) : (w_r * v_r + w_l * v_l);
+}
+
 // Outer wave speeds of HLLC: the outermost of the Roe average's signal and each
 // side's Rankine-Hugoniot pressure-jump shock speed. down < up always, because
 // roe_sound > 0.
@@ -60,12 +71,14 @@ signal_speeds(PrimitiveState const &l, PrimitiveState const &r,
   amrex::GpuArray<amrex::Real, 3> const jump{
       r.velocity[0] - l.velocity[0], r.velocity[1] - l.velocity[1],
       r.velocity[2] - l.velocity[2]};
-  amrex::Real const roe_velocity = share_left * u_left + share_right * u_right;
+  amrex::Real const roe_velocity =
+      symmetric_weighted_sum(share_left, u_left, share_right, u_right);
+  amrex::Real const c2_avg = symmetric_weighted_sum(
+      share_left, l.sound_speed * l.sound_speed, share_right,
+      r.sound_speed * r.sound_speed);
   amrex::Real const roe_sound =
-      std::sqrt(share_left * l.sound_speed * l.sound_speed +
-                share_right * r.sound_speed * r.sound_speed +
-                0.5 * gruneisen * share_left * share_right *
-                    squared_norm(jump));
+      std::sqrt(c2_avg + 0.5 * gruneisen * (share_left * share_right) *
+                             squared_norm(jump));
   amrex::Real const shock_factor = 1.0 + 0.5 * gruneisen;
   amrex::Real const left_shock = std::sqrt(
       l.sound_speed * l.sound_speed +
@@ -153,9 +166,10 @@ struct Hllc {
     amrex::Real const swept_right = r.density * (signal.up - u_right);
     // Subtract the pressures first. In cold stiff matter each is far larger than
     // the momentum terms, which would otherwise be lost to rounding.
-    amrex::Real const middle = (swept_left * u_left + swept_right * u_right +
-                                (l.pressure - r.pressure)) /
-                               (swept_left + swept_right);
+    amrex::Real const middle =
+        (symmetric_weighted_sum(swept_left, u_left, swept_right, u_right) +
+         (l.pressure - r.pressure)) /
+        (swept_left + swept_right);
 
     bool const from_left = middle >= 0.0;
     PrimitiveState const &state = from_left ? l : r;

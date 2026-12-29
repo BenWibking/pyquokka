@@ -509,6 +509,46 @@ def test_hllc_near_gamma_one_collision_keeps_waves_ordered() -> None:
     assert s_left < s_star < s_right
 
 
+def test_hllc_high_density_ratio_reflection_symmetry() -> None:
+    """Minimized Hypothesis counterexample at gamma = 1.01, 4650:1 density ratio.
+
+    Without canonical operand ordering in weighted sums, FMA contraction in
+    roe_velocity broke reflection symmetry by 1 ULP in S_R, which high
+    star-state compression amplified to >5 EPS in the energy flux.
+    """
+    eos = (1.01, 0.0, 0.0)
+    left = np.array(
+        [
+            [
+                1.5916742475244248e03,
+                5.6237073849348027e-05,
+                3.0510043577161631e-03,
+                4.5417429892162658e-03,
+                5.8359152460876872e-05,
+            ]
+        ]
+    )
+    right = np.array(
+        [
+            [
+                3.4181977520750428e-01,
+                -1.0895433266535141e01,
+                -4.0399931400453033e00,
+                9.0447339821303174e-01,
+                1.0748524182106411e02,
+            ]
+        ]
+    )
+    flux = testing.material_flux(left, right, eos, 0, "hllc")
+    mirrored = testing.material_flux(
+        reflect(right, 0), reflect(left, 0), eos, 0, "hllc"
+    )
+    expected = -flux
+    expected[:, VX] *= -1.0
+    scale = interface_scale(eos, left, right)
+    assert np.all(np.abs(mirrored - expected) <= 4.0 * EPS * scale)
+
+
 @given(cases(1), cases(1), st.sampled_from([0, 1, 2]))
 def test_two_material_hllc_wave_fan_and_symmetry(left_case, right_case, normal) -> None:
     """Distinct EOSs across a face keep S_L <= S_* <= S_R and reflection symmetry."""
