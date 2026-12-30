@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 namespace pyquokka::hydro {
 
@@ -164,12 +165,17 @@ struct Hllc {
     // Mass per area and time swept up by each outer wave; both are positive.
     amrex::Real const swept_left = l.density * (u_left - signal.down);
     amrex::Real const swept_right = r.density * (signal.up - u_right);
+    amrex::Real const denominator = swept_left + swept_right;
+    if (!(denominator > 0.0) || !std::isfinite(denominator)) {
+      amrex::Real const nan = std::numeric_limits<amrex::Real>::quiet_NaN();
+      return {true, nan, nan, nan, nan};
+    }
     // Subtract the pressures first. In cold stiff matter each is far larger than
     // the momentum terms, which would otherwise be lost to rounding.
     amrex::Real const middle =
         (symmetric_weighted_sum(swept_left, u_left, swept_right, u_right) +
          (l.pressure - r.pressure)) /
-        (swept_left + swept_right);
+        denominator;
 
     bool const from_left = middle >= 0.0;
     PrimitiveState const &state = from_left ? l : r;
@@ -179,8 +185,13 @@ struct Hllc {
     amrex::Real const pressure =
         state.pressure +
         state.density * (outer - velocity) * (middle - velocity);
-    return {from_left, (outer - velocity) / (outer - middle), middle, pressure,
-            (pressure * middle - state.pressure * velocity) / (outer - middle)};
+    amrex::Real const wave_gap = outer - middle;
+    if (wave_gap == 0.0 || !std::isfinite(wave_gap)) {
+      amrex::Real const nan = std::numeric_limits<amrex::Real>::quiet_NaN();
+      return {from_left, nan, nan, nan, nan};
+    }
+    return {from_left, (outer - velocity) / wave_gap, middle, pressure,
+            (pressure * middle - state.pressure * velocity) / wave_gap};
   }
 };
 

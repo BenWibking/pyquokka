@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -70,6 +71,18 @@ int main() {
   assert(close(plm_slope(4.0, 1.0, SlopeLimiter::minmod), 1.0));
   assert(close(plm_slope(4.0, 1.0, SlopeLimiter::sweby), 1.5));
   assert(close(plm_slope(4.0, 1.0, SlopeLimiter::mc), 2.0));
+  // Non-finite differences (NaN or +-Inf) must propagate NaN rather than
+  // clamping to a finite slope inside minmod.
+  {
+    constexpr amrex::Real inf = std::numeric_limits<amrex::Real>::infinity();
+    constexpr amrex::Real nan = std::numeric_limits<amrex::Real>::quiet_NaN();
+    assert(std::isnan(plm_slope(nan, 1.0)));
+    assert(std::isnan(plm_slope(1.0, nan)));
+    assert(std::isnan(plm_slope(inf, 1.0)));
+    assert(std::isnan(plm_slope(-inf, 1.0)));
+    assert(std::isnan(plm_slope(1.0, inf)));
+    assert(std::isnan(plm_slope(1.0, -inf)));
+  }
 
   auto const linear_minus = conserved_to_primitive(
       conserved(1.0, {0.0, 0.0, 0.0}, 1.0, gamma), gamma);
@@ -176,6 +189,17 @@ int main() {
     auto const stat_fan = Hllc::fan<pyquokka::Axis::x>(stat_l, stat_r, 3.4);
     assert(stat_fan.carried(stat_l.density, 0.0, 0.0, 0.0) == 0.0);
     assert(stat_fan.carried(0.0, stat_r.density, 0.0, 0.0) == 0.0);
+
+    // Extreme rarefaction where u_left - left_shock rounds to u_left and
+    // u_right + right_shock rounds to u_right: swept_left + swept_right == 0
+    // must return NaN cleanly rather than dividing by zero.
+    auto const rare_l = make_stiff(1.0, -1.0e18, 1.0, 1.4, 0.0);
+    auto const rare_r = make_stiff(1.0, 1.0e18, 1.0, 1.4, 0.0);
+    auto const rare_fan = Hllc::fan<pyquokka::Axis::x>(rare_l, rare_r, 0.4);
+    assert(std::isnan(rare_fan.compression));
+    assert(std::isnan(rare_fan.velocity));
+    assert(std::isnan(rare_fan.pressure));
+    assert(std::isnan(rare_fan.work));
   }
   return 0;
 }
