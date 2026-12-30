@@ -26,6 +26,7 @@ from .test_boundaries import (
     EULER,
     GAMMA,
     ONE_GAS,
+    OUTFLOW,
     THREE_MATERIALS,
     WALL,
     Flow,
@@ -847,3 +848,148 @@ def test_gravity_free_fall_runtime_properties(
     e_int_end = euler_pos[4] - ke_end
     e_int_exact = pressure / (GAMMA - 1.0)
     assert np.max(np.abs(e_int_end - e_int_exact)) <= 512.0 * EPS * e_scale
+
+
+@pytest.mark.parametrize(
+    "operator", [EULER, THREE_MATERIALS], ids=["euler", "three_materials"]
+)
+def test_gravity_with_outflow_and_boundary_ledger(
+    tmp_path: Path, operator: Operator
+) -> None:
+    """Outflow + gravity + AMR: gas accelerates out the lower side, inflow is
+    blocked at the upper side where gravity pulls gas away, and the mass budget
+    closes to roundoff with the Boundary Ledger."""
+    cells = (16,) * DIMENSION
+    spacing = 1.0 / 16
+
+    def flow(level: int) -> Flow:
+        shape = tuple(n << level for n in cells)
+        return Flow(
+            np.full(shape, 1.2),
+            np.zeros((3,) + shape),
+            np.full(shape, 1.5),
+        )
+
+    acceleration = [-2.5] + [0.0] * (DIMENSION - 1)
+    boundaries = [(OUTFLOW, OUTFLOW)] + [None] * (DIMENSION - 1)
+    simulation = build(
+        tmp_path,
+        operator,
+        flow,
+        cells=cells,
+        boundaries=boundaries,
+        spacing=spacing,
+        acceleration=acceleration,
+        tag=lambda x, *_: (x < 0.25) | (x > 0.75),
+        max_level=1,
+        plot_interval=1,
+    )
+    result = simulation.run(stop_time=0.08)
+    assert len(result.state.levels) == 2
+
+    outflow = result.boundary_outflow[simulation.mass]
+    # Gravity pulls gas toward x=0 (lower side), so mass leaves through lower x
+    # and no mass enters through either outflow side.
+    lower_x = outflow.side("x", "lower")
+    upper_x = outflow.side("x", "upper")
+    assert np.all(np.asarray(lower_x) > 0.0)
+    assert np.all(np.asarray(upper_x) >= 0.0)
+
+    before = stack_components(testing.read_plotfile(str(result.plotfiles[0])))[0]
+    after = stack_components(testing.read_plotfile(str(result.plotfiles[-1])))[0]
+    n_mass = 1 if operator is EULER else 3
+    volume = spacing**DIMENSION
+    axes = tuple(range(1, DIMENSION + 1))
+    mass_before = before[:n_mass].sum(axes) * volume
+    mass_after = after[:n_mass].sum(axes) * volume
+    mass_left = np.atleast_1d(outflow.total)
+    scale = mass_before + np.abs(mass_left)
+    assert np.all(np.abs(mass_after + mass_left - mass_before) <= 1.0e-13 * scale)
+
+
+@pytest.mark.parametrize(
+    "operator", [EULER, THREE_MATERIALS], ids=["euler", "three_materials"]
+)
+def test_gravity_amr_fine_box_touching_wall(
+    tmp_path: Path, operator: Operator
+) -> None:
+    """A fine AMR patch abutting a reflecting wall under non-zero gravity
+    exercises coarse_boundary + fine_boundary on the shifted coarse patch and
+    conserves mass to roundoff."""
+    cells = (16,) * DIMENSION
+    spacing = 1.0 / 16
+
+    def flow(level: int) -> Flow:
+        shape = tuple(n << level for n in cells)
+        return Flow(
+            np.full(shape, 1.0),
+            np.zeros((3,) + shape),
+            np.full(shape, 2.0),
+        )
+
+    acceleration = [-1.5] + [0.0] * (DIMENSION - 1)
+    boundaries = [(WALL, WALL)] + [None] * (DIMENSION - 1)
+    simulation = build(
+        tmp_path,
+        operator,
+        flow,
+        cells=cells,
+        boundaries=boundaries,
+        spacing=spacing,
+        acceleration=acceleration,
+        tag=lambda x, *_: x < 0.35,
+        max_level=1,
+        plot_interval=1,
+    )
+    result = simulation.run(stop_time=0.08)
+    assert len(result.state.levels) == 2
+
+    before = stack_components(testing.read_plotfile(str(result.plotfiles[0])))[0]
+    after = stack_components(testing.read_plotfile(str(result.plotfiles[-1])))[0]
+    n_mass = 1 if operator is EULER else 3
+    axes = tuple(range(1, DIMENSION + 1))
+    mass_before = before[:n_mass].sum(axes)
+    mass_after = after[:n_mass].sum(axes)
+    assert np.all(np.isfinite(after))
+    assert np.all(np.abs(mass_after - mass_before) <= 1.0e-13 * mass_before)
+
+
+def test_gravity_steering_rejects_invalid_cfl_and_immutable_acceleration(
+    tmp_path: Path,
+) -> None:
+    """Live steering rejects invalid gravity cfl and non-steerable acceleration."""
+    flow, options = uniform_gas(np.random.default_rng(1))
+
+    sim_bad_cfl = build(tmp_path / "bad_cfl", EULER, lambda level: flow, **options)
+    gravity_cfl = sim_bad_cfl.add(
+        "org.pyquokka.gravity:constant",
+        acceleration=[-10.0] + [0.0] * (DIMENSION - 1),
+        cfl=0.4,
+    )
+
+    @sim_bad_cfl.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def break_cfl(status):
+        return [qk.SetParameter(gravity_cfl, "cfl", 0.0)]
+
+    with pytest.raises(FatalRuntimeError):
+        sim_bad_cfl.run(stop_time=0.1)
+
+    sim_bad_g = build(tmp_path / "bad_g", EULER, lambda level: flow, **options)
+    gravity_acc = sim_bad_g.add(
+        "org.pyquokka.gravity:constant",
+        acceleration=[-10.0] + [0.0] * (DIMENSION - 1),
+        cfl=0.4,
+    )
+
+    @sim_bad_g.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def mutate_g(status):
+        return [
+            qk.SetParameter(
+                gravity_acc,
+                "acceleration",
+                [-20.0] + [0.0] * (DIMENSION - 1),
+            )
+        ]
+
+    with pytest.raises(FatalRuntimeError):
+        sim_bad_g.run(stop_time=0.1)

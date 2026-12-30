@@ -969,6 +969,76 @@ void test_split_source_fill_fine_state_does_not_extrapolate_at_endpoint() {
     assert(std::abs(recorded_ghosts[3] - low_state) <= 1.0e-8);
   }
   hierarchy.clear();
+
+  // Direct StepExecutor guards: invalid split-source time_offset and unpaired
+  // End node on a single-level plan must abort cleanly.
+  if (amrex::ParallelDescriptor::NProcs() == 1) {
+    using pyquokka::runtime::FatalError;
+    using pyquokka::runtime::FatalErrorPolicy;
+    pyquokka::runtime::RuntimeEnvironment raising(
+        32, false, FatalErrorPolicy::RaiseWhenSerial);
+    auto expect_abort = [](auto &&fn, std::string_view expected) {
+      bool caught = false;
+      try {
+        fn();
+      } catch (FatalError const &error) {
+        caught = std::string(error.what()).find(expected) != std::string::npos;
+      }
+      assert(caught);
+    };
+    pyquokka::runtime::AmrHierarchyCallbacks single_callbacks;
+    single_callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                                     amrex::MultiFab &state) {
+      state.setVal(1.0);
+    };
+    pyquokka::runtime::AmrHierarchy single_hierarchy(
+        {uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+         uniform_array<int>(8), 0, 2, 1, 1, uniform_array<int>(1)},
+        std::move(single_callbacks));
+    single_hierarchy.initialize_from_scratch(0.0);
+    auto run_plan = [&](std::vector<BoundNode> nodes) {
+      pyquokka::compiler::ExecutionPlan bad_plan;
+      bad_plan.bound_nodes = std::move(nodes);
+      pyquokka::runtime::StepExecutor bad_executor;
+      pyquokka::runtime::ParameterStore bad_parameters(bad_plan);
+      std::vector<std::int64_t> steps(1, 0);
+      std::vector<std::int64_t> regrid_steps(1, 0);
+      pyquokka::runtime::StepCallbacks cbs;
+      bad_executor.execute_coarse_step(bad_plan, single_hierarchy,
+                                       bad_parameters, steps, regrid_steps,
+                                       0.1, 1, 0.1, cbs);
+    };
+    expect_abort(
+        [&] {
+          run_plan({BoundNode{.op = NodeOp::ApplySplitSources,
+                              .level = 0,
+                              .time_offset = 0.5,
+                              .dt_scale = 0.5,
+                              .invocations = {split_binding}}});
+        },
+        "start or end of a step");
+    expect_abort(
+        [&] {
+          run_plan({BoundNode{.op = NodeOp::Advance,
+                              .level = 0,
+                              .time_offset = 0.0,
+                              .dt_scale = 1.0,
+                              .invocations = {},
+                              .stage_index = 0,
+                              .stage_count = 1,
+                              .start_weight = 0.0,
+                              .input_weight = 1.0,
+                              .rhs_weight = 1.0,
+                              .flux_weight = 1.0},
+                    BoundNode{.op = NodeOp::ApplySplitSources,
+                              .level = 0,
+                              .time_offset = 1.0,
+                              .dt_scale = 0.5,
+                              .invocations = {split_binding}}});
+        },
+        "no matching start split sources");
+    single_hierarchy.clear();
+  }
 }
 
 // Component n < AMREX_SPACEDIM is the momentum along axis n; the last is a
