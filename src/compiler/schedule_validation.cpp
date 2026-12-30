@@ -154,9 +154,9 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
 // directly after it, on its level and with half its timestep. Without one, the
 // schedule may not carry these nodes.
 void validate_split_sources(std::vector<ResolvedNode> const &nodes,
-                            bool present, int max_level) {
-  std::vector<int> started(static_cast<std::size_t>(max_level + 1), 0);
-  std::optional<int> active_level;
+                            bool present) {
+  // Active (level, half_divisor) between Start and End ApplySplitSources.
+  std::optional<std::pair<int, int>> active;
   constexpr char const *kBarrierError =
       "the integrator must apply split sources for half a step directly around "
       "each level's stages without intervening regrids or cross-level "
@@ -166,14 +166,13 @@ void validate_split_sources(std::vector<ResolvedNode> const &nodes,
     if (node.op == NodeOp::ApplySplitSources) {
       if (!present || !node.level || !node.dt_divisor || *node.dt_divisor <= 0 ||
           node.time != TimePoint::Start ||
-          started[static_cast<std::size_t>(*node.level)] != 0) {
+          (active && active->first == *node.level)) {
         throw GraphFailure("split sources are applied outside a level's step");
       }
-      if (active_level && *active_level != *node.level) {
+      if (active) {
         throw GraphFailure(kBarrierError);
       }
-      started[static_cast<std::size_t>(*node.level)] = *node.dt_divisor;
-      active_level = *node.level;
+      active = {*node.level, *node.dt_divisor};
     } else if (present && node.op == NodeOp::Advance) {
       // Stage sequences have already been validated.
       if (!node.dt_divisor || *node.dt_divisor <= 0 ||
@@ -181,9 +180,9 @@ void validate_split_sources(std::vector<ResolvedNode> const &nodes,
         throw GraphFailure("advance timestep divisor is invalid");
       }
       int const half = 2 * *node.dt_divisor;
-      auto &start = started[static_cast<std::size_t>(*node.level)];
       index += static_cast<std::size_t>(node.stage_count);
-      if (start != half || index >= nodes.size() ||
+      if (!active || active->first != *node.level || active->second != half ||
+          index >= nodes.size() ||
           nodes[index].op != NodeOp::ApplySplitSources ||
           nodes[index].level != node.level ||
           nodes[index].time != TimePoint::End ||
@@ -191,18 +190,18 @@ void validate_split_sources(std::vector<ResolvedNode> const &nodes,
         throw GraphFailure("the integrator must apply split sources for half a "
                            "step before and after its stages");
       }
-      start = 0;
-      active_level.reset();
-    } else if (present && active_level) {
+      active.reset();
+    } else if (present && active) {
       bool const allowed_between =
-          node.level == active_level &&
+          node.level && *node.level == active->first &&
           (node.op == NodeOp::FillGhosts || node.op == NodeOp::FillPatch ||
            node.op == NodeOp::ZeroFluxRegister);
       if (!allowed_between) {
         bool const has_following_advance = std::any_of(
             nodes.begin() + static_cast<std::ptrdiff_t>(index + 1), nodes.end(),
             [&](ResolvedNode const &later) {
-              return later.op == NodeOp::Advance && later.level == active_level;
+              return later.op == NodeOp::Advance && later.level &&
+                     *later.level == active->first;
             });
         if (!has_following_advance) {
           throw GraphFailure(
@@ -212,8 +211,7 @@ void validate_split_sources(std::vector<ResolvedNode> const &nodes,
       }
     }
   }
-  if (std::any_of(started.begin(), started.end(),
-                  [](int divisor) { return divisor != 0; })) {
+  if (active) {
     throw GraphFailure("split sources are applied without a following advance");
   }
 }
@@ -270,7 +268,7 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
       detail::operator_contributes_flux(instances);
 
   validate_stage_sequences(nodes);
-  validate_split_sources(nodes, has_split_sources(instances), max_level);
+  validate_split_sources(nodes, has_split_sources(instances));
   validate_subcycles(nodes, mesh);
 
   std::vector<NodeOp> required{NodeOp::Advance, NodeOp::Diagnostics,

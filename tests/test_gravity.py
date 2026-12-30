@@ -461,7 +461,7 @@ def test_gravity_acts_before_and_after_the_stages(
             assert "ConstantMaterialGravity" not in [i.task_id for i in advance.invocations]
 
 
-@pytest.mark.parametrize("value", [np.nan, np.inf])
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 def test_nonfinite_gravity_is_rejected(tmp_path: Path, value: float) -> None:
     flow, options = uniform_gas(np.random.default_rng(0))
     acceleration = [0.0] * (DIMENSION - 1) + [value]
@@ -519,6 +519,48 @@ def test_a_restarted_run_is_identical(tmp_path: Path, operator: Operator) -> Non
     resumed = case("resumed").run(stop_time=0.1, restart=whole.checkpoints[0])
     assert resumed.coarse_steps == whole.coarse_steps
     assert resumed.state == whole.state
+    whole_end = stack_components(testing.read_plotfile(str(whole.plotfiles[-1])))
+    resumed_end = stack_components(testing.read_plotfile(str(resumed.plotfiles[-1])))
+    assert len(whole_end) == len(resumed_end)
+    for level_a, level_b in zip(whole_end, resumed_end):
+        np.testing.assert_array_equal(level_a, level_b)
+
+
+@pytest.mark.parametrize("bad_cfl", [0.0, -0.1, 1.1, np.nan])
+def test_gravity_rejects_invalid_cfl(tmp_path: Path, bad_cfl: float) -> None:
+    flow, options = uniform_gas(np.random.default_rng(0))
+    simulation = build(
+        tmp_path, ONE_GAS, lambda level: flow, **options
+    )
+    simulation.add(
+        "org.pyquokka.gravity:constant_material",
+        acceleration=[-10.0] * DIMENSION,
+        cfl=bad_cfl,
+    )
+    with pytest.raises((FatalRuntimeError, ContractError, ValueError)):
+        simulation.run(stop_time=0.1)
+
+
+def test_gravity_cfl_can_be_steered(tmp_path: Path) -> None:
+    """Steering gravity cfl at AFTER_COARSE_STEP tightens subsequent timesteps."""
+    flow, options = uniform_gas(np.random.default_rng(0))
+    simulation = build(tmp_path, EULER, lambda level: flow, **options)
+    gravity = simulation.add(
+        "org.pyquokka.gravity:constant",
+        acceleration=[-1.0e4] + [0.0] * (DIMENSION - 1),
+        cfl=0.4,
+    )
+
+    @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+    def tighten(status):
+        if status.coarse_step == 1:
+            return [qk.SetParameter(gravity, "cfl", 0.025)]
+        return []
+
+    result = simulation.run(stop_time=0.01)
+    assert len(result.dt_history) >= 3
+    # sqrt(0.025 / 0.4) = 0.25, so step 2 dt drops by ~4x.
+    assert result.dt_history[1] < 0.3 * result.dt_history[0]
 
 
 @pytest.mark.parametrize(
