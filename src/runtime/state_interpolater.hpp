@@ -7,6 +7,10 @@
 
 #include <vector>
 
+namespace pyquokka::compiler {
+struct ExecutionPlan;
+}
+
 namespace pyquokka::runtime {
 
 // Component `target` is limited after subtracting
@@ -50,5 +54,9 @@ private:
   int state_components_ = 0;
   std::vector<InterpolationReference> references_;
 };
+
+// Extracts cell_state interpolation references from a compiled Execution Plan.
+std::vector<InterpolationReference>
+interpolation_references(compiler::ExecutionPlan const &plan);
 
 } // namespace pyquokka::runtime

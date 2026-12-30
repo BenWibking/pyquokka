@@ -728,12 +728,15 @@ void test_regrid_interpolates_relative_to_carriers() {
           }
         }
       };
-      callbacks.tag_cells = [](int level, amrex::Geometry const &,
-                               amrex::MultiFab const &,
-                               amrex::TagBoxArray &tags) {
-        if (level == 0) {
+      int tagged_low = -1;
+      callbacks.tag_cells = [&](int level, amrex::Geometry const &,
+                                amrex::MultiFab const &,
+                                amrex::TagBoxArray &tags) {
+        if (level == 0 && tagged_low >= 0) {
           tags.setVal(amrex::TagBox::SET,
-                      amrex::Box(amrex::IntVect(16), amrex::IntVect(31)), 0);
+                      amrex::Box(amrex::IntVect(tagged_low),
+                                 amrex::IntVect(tagged_low + 15)),
+                      0);
         }
       };
       pyquokka::runtime::AmrHierarchyConfig config{
@@ -744,6 +747,10 @@ void test_regrid_interpolates_relative_to_carriers() {
       }
       pyquokka::runtime::AmrHierarchy hierarchy(config, callbacks);
       hierarchy.initialize_from_scratch(0.0);
+      assert(hierarchy.level_count() == 1);
+      tagged_low = 16;
+      hierarchy.regrid_level(0, 0.0);
+      assert(hierarchy.level_count() == 2);
       auto &fine = hierarchy.old_state(1);
       auto &coarse = hierarchy.old_state(0);
       pyquokka::runtime::fill_patch_two_levels(
@@ -942,20 +949,8 @@ void test_regrid_interpolates_relative_to_carriers() {
     input.initial_conditions = {{"test.carrier@1", "init"},
                                 {"test.energy@1", "init"}};
     auto const compiled = compile(input);
-    std::vector<pyquokka::runtime::InterpolationReference> refs;
-    for (auto const &item : compiled.execution_plan.storage) {
-      if (!item.interpolation_carrier.empty()) {
-        auto const carrier = std::find_if(
-            compiled.execution_plan.storage.begin(),
-            compiled.execution_plan.storage.end(), [&](auto const &other) {
-              return other.semantic_type_id == item.interpolation_carrier;
-            });
-        assert(carrier != compiled.execution_plan.storage.end());
-        refs.push_back({item.component_offset, carrier->component_offset,
-                        {item.interpolation_coefficients.begin(),
-                         item.interpolation_coefficients.end()}});
-      }
-    }
+    auto const refs =
+        pyquokka::runtime::interpolation_references(compiled.execution_plan);
     assert(refs.size() == 1);
     assert(refs[0].target == 2);
     assert(refs[0].carrier_offset == 0);

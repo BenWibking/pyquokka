@@ -2,11 +2,14 @@
 // ABOUTME: Delegates the limited reconstruction itself to AMReX.
 #include "state_interpolater.hpp"
 
+#include "graph.hpp"
+
 #include <AMReX.H>
 #include <AMReX_Arena.H>
 #include <AMReX_FArrayBox.H>
 #include <AMReX_GpuLaunch.H>
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <utility>
@@ -109,6 +112,28 @@ void StateInterpolater::interp(
   for (auto const &reference : references_) {
     add_carried(fine, fine_region, reference, 1.0);
   }
+}
+
+std::vector<InterpolationReference>
+interpolation_references(compiler::ExecutionPlan const &plan) {
+  std::vector<InterpolationReference> references;
+  for (auto const &item : plan.storage) {
+    if (item.interpolation_carrier.empty()) {
+      continue;
+    }
+    auto const carrier = std::find_if(
+        plan.storage.begin(), plan.storage.end(), [&](auto const &other) {
+          return other.semantic_type_id == item.interpolation_carrier;
+        });
+    if (item.bundle != "cell_state" || carrier == plan.storage.end() ||
+        carrier->bundle != "cell_state") {
+      amrex::Abort("interpolation carrier is not in the state bundle");
+    }
+    references.push_back({item.component_offset, carrier->component_offset,
+                          {item.interpolation_coefficients.begin(),
+                           item.interpolation_coefficients.end()}});
+  }
+  return references;
 }
 
 } // namespace pyquokka::runtime
