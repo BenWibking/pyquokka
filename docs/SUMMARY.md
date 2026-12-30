@@ -36,6 +36,7 @@
   - [ADR 0012: Fill physical boundaries by kind, with one tagged loop per phase](adr/0012-physical-boundary-fills.md)
   - [ADR 0013: Record what leaves through each side of the domain](adr/0013-boundary-ledger.md)
   - [ADR 0014: Apply gravity as a split source](adr/0014-split-sources-and-gravity.md)
+  - [ADR 0015: Advance all AMR levels with one timestep](adr/0015-lockstep-amr-schedule.md)
 
 # Design Proposals
 
