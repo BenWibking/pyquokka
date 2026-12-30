@@ -586,6 +586,7 @@ bool regrids_keep_thermal_energy_bounded(bool use_reference) {
   hierarchy.initialize_from_scratch(0.0);
   assert(hierarchy.level_count() == 1);
   bool bounded = true;
+  int checked = 0;
   for (int const low : {16, 24}) {
     tagged_low = low;
     hierarchy.regrid_level(0, 0.0);
@@ -595,6 +596,7 @@ bool regrids_keep_thermal_energy_bounded(bool use_reference) {
     for (amrex::MFIter iterator(fine); iterator.isValid(); ++iterator) {
       auto const values = fine.const_array(iterator);
       for (amrex::BoxIterator cell(iterator.validbox()); cell.ok(); ++cell) {
+        ++checked;
         amrex::Real const thermal = values(cell(), 2) -
                                     q1 * values(cell(), 0) -
                                     q2 * values(cell(), 1);
@@ -611,8 +613,12 @@ bool regrids_keep_thermal_energy_bounded(bool use_reference) {
       assert(averaged.norm0(component) < 1.0e-12);
     }
   }
+  amrex::ParallelDescriptor::ReduceIntSum(checked);
+  assert(checked > 0);
+  int all_bounded = bounded ? 1 : 0;
+  amrex::ParallelDescriptor::ReduceIntMin(all_bounded);
   hierarchy.clear();
-  return bounded;
+  return all_bounded != 0;
 }
 
 void test_regrid_interpolates_relative_to_carriers() {
@@ -954,6 +960,59 @@ void test_regrid_interpolates_relative_to_carriers() {
     assert(refs[0].target == 2);
     assert(refs[0].carrier_offset == 0);
     assert((refs[0].coefficients == std::vector<amrex::Real>{-40.0, 7.0}));
+  }
+
+  // Whole-state guard: reject out-of-range references at construction and
+  // partial-component FillPatch slices (even when crse_comp == fine_comp == 0).
+  if (amrex::ParallelDescriptor::NProcs() == 1) {
+    using pyquokka::runtime::FatalError;
+    using pyquokka::runtime::FatalErrorPolicy;
+    pyquokka::runtime::RuntimeEnvironment raising(
+        32, false, FatalErrorPolicy::RaiseWhenSerial);
+    bool rejected_ctor = false;
+    try {
+      pyquokka::runtime::StateInterpolater invalid(3, {{3, 0, {1.0}}});
+      (void)invalid;
+    } catch (FatalError const &error) {
+      rejected_ctor = std::string(error.what()).find(
+                          "invalid state interpolation reference") !=
+                      std::string::npos;
+    }
+    assert(rejected_ctor);
+
+    pyquokka::runtime::StateInterpolater partial_guard(5, {{1, 0, {2.0}}});
+    amrex::Box const coarse_domain(amrex::IntVect(0), amrex::IntVect(7));
+    amrex::Box const fine_domain = amrex::refine(coarse_domain, 2);
+    amrex::RealBox const bounds(AMREX_D_DECL(0.0, 0.0, 0.0),
+                                AMREX_D_DECL(1.0, 1.0, 1.0));
+    amrex::Array<int, AMREX_SPACEDIM> periodic = uniform_array<int>(1);
+    amrex::Geometry const coarse_geom(coarse_domain, bounds, 0, periodic);
+    amrex::Geometry const fine_geom(fine_domain, bounds, 0, periodic);
+    amrex::Box const fine_region(amrex::IntVect(4), amrex::IntVect(7));
+    amrex::FArrayBox crse(partial_guard.CoarseBox(fine_region, 2), 3);
+    amrex::FArrayBox fine(fine_region, 3);
+    crse.setVal<amrex::RunOn::Host>(1.0);
+    fine.setVal<amrex::RunOn::Host>(0.0);
+    amrex::Vector<amrex::BCRec> bcr(
+        3, amrex::BCRec(amrex::Array<int, AMREX_SPACEDIM>{AMREX_D_DECL(
+                            amrex::BCType::int_dir, amrex::BCType::int_dir,
+                            amrex::BCType::int_dir)}
+                            .data(),
+                        amrex::Array<int, AMREX_SPACEDIM>{AMREX_D_DECL(
+                            amrex::BCType::int_dir, amrex::BCType::int_dir,
+                            amrex::BCType::int_dir)}
+                            .data()));
+    bool rejected_partial = false;
+    try {
+      partial_guard.interp(crse, 0, fine, 0, 3, fine_region, amrex::IntVect(2),
+                           coarse_geom, fine_geom, bcr, 0, 0,
+                           amrex::RunOn::Cpu);
+    } catch (FatalError const &error) {
+      rejected_partial = std::string(error.what()).find(
+                             "requires the whole state bundle") !=
+                         std::string::npos;
+    }
+    assert(rejected_partial);
   }
 }
 

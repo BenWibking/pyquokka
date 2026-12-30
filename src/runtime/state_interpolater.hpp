@@ -29,13 +29,15 @@ struct InterpolationReference {
 class StateInterpolater final : public amrex::Interpolater {
 public:
   explicit StateInterpolater(
+      int state_components = 0,
       std::vector<InterpolationReference> references = {});
 
   amrex::Box CoarseBox(amrex::Box const &fine, int ratio) override;
   amrex::Box CoarseBox(amrex::Box const &fine,
                        amrex::IntVect const &ratio) override;
 
-  // Requires the whole state bundle: crse_comp and fine_comp must be 0.
+  // Requires the whole state bundle: crse_comp and fine_comp must be 0, and
+  // ncomp must equal state_components when references are present.
   void interp(amrex::FArrayBox const &crse, int crse_comp,
               amrex::FArrayBox &fine, int fine_comp, int ncomp,
               amrex::Box const &fine_region, amrex::IntVect const &ratio,
@@ -45,6 +47,7 @@ public:
               int actual_state, amrex::RunOn runon) override;
 
 private:
+  int state_components_ = 0;
   std::vector<InterpolationReference> references_;
 };
 
