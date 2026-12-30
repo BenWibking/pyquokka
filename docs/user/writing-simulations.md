@@ -128,6 +128,7 @@ domain_2d = qk.Domain(
   result = simulation.run(stop_time=1.0)
   escaped = result.boundary_outflow[hydro.density]
   escaped.side("x", "upper")  # mass that left through the upper x side
+  escaped.axis("x").lower     # named AxisBoundaryOutflow(.lower, .upper) along x
   escaped.total               # net mass that left across all sides
   # For a Field Family (e.g. partial densities), select a member by name:
   # result.boundary_outflow[hydro.partial_densities].member("water").side("x", "upper")

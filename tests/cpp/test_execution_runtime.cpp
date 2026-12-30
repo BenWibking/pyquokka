@@ -832,6 +832,43 @@ void test_boundary_ledger_counts_uncovered_faces() {
   }
   ledger.reset();
   assert(ledger.outflow(0, 0, 0) == 0.0);
+
+  // Direct C++ caller guards: invalid inputs must abort without poisoning
+  // pending_any_, and non-finite restore totals must be rejected.
+  if (amrex::ParallelDescriptor::NProcs() == 1) {
+    using pyquokka::runtime::FatalError;
+    using pyquokka::runtime::FatalErrorPolicy;
+    pyquokka::runtime::RuntimeEnvironment raising(
+        32, false, FatalErrorPolicy::RaiseWhenSerial);
+    auto expect_abort = [](auto &&fn, std::string_view expected) {
+      bool caught = false;
+      try {
+        fn();
+      } catch (FatalError const &error) {
+        caught = std::string(error.what()).find(expected) != std::string::npos;
+      }
+      assert(caught);
+    };
+    amrex::DistributionMapping const mapping(coarse_boxes);
+    amrex::MultiFab const state(coarse_boxes, mapping, components, 0);
+    amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> null_fluxes{};
+    expect_abort(
+        [&] { ledger.accumulate(null_fluxes, state, coarse, nullptr, 2, 0.5); },
+        "valid face fluxes for all components");
+    // totals() must still be readable after a rejected accumulate().
+    assert(ledger.totals().size() == expected.size());
+    expect_abort(
+        [&] { ledger.accumulate(null_fluxes, state, coarse, nullptr, 2, -0.1); },
+        "finite and non-negative");
+    expect_abort(
+        [&] {
+          ledger.accumulate(null_fluxes, state, coarse, &fine_boxes, 0, 0.5);
+        },
+        "refinement ratio must be positive");
+    std::vector<amrex::Real> bad_totals(expected.size(), 0.0);
+    bad_totals[0] = std::numeric_limits<amrex::Real>::quiet_NaN();
+    expect_abort([&] { ledger.restore(bad_totals); }, "must be finite");
+  }
 }
 
 // The boundary rule written as a recursion on the unbounded index space, from

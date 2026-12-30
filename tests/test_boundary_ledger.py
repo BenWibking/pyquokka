@@ -93,6 +93,14 @@ def test_budgets_close(tmp_path: Path, operator, sides: str, levels: int) -> Non
 
     result = simulation.run(stop_time=0.15)
     assert result.coarse_steps > 6
+    assert (
+        len(stack_components(testing.read_plotfile(str(result.plotfiles[0]))))
+        == levels + 1
+    )
+    assert any(
+        len(stack_components(testing.read_plotfile(str(path)))) == levels + 1
+        for path in result.plotfiles[3:]
+    )
     left = outflow(simulation, result)
     before, magnitude = integrals(result.plotfiles[0], spacing)
     after, _ = integrals(result.plotfiles[-1], spacing)
@@ -576,3 +584,22 @@ def test_non_square_cells_record_exact_wall_impulses_and_budget(
     assert np.all(np.abs(after + left.sum((1, 2)) - before) <= 1.0e-13 * scale)
     assert open_res.boundary_outflow[open_hydro.density].side("x", "upper") > 0.0
     assert open_res.boundary_outflow[open_hydro.density].side("y", "lower") > 0.0
+
+
+def test_field_boundary_outflow_validates_family_shape() -> None:
+    from pyquokka.runtime import FieldBoundaryOutflow
+
+    with pytest.raises(ValueError, match="family boundary outflow"):
+        FieldBoundaryOutflow(
+            np.zeros((2, 1, 2)),
+            member_names=("a", "b", "c"),
+            _member_components=1,
+            _axis_names=("x",),
+        )
+    with pytest.raises(ValueError, match="family boundary outflow"):
+        FieldBoundaryOutflow(
+            np.zeros((2, 1, 2)),
+            member_names=("a", "b"),
+            _member_components=0,
+            _axis_names=("x",),
+        )

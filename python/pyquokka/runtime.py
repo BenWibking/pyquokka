@@ -47,6 +47,15 @@ class FieldBoundaryOutflow:
                 f"boundary outflow array must have shape (components, "
                 f"{len(self._axis_names)}, 2), got {arr.shape}"
             )
+        if self.member_names:
+            if (
+                self._member_components <= 0
+                or len(self.member_names) * self._member_components != arr.shape[0]
+            ):
+                raise ValueError(
+                    f"family boundary outflow has {arr.shape[0]} components for "
+                    f"{len(self.member_names)} members of width {self._member_components}"
+                )
         arr.flags.writeable = False
         object.__setattr__(self, "_values", arr)
 
@@ -294,20 +303,24 @@ class ExecutionRuntime:
         by_component = np.array(totals, dtype=np.float64).reshape(
             -1, self.simulation.dimension, 2
         )
-        by_type = {
-            item.semantic_type_id: FieldBoundaryOutflow(
-                by_component[
-                    item.component_offset : item.component_offset + item.components
-                ],
+        by_type: dict[str, FieldBoundaryOutflow] = {}
+        for item in self.compiled.execution_plan.storage:
+            if item.bundle != "cell_state":
+                continue
+            stop = item.component_offset + item.components
+            if item.component_offset < 0 or item.components < 0 or stop > by_component.shape[0]:
+                raise ValueError(
+                    f"boundary outflow slice [{item.component_offset}:{stop}] for "
+                    f"{item.semantic_type_id} exceeds ledger length {by_component.shape[0]}"
+                )
+            by_type[item.semantic_type_id] = FieldBoundaryOutflow(
+                by_component[item.component_offset : stop],
                 member_names=tuple(item.member_names),
                 _member_components=(
                     item.member_components if item.member_names else item.components
                 ),
                 _axis_names=axis_names,
             )
-            for item in self.compiled.execution_plan.storage
-            if item.bundle == "cell_state"
-        }
         return {
             FieldRef(instance_id, name): by_type[semantic_type_id]
             for instance_id, instance in self.components.items()
