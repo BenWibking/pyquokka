@@ -35,6 +35,15 @@ stage update and never enters a flux register.
 : A declared operation with explicit resource reads, creations, contributions,
 and spatial footprint.
 
+**Field Family**
+: A Field with one member slice per member of a named set, such as materials,
+whose member names and count are set in the case file (ADR 0009). The compiler
+takes the ordered member names and count from the family's per-member parameter
+mappings. Kernels visit every member through `fold_family`, `fill_family_flux`,
+and `derive_family_cells`; they cannot select one by integer. Python callbacks
+name members through `block.member(name)` and `block.member_names`.
+_Avoid_: species array, component vector
+
 **Carrier Field**
 : The Field relative to which AMR interpolates another, declared with
 `interpolate_relative_to`. The part of the other Field that is a constant times
