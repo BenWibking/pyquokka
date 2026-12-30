@@ -698,7 +698,7 @@ void plan_boundaries(std::vector<StorageBinding> &storage,
     if (per_member_components > 1 && !field.spatial_vector) {
       throw ContractFailure("field " + item.semantic_type_id +
                             " has several components but is neither a "
-                            "spatial_vector nor a family, so a physical "
+                            "spatial_vector nor a scalar family, so a physical "
                             "boundary is undefined for it");
     }
     item.reflects_as_vector = field.spatial_vector;
@@ -788,6 +788,17 @@ ValidatedContracts validate_contracts(CompileInput const &input) {
         throw ContractFailure(
             "the native runtime does not implement field policy for " +
             field.semantic_type_id);
+      }
+      int const per_member_components =
+          field.family.empty() ? field.components : field.member_components;
+      if (field.spatial_vector && !field.family.empty()) {
+        throw ContractFailure("field " + field.semantic_type_id +
+                              " cannot be both a family and a spatial_vector");
+      }
+      if (field.spatial_vector && per_member_components != 3) {
+        throw ContractFailure("spatial_vector field " + field.semantic_type_id +
+                              " must have 3 components, got " +
+                              std::to_string(per_member_components));
       }
       auto const found = validated.fields.find(field.semantic_type_id);
       if (found != validated.fields.end() && found->second != field) {

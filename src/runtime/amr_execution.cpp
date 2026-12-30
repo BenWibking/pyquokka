@@ -6,14 +6,12 @@
 #include "synchronized_hierarchy.hpp"
 
 #include <AMReX.H>
-#include <AMReX_BC_TYPES.H>
 #include <AMReX_FillPatchUtil.H>
 #include <AMReX_Gpu.H>
 #include <AMReX_Interpolater.H>
 #include <AMReX_MFIter.H>
 #include <AMReX_MultiFabUtil.H>
 #include <AMReX_ParallelDescriptor.H>
-#include <AMReX_PhysBCFunct.H>
 #include <AMReX_Reduce.H>
 
 #include <algorithm>

@@ -17,7 +17,9 @@ pyquokka components inspect org.pyquokka.hydro:euler_hllc --dimension 2
 First-order upwind scalar advection contributing a conservative face-centered
 Transport Flux.
 
-- **Supported dimensions:** 1D, 2D (CPU).
+- **Supported dimensions:** 1D, 2D (CPU). Supports periodic and `REFLECTING`
+  boundaries; `OUTFLOW` is unsupported because scalar advection has no momentum
+  Field.
 - **Stencil footprint:** `[-1, 1]` (1 ghost cell).
 - **Exposed Fields:**
 
@@ -63,8 +65,8 @@ Transport Fluxes for mass, momentum, and total energy.
 
 - **Current limitations:** Intentionally does not yet
   include Quokka's PPM reconstruction, dual-energy formalism, first-order flux
-  correction (FOFC), timestep retry, passive scalars, physical boundary
-  conditions, MHD, dust, or radiation coupling.
+  correction (FOFC), timestep retry, passive scalars, MHD, dust, or radiation
+  coupling.
 - **Examples:**
   [`examples/hydro_acoustic.py`](https://github.com/BenWibking/pyquokka/blob/main/examples/hydro_acoustic.py)
   (1D),

@@ -784,6 +784,24 @@ int main() {
                             "must have 3 components, got 2");
   }
   {
+    // spatial_vector invariants are checked even on all-periodic meshes, and
+    // explicit all-periodic mesh.boundaries normalizes to empty in the plan.
+    auto periodic_bad_vec = local_source_input();
+    periodic_bad_vec.components[0].contract.fields[0].components = 2;
+    periodic_bad_vec.components[0].contract.fields[0].spatial_vector = true;
+    periodic_bad_vec.components[0].contract.semantic_types[0].shape = {2};
+    expect_contract_failure(std::move(periodic_bad_vec),
+                            "must have 3 components, got 2");
+
+    auto explicit_periodic = local_source_input();
+    explicit_periodic.mesh.boundaries.assign(
+        PYQUOKKA_SPACEDIM, {BoundaryKind::periodic, BoundaryKind::periodic});
+    auto const plan_default = compile(local_source_input());
+    auto const plan_explicit = compile(explicit_periodic);
+    assert(plan_explicit.execution_plan.mesh.boundaries.empty());
+    assert(plan_explicit.plan_hash() == plan_default.plan_hash());
+  }
+  {
     auto vec_owner = family_instance("vec_owner", "weight", 2);
     vec_owner.contract.fields[0].spatial_vector = true;
     auto family_vector_bounded = family_input({vec_owner});

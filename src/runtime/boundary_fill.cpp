@@ -121,6 +121,10 @@ void PhysicalBoundary::operator()(amrex::MultiFab &state, int first_component,
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
     auto const &condition = rules_.conditions.front();
     periodic[axis] = geometry_.isPeriodic(axis);
+    if (!periodic[axis] && geometry_.Domain().length(axis) < ghosts[axis]) {
+      amrex::Abort(
+          "physical boundary fill requires at least as many cells as ghosts");
+    }
     outflow[axis][0] = condition.lo(axis) == amrex::BCType::foextrap;
     outflow[axis][1] = condition.hi(axis) == amrex::BCType::foextrap;
     any_outflow = any_outflow || outflow[axis][0] || outflow[axis][1];
@@ -205,26 +209,40 @@ void PhysicalBoundary::limit_fluxes(
   if (components != static_cast<int>(rules_.conditions.size())) {
     amrex::Abort("boundary flux limit requires the whole state bundle");
   }
+  if (components == 0) {
+    return;
+  }
   amrex::Box const domain = geometry_.Domain();
   amrex::Vector<BoundaryFaces> regions;
+  bool any_outflow = false;
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
     if (geometry_.isPeriodic(axis)) {
       continue;
     }
+    if (fluxes[axis] == nullptr) {
+      amrex::Abort("boundary flux limit requires non-null face fluxes");
+    }
     auto const &condition = rules_.conditions.front();
+    bool const lo_outflow = condition.lo(axis) == amrex::BCType::foextrap;
+    bool const hi_outflow = condition.hi(axis) == amrex::BCType::foextrap;
+    any_outflow = any_outflow || lo_outflow || hi_outflow;
     for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
       amrex::Box const &cells = iterator.validbox();
       auto const flux = fluxes[axis]->array(iterator);
       auto const values = state.const_array(iterator);
       if (cells.smallEnd(axis) == domain.smallEnd(axis)) {
-        regions.push_back({flux, values, amrex::bdryLo(cells, axis), axis, -1,
-                           condition.lo(axis) == amrex::BCType::foextrap});
+        regions.push_back(
+            {flux, values, amrex::bdryLo(cells, axis), axis, -1, lo_outflow});
       }
       if (cells.bigEnd(axis) == domain.bigEnd(axis)) {
-        regions.push_back({flux, values, amrex::bdryHi(cells, axis), axis, 1,
-                           condition.hi(axis) == amrex::BCType::foextrap});
+        regions.push_back(
+            {flux, values, amrex::bdryHi(cells, axis), axis, 1, hi_outflow});
       }
     }
+  }
+  if (any_outflow &&
+      (rules_.momentum < 0 || rules_.momentum + AMREX_SPACEDIM > components)) {
+    amrex::Abort("an outflow boundary requires a momentum");
   }
   if (regions.empty()) {
     return;
@@ -263,8 +281,8 @@ void PhysicalBoundary::limit_fluxes(
             leaving(region.state(inside, momentum + region.axis), region.side);
         for (int n = 0; n < components; ++n) {
           amrex::Real &flux = region.flux(face, n);
-          // Never mask a NaN flux into 0.0 on any boundary face.
-          if (std::isnan(flux)) {
+          // Never mask a non-finite flux (NaN or Inf) into 0.0 on any boundary face.
+          if (!std::isfinite(flux)) {
             continue;
           }
           bool const vanishes =
