@@ -144,9 +144,11 @@ public:
     return *this;
   }
   // Applied outside the stages: for half a step before them and half after.
-  // Contributes Local Sources only. The callback returns a rate, and
-  // context.dt is how long that rate acts. It is negative when the runtime
-  // undoes part of a step to match ghost cells to the cells beside them.
+  // Contributes Local Sources only. Split sources are autonomous (independent
+  // of context.time, which is the level time at Start and end-of-step time at
+  // End). The callback returns a rate, and context.dt is how long that rate
+  // acts; it is negative when the runtime undoes part of a step to match ghost
+  // cells to the cells beside them.
   Task &split_source() {
     integration_form_ = "split_source";
     return *this;

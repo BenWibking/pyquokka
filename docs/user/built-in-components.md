@@ -128,7 +128,7 @@ hydro = simulation.add(
   materials meet, pressure is uniform only to truncation error. A checkpoint can
   be restarted only with the same materials in the same order.
 
-### `org.pyquokka.gravity:constant`
+### `org.pyquokka.gravity:constant` and `org.pyquokka.gravity:constant_material`
 
 Constant gravitational acceleration for a hydro operator. It acts for half a step before
 the Runge-Kutta stages and half a step after them. Each half changes the momentum by
@@ -157,10 +157,10 @@ simulation.add("org.pyquokka.gravity:constant", acceleration=(0.0, -9.8))
 
 ## Time integrators
 
-Both stock integrators advance any compatible set of Method-of-Lines physics
-operators using bounded ratio-2 AMR subcycling (`max_level` 0–20) with reflux
-before average-down and synchronized diagnostics, steering, and checkpointing.
-Neither integrator takes parameters.
+Both stock integrators advance any compatible set of Method-of-Lines and
+Split Source physics operators using bounded ratio-2 AMR subcycling (`max_level`
+0–20) with reflux before average-down and synchronized diagnostics, steering,
+and checkpointing. Neither integrator takes parameters.
 
 | Component ID | Order | Method | Notes |
 | --- | --- | --- | --- |

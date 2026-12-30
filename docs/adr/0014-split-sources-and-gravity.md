@@ -28,8 +28,9 @@ Quokka uses the third.
 ## Decision
 
 1. An operator Task declares either `method_of_lines()` or `split_source()`. A split
-   source contributes Local Sources only. Its callback returns a rate, given how long
-   the rate acts as `context.dt`.
+   source contributes Local Sources only and must be autonomous (independent of
+   `context.time`, which is `t` at `Start` and `t + dt` at `End`). Its callback
+   returns a rate, given how long the rate acts as `context.dt`.
 2. If a plan has split sources, `ApplySplitSources` nodes surround the stages of every
    level's step, each acting for half of it. The compiler rejects a schedule that omits
    or misplaces one. Other plans do not change.
@@ -76,6 +77,11 @@ source on each level's own step. The Poisson solve is not ported.
   depend on this.
 - Kinetic plus gravitational energy is conserved only to truncation error, and the
   Boundary Ledger does not record what gravity adds.
+- Because `ApplySplitSources(End)` on a coarse level runs before child substeps (so
+  coarse end-of-step data are physical for fine ghost fills), `AverageDown` overwrites
+  covered coarse cells with fully kicked fine cells (no double kick), while uncovered
+  coarse cells adjacent to a refinement edge receive `Reflux` after their second half
+  kick. Mass still closes to roundoff.
 - Self-gravity can use the same nodes with an acceleration Field in place of the
   parameter. A split source leaves density unchanged, but reflux and regridding do not,
   so whether one solve per step is enough must be decided then.

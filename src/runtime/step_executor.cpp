@@ -91,16 +91,20 @@ void apply_split_sources(
     no_flux[direction] = unused_flux[direction].get();
   }
   auto const count = invocations.size();
+  auto const stage_epoch = hierarchy.epoch();
   for (std::size_t index = 0; index < count; ++index) {
     auto const &invocation =
         invocations[step.reversed ? count - 1 - index : index];
     rate.setVal(0.0);
     auto const context = task_context(
         invocation.task_id, step.level, step.time, step.dt,
-        hierarchy.geometry(step.level), hierarchy.epoch(),
+        hierarchy.geometry(step.level), stage_epoch,
         pyquokka::StageTimeId{step.level, level_step, 0});
     invoke_operator(invocation, state, no_flux, rate, context,
                     parameters.view(invocation.instance_id));
+    if (hierarchy.epoch() != stage_epoch) {
+      amrex::Abort("hierarchy epoch changed during split source");
+    }
     amrex::MultiFab::Saxpy(state, step.dt, rate, 0, 0, state.nComp(), 0);
   }
 }
@@ -215,7 +219,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
 
   // Fills a fine level's ghosts, interpolating the coarse level in time.
   auto fill_fine_state = [&](amrex::MultiFab &fine_state, int fine_level,
-                             double fill_time) {
+                             double fill_time, double stage_elapsed) {
     int const coarse_level = fine_level - 1;
     auto const coarse_index = static_cast<std::size_t>(coarse_level);
     double const coarse_dt = pending_dt.at(coarse_index);
@@ -241,8 +245,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
     };
     auto const fine_index = static_cast<std::size_t>(fine_level);
     auto const &split = split_progress.at(fine_index);
-    double const ahead =
-        split.half_dt - (fill_time - level_time.at(fine_index));
+    double const ahead = split.half_dt - stage_elapsed;
     if (split.invocations == nullptr || ahead == 0.0) {
       fill(hierarchy.old_state(coarse_level), coarse_time,
            hierarchy.new_state(coarse_level), coarse_end);
@@ -405,13 +408,13 @@ std::uint64_t StepExecutor::execute_coarse_step(
       auto &working_state = hierarchy.new_state(node.level);
       auto &stage_input =
           first_stage ? hierarchy.old_state(node.level) : working_state;
-      double const stage_time =
-          level_time.at(level_index) + node.time_offset.value_or(0.0) * level_dt;
+      double const stage_elapsed = node.time_offset.value_or(0.0) * level_dt;
+      double const stage_time = level_time.at(level_index) + stage_elapsed;
       if (!first_stage || !ghosts_valid[level_index]) {
         if (node.level == 0) {
           hierarchy.fill_same_level(stage_input, node.level, stage_time);
         } else {
-          fill_fine_state(stage_input, node.level, stage_time);
+          fill_fine_state(stage_input, node.level, stage_time, stage_elapsed);
         }
       }
       auto &scratch = scratch_for_level(node.level, hierarchy);
@@ -538,8 +541,9 @@ std::uint64_t StepExecutor::execute_coarse_step(
       apply_split_sources(
           node.invocations,
           {node.level,
-           level_time.at(level_index) + (at_end ? 2.0 * half_dt : 0.0), half_dt,
-           at_end},
+           level_time.at(level_index) +
+               (at_end ? pending_dt.at(level_index) : 0.0),
+           half_dt, at_end},
           state, *scratch.source_scratch, scratch.flux_scratch, hierarchy,
           level_steps.at(level_index), parameters);
       split_progress[level_index] =
@@ -561,7 +565,8 @@ std::uint64_t StepExecutor::execute_coarse_step(
       ScopedPhaseTimer const timer(profile, &RunProfile::fill_ghosts);
       auto const level_index = static_cast<std::size_t>(node.level);
       double const fill_time = level_time.at(level_index);
-      fill_fine_state(hierarchy.old_state(node.level), node.level, fill_time);
+      fill_fine_state(hierarchy.old_state(node.level), node.level, fill_time,
+                      0.0);
       ghosts_valid[level_index] = true;
       break;
     }
