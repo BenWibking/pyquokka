@@ -181,6 +181,7 @@ void reference_lifecycle_predicates(std::vector<ResolvedNode> const &nodes,
     case NodeOp::BeginSubcycle:
     case NodeOp::EndSubcycle:
     case NodeOp::ApplySplitSources: // Newer than this copy; never sampled.
+    case NodeOp::SelectTimestep:    // Likewise.
       break;
     }
   }

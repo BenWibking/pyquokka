@@ -26,6 +26,7 @@ from .test_boundaries import (
     GAMMA,
     IDEAL_GAS,
     OUTFLOW,
+    SCHEDULES,
     WALL,
     Flow,
     build,
@@ -67,8 +68,11 @@ SIDES = {
 
 @pytest.mark.parametrize("levels", [0, 1, 2])
 @pytest.mark.parametrize("sides", SIDES)
+@SCHEDULES
 @ALL
-def test_budgets_close(tmp_path: Path, operator, sides: str, levels: int) -> None:
+def test_budgets_close(
+    tmp_path: Path, operator, sides: str, levels: int, subcycling: bool
+) -> None:
     """Fine levels touch the boundary and move, so regridding is covered too."""
     cells = (32,) * DIMENSION
     spacing = 1.0 / 32
@@ -84,6 +88,7 @@ def test_budgets_close(tmp_path: Path, operator, sides: str, levels: int) -> Non
         max_level=levels,
         regrid_interval=2 if levels else None,
         plot_interval=1,
+        subcycling=subcycling,
     )
 
     @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
@@ -207,7 +212,8 @@ def test_conserved_mass_accounts_for_what_leaves(tmp_path: Path) -> None:
     )
 
 
-def test_ledger_survives_a_restart(tmp_path: Path) -> None:
+@SCHEDULES
+def test_ledger_survives_a_restart(tmp_path: Path, subcycling: bool) -> None:
     """A restarted run ends with the same totals, bit for bit."""
 
     def case(directory: Path):
@@ -220,6 +226,7 @@ def test_ledger_survives_a_restart(tmp_path: Path) -> None:
             boundaries=[(WALL, OUTFLOW)] * DIMENSION,
             spacing=1.0 / 32,
             tag=lambda x, *_: x > 0.6,
+            subcycling=subcycling,
         )
         simulation.add_diagnostic(
             "org.pyquokka.diagnostic:conserved_mass", field=simulation.mass, every=1
@@ -389,8 +396,11 @@ def test_verify_checkpoint_rejects_v5_schema_without_boundary_outflow(
         qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
 
 
-def test_forward_euler_boundary_budget_closes_with_amr(tmp_path: Path) -> None:
-    """Boundary ledger budget closes for single-stage subcycled Forward Euler."""
+@SCHEDULES
+def test_forward_euler_boundary_budget_closes_with_amr(
+    tmp_path: Path, subcycling: bool
+) -> None:
+    """Boundary ledger budget closes for single-stage Forward Euler."""
     cells = (32,) * DIMENSION
     spacing = 1.0 / 32
     boundaries = ((WALL, OUTFLOW),) * DIMENSION
@@ -406,7 +416,7 @@ def test_forward_euler_boundary_budget_closes_with_amr(tmp_path: Path) -> None:
         amr=qk.AMR(
             max_level=1,
             refinement_ratio=2,
-            subcycling=True,
+            subcycling=subcycling,
             max_grid_size=16,
         ),
         output_directory=tmp_path,

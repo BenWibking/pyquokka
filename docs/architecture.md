@@ -143,8 +143,9 @@ Fields, or Tasks. The compiler binds operator Tasks to each stage, and the
 runtime owns stage storage, affine state updates, evaluation times, and weighted
 flux accounting.
 
-Both stock integrators use `ScheduleBuilder::subcycled_amr(method)` to describe
-one synchronized coarse step. That shared builder validates the hierarchy and
+Both stock integrators use `ScheduleBuilder::amr(method)` to describe one
+synchronized coarse step. It selects the subcycled schedule or, with
+`subcycling=False`, the lockstep schedule described below. The subcycled builder validates the hierarchy and
 owns regridding, flux-register reset, ghost filling, recursive ratio-2 child
 substeps, reflux before average-down, fine-state commits, and the final
 diagnostics, steering, checkpoint, and coarse-state commit order. Forward Euler
@@ -165,9 +166,14 @@ level-local stage sequences; diagnostics, steering, and checkpointing remain
 outside all subcycle loops. See
 [ADR 0002](adr/0002-bounded-amr-subcycles.md).
 
+With `subcycling=False` there are no loops. Every level takes the same timestep,
+chosen by `SelectTimestep` after regridding, and split sources act on all levels
+at once, before any stage and after reflux and average-down. See
+[ADR 0015](adr/0015-lockstep-amr-schedule.md).
+
 Plan size grows linearly with `max_level`, but evolution cost does not:
 
-- At `max_level=20`, a fully active level 20 executes `2^20 = 1,048,576`
+- At `max_level=20` with subcycling, a fully active level 20 executes `2^20 = 1,048,576`
   substeps per coarse step.
 - The refined logical domain must fit in AMReX signed integer indices on every
   axis, even for inactive levels.

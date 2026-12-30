@@ -439,11 +439,13 @@ written so that it does not divide by a small `dt`.
 
 `context.dt` can be negative. To match ghost cells at a refinement edge to the fine cells
 beside them, the runtime applies or undoes part of a step on coarse data. Do not use this
-form for a source that cannot be undone.
+form for a source that cannot be undone. This applies to subcycled runs; with
+`subcycling=False` the runtime never undoes a source
+([ADR 0015](adr/0015-lockstep-amr-schedule.md)).
 
 An integrator that builds its own schedule must call `apply_split_sources` at the start
-and end of each level's step when `context.split_sources()` is true. `subcycled_amr` does
-this.
+and end of each level's step when `context.split_sources()` is true. With `subcycling=False` it must instead apply them to all
+levels at once. `ScheduleBuilder::amr` does this.
 
 A Task may also supply `.timestep(...)`, a callback taking the context, the
 parameters, and the read views and returning the largest stable timestep.
@@ -737,14 +739,14 @@ such as kinetic energy, are not covered.
 ### Integrator scheduling
 
 Integrator plugins declare only generic stage algebra and do not name physics
-components, Fields, or Tasks. Use `ScheduleBuilder::subcycled_amr(...)` inside
+components, Fields, or Tasks. Use `ScheduleBuilder::amr(...)` inside
 an integrator expansion callback to share the validated AMR schedule while
 selecting stage algebra:
 
 ```cpp
 void expand(pyquokka::plugin::IntegratorContext const &,
             pyquokka::plugin::ScheduleBuilder &schedule) {
-  schedule.subcycled_amr(pyquokka::plugin::ExplicitMethod::ssprk2());
+  schedule.amr(pyquokka::plugin::ExplicitMethod::ssprk2());
 }
 ```
 
@@ -752,10 +754,14 @@ void expand(pyquokka::plugin::IntegratorContext const &,
   `ExplicitMethod::ssprk2()`; custom `ExplicitMethod` tableaus use the same
   entry point.
 - The builder reads hierarchy configuration from `IntegratorContext` and
-  supports `max_level` `0` through `20` with ratio-2 subcycling, emitting each
+  supports `max_level` `0` through `20` with ratio 2. With subcycling it emits each
   nested fine step once between `BeginSubcycle` and `EndSubcycle` with a fixed
   repeat count of `2` (see [ADR 0002](adr/0002-bounded-amr-subcycles.md)).
-- `subcycled_amr` emits the complete coarse step—including regridding, reflux,
+- With `subcycling=False` it emits the lockstep schedule, in which every level
+  takes the same timestep. The compiler accepts only that exact shape (see
+  [ADR 0015](adr/0015-lockstep-amr-schedule.md)). Call `subcycled_amr` or
+  `lockstep_amr` directly for an integrator that supports only one of them.
+- `amr` emits the complete coarse step—including regridding, reflux,
   average-down, diagnostics, steering, checkpoint, and coarse commit. Do not
   wrap it in another coarse-step schedule.
 

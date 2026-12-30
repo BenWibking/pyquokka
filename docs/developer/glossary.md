@@ -70,6 +70,11 @@ with `spatial_vector`. A Physical Boundary can flip the normal one.
 : A Task whose Local Sources act for half a step before the Runge-Kutta Stages and
 half a step after them, instead of inside them.
 
+**Lockstep Schedule**
+: An AMR schedule in which every level takes the same timestep. With subcycling,
+each finer level takes half the step of the level below it. (Avoid "synchronized
+schedule": "synchronized" describes a hierarchy after reflux and average-down.)
+
 **Method-of-Lines Operator**
 : A spatial discretization Task that evaluates an explicit right-hand side from
 one stage state without owning timestep integration or embedding a temporal

@@ -767,6 +767,240 @@ void test_split_sources_undo_in_exact_order_on_amr() {
   hierarchy.clear();
 }
 
+// In lockstep the second half of a split source acts after averaging down. A
+// source that is not linear in the state does not commute with averaging, so
+// without another pass covered coarse cells would keep the wrong value. The
+// source is du/dt = u^2 with its exact step, on a state that varies from cell to
+// cell. Fine cells start as copies of their coarse cell plus a zero-mean
+// difference.
+void test_lockstep_averages_down_after_split_sources() {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  using namespace pyquokka::plugin;
+  constexpr double dt = 0.1;
+  Component square = Component::operator_component("test:square");
+  square.task(
+      Task("square")
+          .split_source()
+          .timestep([](OperatorInvocation const &) { return amrex::Real{dt}; })
+          .evaluate_rhs([](OperatorInvocation const &invocation) {
+            amrex::Real const step = invocation.context().dt;
+            assert(step >= 0.0); // Lockstep never undoes a source.
+            auto const reads = detail::InvocationAccess::raw_reads(invocation);
+            auto const sources =
+                detail::InvocationAccess::raw_sources(invocation);
+            auto const in = reads[0].view.array();
+            auto const out = sources[0].view.array();
+            amrex::ParallelFor(sources[0].view.region(),
+                               [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                                 amrex::Real const u = in(i, j, k, 0);
+                                 out(i, j, k, 0) = u * u / (1.0 - step * u);
+                               });
+            return 0;
+          }));
+  auto start_value = [](int level, int i) {
+    return level == 0 ? 1.0 : (i % 2 == 0 ? 0.5 : 1.5);
+  };
+  pyquokka::runtime::AmrHierarchyCallbacks hierarchy_callbacks;
+  hierarchy_callbacks.initialize = [&](int level, amrex::Real,
+                                       amrex::Geometry const &,
+                                       amrex::MultiFab &state) {
+    for (amrex::MFIter it(state); it.isValid(); ++it) {
+      auto const out = state.array(it);
+      amrex::LoopOnCpu(it.fabbox(), [&](int i, int j, int k) {
+        out(i, j, k, 0) = start_value(level, i);
+      });
+    }
+  };
+  hierarchy_callbacks.tag_cells = [](int level, amrex::Geometry const &,
+                                     amrex::MultiFab const &,
+                                     amrex::TagBoxArray &tags) {
+    if (level == 0) {
+      tags.setVal(amrex::TagBox::SET,
+                  amrex::Box(amrex::IntVect(4), amrex::IntVect(11)), 0);
+    }
+  };
+  pyquokka::runtime::AmrHierarchy hierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(16), 1, 2, 1, 1, uniform_array<int>(1)},
+      std::move(hierarchy_callbacks));
+  hierarchy.initialize_from_scratch(0.0);
+
+  pyquokka::compiler::InvocationBinding const binding{
+      "square",
+      "square",
+      &square,
+      {{"scalar", "cell_state", 0, 1, 0}},
+      {},
+      {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  auto kick = [&](int level, double time) {
+    return BoundNode{.op = NodeOp::ApplySplitSources,
+                     .level = level,
+                     .time_offset = time,
+                     .dt_scale = 0.5,
+                     .invocations = {binding}};
+  };
+  auto advance = [](int level) {
+    return BoundNode{.op = NodeOp::Advance,
+                     .level = level,
+                     .time_offset = 0.0,
+                     .dt_scale = 1.0,
+                     .stage_index = 0,
+                     .stage_count = 1,
+                     .start_weight = 0.0,
+                     .input_weight = 1.0,
+                     .rhs_weight = 1.0,
+                     .flux_weight = 1.0};
+  };
+  pyquokka::compiler::ExecutionPlan plan;
+  plan.mesh.subcycling = false;
+  plan.bound_nodes = {
+      BoundNode{.op = NodeOp::BeginCoarseStep},
+      BoundNode{.op = NodeOp::MaybeRegrid},
+      BoundNode{.op = NodeOp::SelectTimestep},
+      kick(0, 0.0),
+      kick(1, 0.0),
+      BoundNode{.op = NodeOp::FillGhosts},
+      advance(0),
+      BoundNode{.op = NodeOp::FillPatch, .level = 1},
+      advance(1),
+      BoundNode{.op = NodeOp::CommitFineSubstep, .level = 1},
+      BoundNode{.op = NodeOp::AverageDown},
+      kick(0, 1.0),
+      kick(1, 1.0),
+      BoundNode{.op = NodeOp::AverageDown},
+      BoundNode{.op = NodeOp::CommitCoarseStep},
+  };
+  pyquokka::runtime::RunCallbacks callbacks;
+  callbacks.steering_commands = [](int, double, std::string_view) {
+    return std::vector<pyquokka::runtime::SteeringCommand>{};
+  };
+  pyquokka::runtime::RunSession session(
+      plan, hierarchy, std::filesystem::temp_directory_path(),
+      pyquokka::compiler::Value::Object{{"identity", 1}},
+      pyquokka::compiler::Value::Object{{"plan", 1}}, "lockstep-average-test",
+      std::move(callbacks));
+  session.initialize();
+  assert(session.run(dt, 0, 0.0).coarse_steps == 1);
+
+  // Both halves together are the exact solution over dt, on every level.
+  auto grown = [](double u) { return u / (1.0 - dt * u); };
+  double const averaged = 0.5 * (grown(0.5) + grown(1.5));
+  assert(std::abs(averaged - grown(1.0)) > 1.0e-3);
+  for (int level = 0; level < 2; ++level) {
+    auto const &state = hierarchy.old_state(level);
+    for (amrex::MFIter it(state); it.isValid(); ++it) {
+      auto const values = state.const_array(it);
+      amrex::LoopOnCpu(it.validbox(), [&](int i, int j, int k) {
+        amrex::Box const covered(amrex::IntVect(4), amrex::IntVect(11));
+        double const expected =
+            level == 0 && covered.contains(amrex::IntVect(AMREX_D_DECL(i, j, k)))
+                ? averaged
+                : grown(start_value(level, i));
+        assert(std::abs(values(i, j, k, 0) - expected) < 1.0e-13);
+      });
+    }
+  }
+  hierarchy.clear();
+}
+
+// In lockstep a fine stage at the start of the step reads ghosts from the coarse
+// start state, and one at the end reads them from the coarse end state. With
+// du/dt = 2 the two differ by 2 dt.
+void test_lockstep_ghosts_match_the_stage_time() {
+  using pyquokka::compiler::BoundNode;
+  using pyquokka::compiler::NodeOp;
+  using namespace pyquokka::plugin;
+  constexpr double dt = 0.1;
+  std::vector<amrex::Real> ghosts;
+  Component observer = Component::operator_component("test:lockstep_ghosts");
+  observer.task(
+      Task("observe")
+          .method_of_lines()
+          .timestep([](OperatorInvocation const &) { return amrex::Real{dt}; })
+          .evaluate_rhs([&](OperatorInvocation const &invocation) {
+            auto const reads = detail::InvocationAccess::raw_reads(invocation);
+            auto const valid = amrex::grow(reads[0].view.region(), -1);
+            if (invocation.context().level == 1 &&
+                valid.smallEnd() == amrex::IntVect(8)) {
+              amrex::IntVect ghost = valid.smallEnd();
+              ghost[0] -= 1;
+              ghosts.push_back(reads[0].view.array()(ghost, 0));
+            }
+            return 0;
+          }));
+  pyquokka::runtime::AmrHierarchyCallbacks hierarchy_callbacks;
+  hierarchy_callbacks.initialize = [](int, amrex::Real, amrex::Geometry const &,
+                                      amrex::MultiFab &state) {
+    state.setVal(1.0);
+  };
+  hierarchy_callbacks.tag_cells = [](int level, amrex::Geometry const &,
+                                     amrex::MultiFab const &,
+                                     amrex::TagBoxArray &tags) {
+    if (level == 0) {
+      tags.setVal(amrex::TagBox::SET,
+                  amrex::Box(amrex::IntVect(4), amrex::IntVect(11)), 0);
+    }
+  };
+  pyquokka::runtime::AmrHierarchy hierarchy(
+      pyquokka::runtime::AmrHierarchyConfig{
+          uniform_array<amrex::Real>(0.0), uniform_array<amrex::Real>(1.0),
+          uniform_array<int>(16), 1, 2, 1, 1, uniform_array<int>(1)},
+      std::move(hierarchy_callbacks));
+  hierarchy.initialize_from_scratch(0.0);
+  pyquokka::compiler::InvocationBinding const source{
+      "source", "local_source", &source_operator_component(), {}, {}, {},
+      {{"scalar", "cell_source", 0, 1, 0}}};
+  pyquokka::compiler::InvocationBinding const observe{
+      "observer", "observe", &observer, {{"scalar", "cell_state", 0, 1, 1}},
+      {},         {},        {}};
+  auto stage = [&](int level, int index) {
+    double const weight = index == 0 ? 1.0 : 0.5;
+    return BoundNode{.op = NodeOp::Advance,
+                     .level = level,
+                     .time_offset = static_cast<double>(index),
+                     .dt_scale = 1.0,
+                     .invocations = {source, observe},
+                     .stage_index = index,
+                     .stage_count = 2,
+                     .start_weight = 1.0 - weight,
+                     .input_weight = weight,
+                     .rhs_weight = weight,
+                     .flux_weight = 0.5};
+  };
+  pyquokka::compiler::ExecutionPlan plan;
+  plan.mesh.subcycling = false;
+  plan.bound_nodes = {
+      BoundNode{.op = NodeOp::BeginCoarseStep},
+      BoundNode{.op = NodeOp::SelectTimestep},
+      BoundNode{.op = NodeOp::FillGhosts},
+      stage(0, 0),
+      stage(0, 1),
+      BoundNode{.op = NodeOp::FillPatch, .level = 1},
+      stage(1, 0),
+      stage(1, 1),
+      BoundNode{.op = NodeOp::CommitFineSubstep, .level = 1},
+      BoundNode{.op = NodeOp::AverageDown},
+      BoundNode{.op = NodeOp::CommitCoarseStep},
+  };
+  pyquokka::runtime::StepExecutor executor;
+  pyquokka::runtime::ParameterStore parameters(plan);
+  std::vector<std::int64_t> level_steps(2, 0);
+  std::vector<std::int64_t> last_regrid_steps(2, 0);
+  executor.execute_coarse_step(plan, hierarchy, parameters, level_steps,
+                               last_regrid_steps, dt, 1, dt, {});
+  int count = static_cast<int>(ghosts.size());
+  amrex::ParallelDescriptor::ReduceIntSum(count);
+  assert(count == 2);
+  if (!ghosts.empty()) {
+    assert(std::abs(ghosts[0] - 1.0) < 1.0e-14);
+    assert(std::abs(ghosts[1] - (1.0 + 2.0 * dt)) < 1.0e-14);
+  }
+  hierarchy.clear();
+}
+
 // Regression test for PR #55: when floating-point rounding gives
 // (coarse_time + dt/2) + dt/2 > coarse_time + dt on substep 2 stage 1,
 // fill_fine_state must snap to coarse new_state rather than extrapolating with
@@ -2877,6 +3111,8 @@ int main(int argc, char **argv) {
     test_split_sources_are_symmetric();
     test_split_source_only_plan_runs();
     test_split_sources_undo_in_exact_order_on_amr();
+  test_lockstep_ghosts_match_the_stage_time();
+  test_lockstep_averages_down_after_split_sources();
     test_split_source_fill_fine_state_does_not_extrapolate_at_endpoint();
     test_fine_ghost_fill_is_properly_nested();
     test_regrid_interpolates_relative_to_carriers();

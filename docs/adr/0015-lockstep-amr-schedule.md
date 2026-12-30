@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed for maintainer review. Not implemented. Would amend
+Proposed for maintainer review. Implemented for both stock integrators. Amends
 [ADR 0014](0014-split-sources-and-gravity.md) for this schedule only.
 [ADR 0002](0002-bounded-amr-subcycles.md) stays in force for subcycled runs.
 
@@ -15,7 +15,7 @@ timestep. Two later slices need this:
   at the same time. Quokka refuses to solve with subcycling on.
 - **Retry** is simpler if a failed step is rejected for the whole hierarchy.
 
-`qk.AMR(subcycling=False)` exists, but both integrators reject it.
+`qk.AMR(subcycling=False)` existed, but both integrators rejected it.
 
 Constant gravity is the first consumer. With subcycling, a coarse level finishes its
 step before its finer level starts, so the levels cannot be kicked together. ADR 0014
@@ -28,8 +28,10 @@ that has been refluxed and averaged down.
 ## Decision
 
 1. `ScheduleBuilder::lockstep_amr(method)` describes the schedule. Both stock integrators
-   use it when `subcycling=False`, and `subcycled_amr` otherwise. Their component names do
-   not change. Subcycled plans, and so their hashes, do not change.
+   call `ScheduleBuilder::amr(method)`, which uses it when `subcycling=False` and
+   `subcycled_amr` otherwise. Component names do not change, although one is called
+   `subcycled_forward_euler`: renaming it would break existing cases. Subcycled plans do
+   not change.
 
 2. One step, for levels 0 to L:
 
@@ -55,11 +57,12 @@ that has been refluxed and averaged down.
    or the other and never interpolate in time.
 
 4. **The timestep is chosen after regridding.** It is the smallest limit of any level, with
-   no factor for depth. Today it is chosen before the step, and the step then regrids. A
+   no factor for depth. With subcycling it is chosen before the step, which then regrids. A
    level created there never limits the step. Subcycling hides most of this, because the
    new level takes half the step of the level below. In lockstep it would take the full
    coarse step, up to twice its limit for each new level. `SelectTimestep` puts the order
-   in the plan. Quokka also regrids first when `do_subcycle = 0`.
+   in the plan. Quokka also regrids first when `do_subcycle = 0`. Subcycled
+   runs keep their order, because changing it would change their results.
 
 5. **Only level 0 starts a regrid,** which rebuilds every finer level. All levels have
    taken the same number of steps, so checks on finer levels would do nothing. A restart
@@ -95,6 +98,12 @@ that has been refluxed and averaged down.
 - **Retry (slice 6)** can discard a whole step: nothing leaves the hierarchy before
   diagnostics. It must save every level's state before the start half, and handle regrids
   and the timestep already chosen. This ADR does not add retry.
+- **Reflux can still stop a run.** It does not keep partial densities positive. Where a
+  material is absent, rounding can leave about -1e-270 of it, which is outside the EOS
+  domain. For a contact at rest between two materials, HLLC and one refined level, this
+  stopped 5 of 13 lockstep runs in 2D with CFL numbers from 0.16 to 0.40, and 1 of 13 with
+  subcycling. In 1D it was 2 and 0. A moving contact never stopped. One such run is kept as
+  an expected failure in `tests/test_mixture_hydro.py` for slice 6.
 - **Changing `subcycling` changes the plan,** so a checkpoint cannot be restarted under the
   other schedule. The new operation also changes build identity.
 
@@ -123,27 +132,34 @@ Compared with `src/simulation.hpp` and `src/QuokkaSimulation.hpp`, commit `70e72
 
 ## Verification
 
-To be written with the implementation. Each test names a mistake it must catch.
+`tests/test_lockstep.py`, with the mistake each test catches:
 
-| Test | Mistake it catches |
-| --- | --- |
-| A uniform gas falls through fixed and moving refinement edges with roundoff error. With subcycling the error is only second order. | Kicking each level inside its own step |
-| A flow that first triggers refinement during a run keeps every level within its own timestep limit. | Choosing the timestep before regridding |
-| Covered coarse cells equal the average of the fine cells, with a test source that varies in space. Constant gravity cannot show this, because its kick commutes with averaging. | Leaving out the second averaging pass |
-| Smooth waves converge at second order across a refinement edge, with and without gravity. | Filling second-stage ghosts from the coarse start state |
-| Mass, momentum, energy and the Boundary Ledger close to roundoff over three levels. | Wrong flux-register weights or order |
-| With only level 0 active, both schedules give the same bits. | Changing the single-level method |
-| A restarted run matches bit for bit, including a restart on a regrid step. | Restoring subcycled step counts |
-| The compiler rejects each misplaced, missing or repeated operation. | Incomplete validation |
+- A uniform gas falls through fixed and moving refinement edges with roundoff error in
+  every cell. With subcycling the error is only second order. (Kicking each level inside its
+  own step.)
+- A level created during a run limits the step that creates it. (Choosing the timestep
+  before regridding.)
+- A nonlinear wave converges at second order in the cells near refinement edges, with one and
+  two fine levels.
+- With only level 0 active, both schedules give the same bits.
+- A restarted run matches bit for bit while levels appear and vanish, on and between
+  regrids.
 
-The AMR tests of slices 2-4 also run under both schedules. One refined shock tube is run in
-Quokka with `do_subcycle = 0` and compared. Report the dimensions, ranks and levels tested.
+Native tests: losing, repeating or swapping any operation is rejected; fine ghosts hold the
+coarse state of their own stage; covered coarse cells equal the average of fine cells after a source that does not commute with averaging.
+Constant gravity cannot show the latter, because its kick does commute.
 
-## Questions for review
+The AMR tests of contacts, conservation, energy offsets, walls, outflow, the Boundary
+Ledger, hydrostatic columns, falling waves and restarts run under both schedules.
 
-1. Is `qk.AMR(subcycling=False)` the right switch, with "lockstep" as the name in the plan
-   and documentation?
-2. The Forward Euler integrator is called `subcycled_forward_euler`. Keep the name, although
-   it would also run in lockstep?
-3. Should subcycled runs also choose the timestep after regridding? This ADR leaves them
-   alone, because it would change their results and plans.
+Quokka's `HydroShocktube` (left 10, 100; right 1, 1 in density and pressure; time 0.4) was run
+in 1D with `do_subcycle = 0`, second-order reconstruction, CFL number 0.4 and one refined
+level, and compared once by hand with the material operator. The Quokka binary was built on
+2026-12-26 from a nearby `development` commit, not `70e72a0a2`. Relative L1 density:
+
+| Coarse cells | Steps, PyQuokka / Quokka | Error against exact, PyQuokka / Quokka | Difference between codes |
+| --- | --- | --- | --- |
+| 128 | 351 / 351 | 0.0047 / 0.0052 | 0.0016 |
+| 256 | 701 / 702 | 0.0040 / 0.0040 | 0.0008 |
+
+Both use HLLC, but Quokka's has extra terms, and the refined regions differ in size.

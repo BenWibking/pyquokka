@@ -154,6 +154,11 @@ amr = qk.AMR(
   `0` is the base grid; `max_level=0` disables refinement, and `max_level=1`
   allows up to two levels (levels 0 and 1).
 - `refinement_ratio`: must be `2` whenever `max_level > 0`.
+- `subcycling`: with `True`, each level takes two steps per step of the level
+  below it. With `False`, every level takes the same step, set by the most
+  restrictive level. A step then covers up to `2**max_level` times less simulated
+  time, so output, diagnostic and regrid intervals, which count steps, do too. A
+  checkpoint cannot be restarted under the other setting.
 - `subcycling`: currently `True` for the stock subcycled integrators.
 - `max_grid_size`: maximum box extent per axis for AMReX domain decomposition.
 - `regrid_interval`: optional positive integer specifying how often (in coarse

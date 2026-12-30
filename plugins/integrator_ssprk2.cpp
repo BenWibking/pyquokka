@@ -7,7 +7,7 @@ namespace {
 
 void expand(pyquokka::plugin::IntegratorContext const &,
             pyquokka::plugin::ScheduleBuilder &schedule) {
-  schedule.subcycled_amr(pyquokka::plugin::ExplicitMethod::ssprk2());
+  schedule.amr(pyquokka::plugin::ExplicitMethod::ssprk2());
 }
 
 pyquokka::plugin::Plugin plugin_definition() {

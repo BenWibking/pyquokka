@@ -77,6 +77,93 @@ void validate_stage_sequences(std::vector<ResolvedNode> const &nodes) {
   }
 }
 
+// Reads a schedule that must have one exact shape.
+struct ShapeReader {
+  std::vector<ResolvedNode> const &nodes;
+  char const *name;
+  std::size_t pos = 0;
+
+  ResolvedNode const &expect(NodeOp op, int level) {
+    if (pos == nodes.size() || nodes[pos].op != op ||
+        nodes[pos].level.value_or(0) != level) {
+      throw GraphFailure(std::string("invalid ") + name +
+                         " structure: expected " + node_op_name(op) +
+                         " at level " + std::to_string(level));
+    }
+    return nodes[pos++];
+  }
+  // Stage contiguity and count have already been validated.
+  void stages(int level, int divisor) {
+    auto const &first = expect(NodeOp::Advance, level);
+    if (first.dt_divisor != divisor) {
+      throw GraphFailure(std::string("advance timestep does not match ") +
+                         name + " depth");
+    }
+    pos += static_cast<std::size_t>(first.stage_count - 1);
+  }
+  void end_coarse_step() {
+    expect(NodeOp::Diagnostics, 0);
+    expect(NodeOp::SteeringSafePoint, 0);
+    expect(NodeOp::OptionalCheckpoint, 0);
+    expect(NodeOp::CommitCoarseStep, 0);
+    if (pos != nodes.size()) {
+      throw GraphFailure("unexpected operation after structured coarse step");
+    }
+  }
+};
+
+// Every level takes the same step. Split sources act on all levels together,
+// before any stage and after reflux and averaging. Regridding comes before the
+// timestep, which must respect the limits of a level created there.
+void validate_lockstep(std::vector<ResolvedNode> const &nodes,
+                       MeshConfiguration const &mesh, bool split_sources) {
+  if (mesh.refinement_ratio != 2 && mesh.max_level > 0) {
+    throw GraphFailure("lockstep AMR requires refinement ratio two");
+  }
+  int const finest = mesh.max_level;
+  ShapeReader shape{nodes, "lockstep"};
+  auto half_step = [&](TimePoint time) {
+    for (int level = 0; split_sources && level <= finest; ++level) {
+      auto const &node = shape.expect(NodeOp::ApplySplitSources, level);
+      if (node.time != time || node.dt_divisor != 2) {
+        throw GraphFailure("split sources must act for half a step at the start "
+                           "and end of a lockstep step");
+      }
+    }
+  };
+  shape.expect(NodeOp::BeginCoarseStep, 0);
+  if (finest > 0) {
+    shape.expect(NodeOp::MaybeRegrid, 0);
+  }
+  shape.expect(NodeOp::SelectTimestep, 0);
+  half_step(TimePoint::Start);
+  for (int level = 0; level <= finest; ++level) {
+    if (level < finest) {
+      shape.expect(NodeOp::ZeroFluxRegister, level);
+    }
+    shape.expect(level == 0 ? NodeOp::FillGhosts : NodeOp::FillPatch, level);
+    shape.stages(level, 1);
+  }
+  for (int level = finest - 1; level >= 0; --level) {
+    shape.expect(NodeOp::CommitFineSubstep, level + 1);
+    shape.expect(NodeOp::Reflux, level);
+    shape.expect(NodeOp::AverageDown, level);
+  }
+  half_step(TimePoint::End);
+  for (int level = finest - 1; split_sources && level >= 0; --level) {
+    shape.expect(NodeOp::AverageDown, level);
+  }
+  shape.end_coarse_step();
+}
+
+void validate_repeat_counts(std::vector<ResolvedNode> const &nodes) {
+  for (auto const &node : nodes) {
+    if (node.op != NodeOp::BeginSubcycle && node.repeat_count != 0) {
+      throw GraphFailure("only BeginSubcycle can carry a repeat count");
+    }
+  }
+}
+
 // A loop repeats a complete child step, never a stage fragment or a control
 // operation. Each iteration settles its own interfaces and only accumulates
 // debt on the parent. Thus the lifecycle rules need just one lexical visit.
@@ -84,8 +171,9 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
                         MeshConfiguration const &mesh) {
   bool structured = false;
   for (auto const &node : nodes) {
-    if (node.op != NodeOp::BeginSubcycle && node.repeat_count != 0) {
-      throw GraphFailure("only BeginSubcycle can carry a repeat count");
+    if (node.op == NodeOp::SelectTimestep) {
+      throw GraphFailure("only a lockstep schedule can select the timestep "
+                         "inside a step");
     }
     structured |= node.op == NodeOp::BeginSubcycle ||
                   node.op == NodeOp::EndSubcycle;
@@ -96,18 +184,14 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
   if (!mesh.subcycling || mesh.refinement_ratio != 2) {
     throw GraphFailure("structured subcycles require ratio-two subcycling");
   }
-  std::size_t pos = 0;
+  ShapeReader shape{nodes, "subcycle"};
   auto expect = [&](NodeOp op, int level) -> ResolvedNode const & {
-    if (pos == nodes.size() || nodes[pos].op != op ||
-        nodes[pos].level.value_or(0) != level) {
-      throw GraphFailure(std::string("invalid subcycle structure: expected ") +
-                         node_op_name(op) + " at level " + std::to_string(level));
-    }
-    return nodes[pos++];
+    return shape.expect(op, level);
   };
   // validate_split_sources has checked which of these must be present.
   auto split_sources = [&](int level) {
-    if (pos < nodes.size() && nodes[pos].op == NodeOp::ApplySplitSources) {
+    if (shape.pos < nodes.size() &&
+        nodes[shape.pos].op == NodeOp::ApplySplitSources) {
       expect(NodeOp::ApplySplitSources, level);
     }
   };
@@ -118,12 +202,7 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
     }
     split_sources(level);
     expect(level == 0 ? NodeOp::FillGhosts : NodeOp::FillPatch, level);
-    // Stage contiguity and count have already been validated.
-    auto const &first = expect(NodeOp::Advance, level);
-    if (first.dt_divisor != divisor) {
-      throw GraphFailure("advance timestep does not match subcycle depth");
-    }
-    pos += static_cast<std::size_t>(first.stage_count - 1);
+    shape.stages(level, divisor);
     split_sources(level);
     if (level < mesh.max_level) {
       auto const &loop = expect(NodeOp::BeginSubcycle, level + 1);
@@ -141,13 +220,7 @@ void validate_subcycles(std::vector<ResolvedNode> const &nodes,
   };
   expect(NodeOp::BeginCoarseStep, 0);
   step(step, 0, 1);
-  expect(NodeOp::Diagnostics, 0);
-  expect(NodeOp::SteeringSafePoint, 0);
-  expect(NodeOp::OptionalCheckpoint, 0);
-  expect(NodeOp::CommitCoarseStep, 0);
-  if (pos != nodes.size()) {
-    throw GraphFailure("unexpected operation after structured coarse step");
-  }
+  shape.end_coarse_step();
 }
 
 // With a split source, every stage sequence has one half step before it and one
@@ -236,7 +309,8 @@ void record_lifecycle_facts(std::vector<ResolvedNode> &nodes,
   bool const flux = operator_contributes_flux(instances);
   for (auto &node : nodes) {
     auto record =
-        record_lifecycle(lifecycle_rules(), node, mesh.max_level, flux);
+        record_lifecycle(lifecycle_rules(), node, mesh.max_level, flux,
+                         !mesh.subcycling);
     node.requires_predicates = std::move(record.requires_facts);
     node.forbids_predicates = std::move(record.forbids_facts);
     node.establishes_predicates = std::move(record.establishes_facts);
@@ -268,8 +342,13 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
       detail::operator_contributes_flux(instances);
 
   validate_stage_sequences(nodes);
-  validate_split_sources(nodes, has_split_sources(instances));
-  validate_subcycles(nodes, mesh);
+  validate_repeat_counts(nodes);
+  if (mesh.subcycling) {
+    validate_split_sources(nodes, has_split_sources(instances));
+    validate_subcycles(nodes, mesh);
+  } else {
+    validate_lockstep(nodes, mesh, has_split_sources(instances));
+  }
 
   std::vector<NodeOp> required{NodeOp::Advance, NodeOp::Diagnostics,
                                NodeOp::SteeringSafePoint,
@@ -327,7 +406,7 @@ void validate_schedule(std::vector<ResolvedNode> const &nodes,
   // Ghost validity, candidate validation, flux debt and pending average-down
   // are before-and-after facts; lifecycle_rules.cpp states them as a table.
   apply_lifecycle_rules(lifecycle_rules(), nodes, max_level,
-                        operator_contributes_flux);
+                        operator_contributes_flux, !mesh.subcycling);
 
   if (has_fine_level) {
     auto const average_down_positions = positions(NodeOp::AverageDown);

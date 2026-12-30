@@ -436,7 +436,7 @@
                     tests/test_material_properties.py \
                     tests/test_mixture_hydro.py tests/test_mixture_properties.py \
                     tests/test_boundaries.py tests/test_boundary_ledger.py \
-                    tests/test_gravity.py
+                    tests/test_gravity.py tests/test_lockstep.py
                 ''}
                 runHook postCheck
               '';

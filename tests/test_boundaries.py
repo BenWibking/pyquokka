@@ -109,6 +109,10 @@ ALL = pytest.mark.parametrize(
     [EULER, ONE_GAS, THREE_MATERIALS],
     ids=["euler", "one_gas", "three_materials"],
 )
+# The AMR schedules of ADR 0002 and ADR 0015.
+SCHEDULES = pytest.mark.parametrize(
+    "subcycling", [True, False], ids=["subcycled", "lockstep"]
+)
 IDEAL_GAS = pytest.mark.parametrize(
     "operator", [EULER, ONE_GAS], ids=["euler", "material"]
 )
@@ -128,6 +132,7 @@ def build(
     plot_interval: int | None = None,
     acceleration=None,
     integrator: str = "org.pyquokka.integrator:ssprk2",
+    subcycling: bool = True,
 ):
     """``flow(level)`` gives cell values on the whole index domain of a level."""
     simulation = qk.Simulation(
@@ -142,7 +147,7 @@ def build(
         amr=qk.AMR(
             max_level=0 if tag is None else max_level,
             refinement_ratio=2,
-            subcycling=True,
+            subcycling=subcycling,
             max_grid_size=16,
             regrid_interval=regrid_interval,
         ),
@@ -260,9 +265,10 @@ def refined(flow: Flow, factor: int) -> Flow:
 
 @pytest.mark.parametrize("max_level", [0, 1])
 @pytest.mark.parametrize("walls", ["x"] if DIMENSION == 1 else ["x", "y", "xy"])
+@SCHEDULES
 @ALL
 def test_a_wall_equals_the_mirrored_periodic_flow(
-    tmp_path: Path, operator: Operator, walls: str, max_level: int
+    tmp_path: Path, operator: Operator, walls: str, max_level: int, subcycling: bool
 ) -> None:
     cells = (32,) * DIMENSION
     axes = ["xy".index(name) for name in walls]
@@ -292,6 +298,7 @@ def test_a_wall_equals_the_mirrored_periodic_flow(
         boundaries=[(WALL, WALL) if d in axes else None for d in range(DIMENSION)],
         spacing=spacing,
         tag=near_wall if max_level else None,
+        subcycling=subcycling,
         stop_time=stop_time,
     )
     periodic = final_state(
@@ -302,6 +309,7 @@ def test_a_wall_equals_the_mirrored_periodic_flow(
         boundaries=[None] * DIMENSION,
         spacing=spacing,
         tag=near_image if max_level else None,
+        subcycling=subcycling,
         stop_time=stop_time,
     )
     assert len(wall) == len(periodic) == max_level + 1
@@ -318,9 +326,10 @@ def test_a_wall_equals_the_mirrored_periodic_flow(
 
 
 @pytest.mark.parametrize("max_level", [0, 1])
+@SCHEDULES
 @ALL
 def test_walls_conserve_mass_and_energy(
-    tmp_path: Path, operator: Operator, max_level: int
+    tmp_path: Path, operator: Operator, max_level: int, subcycling: bool
 ) -> None:
     """Momentum is not conserved: the walls push back."""
     cells = (32,) * DIMENSION
@@ -330,6 +339,7 @@ def test_walls_conserve_mass_and_energy(
         boundaries=[(WALL, WALL)] * DIMENSION,
         spacing=1.0 / 32,
         tag=(lambda x, *_: x > 0.6) if max_level else None,
+        subcycling=subcycling,
     )
     end = final_state(tmp_path, operator, flow, stop_time=0.1, **options)[0]
     masses = operator.mass(flow(0))
@@ -362,9 +372,10 @@ def test_gas_sliding_along_outflow_is_undisturbed(tmp_path: Path, operator: Oper
 
 @pytest.mark.parametrize("max_level", [0, 1])
 @pytest.mark.parametrize("seed", range(3))
+@SCHEDULES
 @ALL
 def test_outflow_never_lets_gas_in(
-    tmp_path: Path, operator: Operator, seed: int, max_level: int
+    tmp_path: Path, operator: Operator, seed: int, max_level: int, subcycling: bool
 ) -> None:
     """The mass of every material can only fall, step by step.
 
@@ -382,6 +393,7 @@ def test_outflow_never_lets_gas_in(
         spacing=1.0 / 16,
         tag=(lambda x, *_: x < 0.4) if max_level else None,
         plot_interval=1,
+        subcycling=subcycling,
     )
     result = simulation.run(stop_time=0.2)
     assert len(result.plotfiles) > 5

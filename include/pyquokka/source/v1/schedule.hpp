@@ -29,6 +29,7 @@ enum class ScheduleNodeKind : std::uint8_t {
   begin_subcycle,
   end_subcycle,
   apply_split_sources,
+  select_timestep,
 };
 
 enum class TimePoint : std::uint8_t { none, start, midpoint, end };
@@ -160,14 +161,68 @@ public:
       }
     };
     append_level(append_level, 0, Timestep::coarse());
-    return diagnostics()
-        .steering_safe_point()
-        .optional_checkpoint()
-        .commit_coarse_step();
+    return end_coarse_step();
+  }
+
+  // Describe one ratio-two AMR step in which every level takes the same
+  // timestep, chosen after regridding. Levels advance one after another, coarse
+  // first. Split sources act on all levels together, so the levels stay
+  // comparable between their two halves.
+  ScheduleBuilder &lockstep_amr(ExplicitMethod const &method) {
+    int const finest = context_.max_level();
+    if (finest < 0 || finest > 20 || context_.refinement_ratio() != 2 ||
+        context_.subcycling()) {
+      throw std::invalid_argument("unsupported AMR hierarchy");
+    }
+    auto const timestep = Timestep::coarse();
+    auto split_sources = [&](TimePoint time) {
+      for (int level = 0; context_.split_sources() && level <= finest;
+           ++level) {
+        apply_split_sources(level, timestep, time);
+      }
+    };
+    begin_coarse_step();
+    if (finest > 0) {
+      maybe_regrid(0); // Rebuilds every finer level too.
+    }
+    select_timestep();
+    split_sources(TimePoint::start);
+    for (int level = 0; level <= finest; ++level) {
+      if (level < finest) {
+        zero_flux_register(level);
+      }
+      if (level == 0) {
+        fill_ghosts(level);
+      } else {
+        fill_patch(level);
+      }
+      integrate(level, timestep, method);
+    }
+    for (int level = finest - 1; level >= 0; --level) {
+      commit_fine_substep(level + 1).reflux(level).average_down(level);
+    }
+    split_sources(TimePoint::end);
+    if (context_.split_sources()) {
+      // A source need not commute with averaging.
+      for (int level = finest - 1; level >= 0; --level) {
+        average_down(level);
+      }
+    }
+    return end_coarse_step();
+  }
+
+  // The schedule that matches the case's `subcycling` setting.
+  ScheduleBuilder &amr(ExplicitMethod const &method) {
+    return context_.subcycling() ? subcycled_amr(method) : lockstep_amr(method);
   }
 
   ScheduleBuilder &begin_coarse_step() {
     return append(ScheduleNodeKind::begin_coarse_step);
+  }
+  // Everything before this runs before the timestep is known. A schedule without
+  // it uses a timestep chosen before the step.
+  ScheduleBuilder &select_timestep() {
+    return append(ScheduleNodeKind::select_timestep);
   }
   ScheduleBuilder &maybe_regrid(int level) {
     return append_interface(ScheduleNodeKind::maybe_regrid, level);
@@ -271,6 +326,12 @@ private:
                   IntegratorContext const &context)
       : nodes_(nodes), context_(context) {}
 
+  ScheduleBuilder &end_coarse_step() {
+    return diagnostics()
+        .steering_safe_point()
+        .optional_checkpoint()
+        .commit_coarse_step();
+  }
   ScheduleBuilder &append_level(ScheduleNodeKind kind, int level,
                                 TimePoint time = TimePoint::none,
                                 int dt_divisor = 0,

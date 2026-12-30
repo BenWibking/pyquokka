@@ -63,6 +63,15 @@ public:
                   ParameterStore const &parameters, double time,
                   double stop_time) const;
 
+  // Runs what the plan puts before SelectTimestep: regridding, in lockstep.
+  // Does nothing for a plan whose timestep is chosen before the step.
+  void prepare_step(compiler::ExecutionPlan const &plan,
+                    AmrHierarchy &hierarchy,
+                    std::vector<std::int64_t> &level_steps,
+                    std::vector<std::int64_t> &last_regrid_steps, double time,
+                    StepCallbacks const &callbacks,
+                    RunProfile *profile = nullptr) const;
+
   std::uint64_t execute_coarse_step(compiler::ExecutionPlan const &plan,
                                     AmrHierarchy &hierarchy,
                                     ParameterStore const &parameters,

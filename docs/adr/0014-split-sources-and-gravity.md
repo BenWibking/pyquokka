@@ -3,7 +3,8 @@
 ## Status
 
 Proposed for maintainer review. Implemented for constant gravity. Amends
-[ADR 0001](0001-separate-transport-fluxes-and-local-sources.md).
+[ADR 0001](0001-separate-transport-fluxes-and-local-sources.md). Items 2 and 4 are
+amended for runs without subcycling by [ADR 0015](0015-lockstep-amr-schedule.md).
 
 ## Context
 

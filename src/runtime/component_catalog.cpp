@@ -186,6 +186,8 @@ compiler::ResolvedNode resolved_node(plugin::ScheduleNode const &source,
       return NodeOp::EndSubcycle;
     case plugin::ScheduleNodeKind::apply_split_sources:
       return NodeOp::ApplySplitSources;
+    case plugin::ScheduleNodeKind::select_timestep:
+      return NodeOp::SelectTimestep;
     case plugin::ScheduleNodeKind::begin_coarse_step:
       return NodeOp::BeginCoarseStep;
     case plugin::ScheduleNodeKind::maybe_regrid:

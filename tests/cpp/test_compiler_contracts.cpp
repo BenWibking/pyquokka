@@ -573,6 +573,131 @@ void test_split_sources() {
   expect_contract_failure(std::move(idle), "contributes local sources");
 }
 
+// The heating source on three levels that share one timestep.
+CompileInput lockstep_input(bool split) {
+  auto input = local_source_input();
+  int const finest = input.mesh.max_level = 2;
+  input.mesh.subcycling = false;
+  auto &nodes = input.integrator_nodes;
+  nodes.clear();
+  auto add = [&](NodeOp op, int level) {
+    nodes.push_back(node(static_cast<std::int64_t>(nodes.size()), op, level));
+    if (op == NodeOp::Advance) {
+      nodes.back().dt_divisor = 1;
+    }
+  };
+  auto half_step = [&](TimePoint time) {
+    for (int level = 0; split && level <= finest; ++level) {
+      add(NodeOp::ApplySplitSources, level);
+      nodes.back().time = time;
+      nodes.back().dt_divisor = 2;
+    }
+  };
+  add(NodeOp::BeginCoarseStep, 0);
+  add(NodeOp::MaybeRegrid, 0);
+  add(NodeOp::SelectTimestep, 0);
+  half_step(TimePoint::Start);
+  for (int level = 0; level <= finest; ++level) {
+    if (level < finest) {
+      add(NodeOp::ZeroFluxRegister, level);
+    }
+    add(level == 0 ? NodeOp::FillGhosts : NodeOp::FillPatch, level);
+    add(NodeOp::Advance, level);
+  }
+  for (int level = finest - 1; level >= 0; --level) {
+    add(NodeOp::CommitFineSubstep, level + 1);
+    add(NodeOp::Reflux, level);
+    add(NodeOp::AverageDown, level);
+  }
+  half_step(TimePoint::End);
+  for (int level = finest - 1; split && level >= 0; --level) {
+    add(NodeOp::AverageDown, level);
+  }
+  for (auto op : {NodeOp::Diagnostics, NodeOp::SteeringSafePoint,
+                  NodeOp::OptionalCheckpoint, NodeOp::CommitCoarseStep}) {
+    add(op, 0);
+  }
+  if (split) {
+    input.components[0].contract.tasks[0].integration_form = "split_source";
+  }
+  return input;
+}
+
+void test_lockstep_shape() {
+  auto rejected = [](CompileInput input) {
+    try {
+      (void)compile(std::move(input));
+    } catch (GraphFailure const &) {
+      return true;
+    }
+    return false;
+  };
+  for (bool const split : {false, true}) {
+    auto const compiled = compile(lockstep_input(split));
+    int kicks = 0;
+    for (auto const &bound : compiled.execution_plan.bound_nodes) {
+      if (bound.op == NodeOp::Advance) {
+        assert(bound.dt_scale == 1.0);
+      }
+      if (bound.op == NodeOp::ApplySplitSources) {
+        ++kicks;
+        assert(bound.dt_scale == 0.5);
+        // Only the second half leaves covered coarse cells stale.
+        assert(bound.establishes_predicates.size() ==
+               (bound.time_offset == 1.0 && bound.level > 0 ? 1u : 0u));
+      }
+    }
+    assert(kicks == (split ? 6 : 0));
+
+    // Losing, repeating, delaying or moving any one operation is an error.
+    auto const count = lockstep_input(split).integrator_nodes.size();
+    for (std::size_t at = 0; at < count; ++at) {
+      auto const offset = static_cast<std::ptrdiff_t>(at);
+      auto input = lockstep_input(split);
+      auto &nodes = input.integrator_nodes;
+      nodes.erase(nodes.begin() + offset);
+      assert(rejected(std::move(input)));
+      input = lockstep_input(split);
+      auto const copy = input.integrator_nodes[at];
+      input.integrator_nodes.insert(input.integrator_nodes.begin() + offset,
+                                    copy);
+      assert(rejected(std::move(input)));
+      if (at + 1 < count) {
+        input = lockstep_input(split);
+        std::swap(input.integrator_nodes[at], input.integrator_nodes[at + 1]);
+        assert(rejected(std::move(input)));
+      }
+      auto const op = copy.op;
+      if (op == NodeOp::Advance || op == NodeOp::ApplySplitSources) {
+        input = lockstep_input(split);
+        *input.integrator_nodes[at].dt_divisor *= 2;
+        assert(rejected(std::move(input)));
+      }
+      if (op == NodeOp::ApplySplitSources) {
+        input = lockstep_input(split);
+        auto &time = input.integrator_nodes[at].time;
+        time = time == TimePoint::Start ? TimePoint::End : TimePoint::Start;
+        assert(rejected(std::move(input)));
+      }
+    }
+
+    // The schedule must be the one the case asked for.
+    auto wrong = lockstep_input(split);
+    wrong.mesh.subcycling = true;
+    assert(rejected(std::move(wrong)));
+  }
+  auto subcycled = local_source_input();
+  subcycled.mesh.subcycling = false;
+  expect_graph_failure(std::move(subcycled), "invalid lockstep structure");
+  // An integrator that ignores split sources, and one that invents them.
+  auto ignored = lockstep_input(true);
+  ignored.integrator_nodes = lockstep_input(false).integrator_nodes;
+  assert(rejected(std::move(ignored)));
+  auto invented = lockstep_input(false);
+  invented.integrator_nodes = lockstep_input(true).integrator_nodes;
+  assert(rejected(std::move(invented)));
+}
+
 } // namespace
 
 int main() {
@@ -598,6 +723,7 @@ int main() {
                           "must declare method-of-lines integration");
 
   test_split_sources();
+  test_lockstep_shape();
 
   auto parameterized = local_source_input();
   auto &parameterized_instance = parameterized.components[0];
