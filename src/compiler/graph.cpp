@@ -16,6 +16,10 @@ CompiledPlan compile(CompileInput const &unresolved) {
     detail::resolve_interpolation(instance);
   }
   auto const validated = detail::validate_contracts(input);
+  if (std::all_of(input.mesh.periodic.begin(), input.mesh.periodic.end(),
+                  [](int p) { return p != 0; })) {
+    input.mesh.boundaries.clear();
+  }
   auto storage =
       detail::plan_storage(input.components, validated.fields, input.dimension);
   detail::plan_boundaries(storage, validated, input.mesh);

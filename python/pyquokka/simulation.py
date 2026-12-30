@@ -50,7 +50,7 @@ class Domain:
 
     def boundary_names(self, dimension: int) -> list[tuple[str, str]]:
         """Kinds for the compiler; empty when every axis is periodic."""
-        pairs = self.boundaries or (None,) * dimension
+        pairs = (None,) * dimension if self.boundaries is None else self.boundaries
         if len(pairs) != dimension:
             raise ValueError(f"domain boundaries does not match dimension {dimension}")
         names = []
@@ -60,7 +60,7 @@ class Domain:
                     raise ValueError(f"axis {axis} is periodic, so its boundaries must be None")
                 names.append(("periodic", "periodic"))
                 continue
-            if pair is None or len(pair) != 2:
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
                 raise ValueError(
                     f"axis {axis} is not periodic, so it needs a (lower, upper) "
                     "pair of qk.Boundary values"

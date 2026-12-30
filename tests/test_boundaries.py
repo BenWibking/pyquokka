@@ -619,6 +619,25 @@ def test_a_wall_needs_as_many_cells_as_ghost_cells(tmp_path: Path) -> None:
         simulation.compile()
 
 
+def test_domain_rejects_empty_and_non_sequence_boundaries() -> None:
+    with pytest.raises(ValueError, match="does not match dimension"):
+        qk.Domain(
+            cells=(16,) * DIMENSION,
+            lower=(0.0,) * DIMENSION,
+            upper=(1.0,) * DIMENSION,
+            periodic=(True,) * DIMENSION,
+            boundaries=(),
+        ).validate(DIMENSION)
+    with pytest.raises(ValueError, match="needs a \\(lower, upper\\) pair"):
+        qk.Domain(
+            cells=(16,) * DIMENSION,
+            lower=(0.0,) * DIMENSION,
+            upper=(1.0,) * DIMENSION,
+            periodic=(False,) + (True,) * (DIMENSION - 1),
+            boundaries=(42,) + (None,) * (DIMENSION - 1),
+        ).validate(DIMENSION)
+
+
 @pytest.mark.parametrize(
     "operator", [EULER, THREE_MATERIALS], ids=["euler", "three_materials"]
 )
