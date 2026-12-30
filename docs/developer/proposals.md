@@ -42,3 +42,7 @@ decisions must be recorded as ADRs rather than inferred from proposal text.
   CUDA and AMD ROCm/HIP for refinement tagging (including JIT kernels), Field
   initialization, custom Python diagnostics, and future pure-SoA particle
   initialization.
+- **[Plan: Moon-forming giant impact](../giant-impact-plan.md)** —
+  Lists the infrastructure PyQuokka still needs for a giant-impact simulation,
+  in slices that each land with a physics test, with their status, open
+  decisions and risks.
