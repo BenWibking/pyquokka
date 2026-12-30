@@ -159,6 +159,7 @@ void AmrHierarchy::initialize_from_scratch(amrex::Real time) try {
 }
 
 void AmrHierarchy::clear() {
+  boundary_ledger_.reset();
   for (auto &flux_register : flux_registers_) {
     flux_register.reset();
   }

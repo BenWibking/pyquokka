@@ -17,6 +17,21 @@ _SIDE_NAMES: tuple[SideName, ...] = ("lower", "upper")
 
 
 @dataclass(frozen=True)
+class AxisBoundaryOutflow:
+    """Read-only lower and upper boundary outflow along one named axis."""
+
+    lower: float | np.ndarray
+    upper: float | np.ndarray
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, AxisBoundaryOutflow):
+            return NotImplemented
+        return np.array_equal(self.lower, other.lower) and np.array_equal(
+            self.upper, other.upper
+        )
+
+
+@dataclass(frozen=True)
 class FieldBoundaryOutflow:
     """Read-only time-integrated outward flux of one Field across domain sides."""
 
@@ -27,6 +42,11 @@ class FieldBoundaryOutflow:
 
     def __post_init__(self) -> None:
         arr = np.array(self._values, dtype=np.float64, copy=True)
+        if arr.ndim != 3 or arr.shape[1:] != (len(self._axis_names), 2):
+            raise ValueError(
+                f"boundary outflow array must have shape (components, "
+                f"{len(self._axis_names)}, 2), got {arr.shape}"
+            )
         arr.flags.writeable = False
         object.__setattr__(self, "_values", arr)
 
@@ -54,7 +74,11 @@ class FieldBoundaryOutflow:
 
     @property
     def array(self) -> np.ndarray:
-        """Read-only array of shape (components, dimension, 2)."""
+        """Low-level read-only array of shape (components, dimension, 2).
+
+        Prefer named access via ``side()``, ``axis()``, ``total``, and
+        ``member()`` in user code (ADR 0008).
+        """
         view = self._values.view()
         view.flags.writeable = False
         return view
@@ -80,15 +104,12 @@ class FieldBoundaryOutflow:
         out.flags.writeable = False
         return out
 
-    def axis(self, axis: AxisName) -> tuple[float, float] | np.ndarray:
-        """(lower, upper) amounts along one named axis."""
-        ax = self._axis_index(axis)
-        sliced = self._values[:, ax, :]
-        if self._is_scalar:
-            return (float(sliced[0, 0]), float(sliced[0, 1]))
-        out = np.array(sliced, dtype=np.float64, copy=True)
-        out.flags.writeable = False
-        return out
+    def axis(self, axis: AxisName) -> AxisBoundaryOutflow:
+        """Named lower and upper amounts along one named axis."""
+        return AxisBoundaryOutflow(
+            lower=self.side(axis, "lower"),
+            upper=self.side(axis, "upper"),
+        )
 
     def member(self, name: str) -> "FieldBoundaryOutflow":
         """Boundary outflow of one named Field Family member."""

@@ -217,7 +217,7 @@ expected_state_components(Value::Object const &plan) {
   if (items == nullptr) {
     return std::nullopt;
   }
-  int total = 0;
+  std::int64_t total = 0;
   for (auto const &entry : *items) {
     auto const *binding = std::get_if<Value::Object>(&entry.storage);
     if (binding == nullptr) {
@@ -235,7 +235,10 @@ expected_state_components(Value::Object const &plan) {
     auto const *comps_val = std::get_if<std::int64_t>(&comps->second.storage);
     if (bundle_name != nullptr && *bundle_name == "cell_state" &&
         offset_val != nullptr && comps_val != nullptr) {
-      total = std::max(total, static_cast<int>(*offset_val + *comps_val));
+      if (*offset_val < 0 || *comps_val < 0) {
+        return std::nullopt;
+      }
+      total = std::max(total, *offset_val + *comps_val);
     }
   }
   return static_cast<std::size_t>(total);

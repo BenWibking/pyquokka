@@ -656,11 +656,16 @@ evaluate_diagnostic(compiler::InvocationBinding const &invocation,
   constexpr std::size_t sides = 2 * AMREX_SPACEDIM;
   std::span<amrex::Real const> const totals(view.boundary_ledger().totals());
   for (auto const &binding : invocation.reads) {
-    outflow.push_back(
-        {binding.semantic_type_id,
-         totals.subspan(
-             static_cast<std::size_t>(binding.component_offset) * sides,
-             static_cast<std::size_t>(binding.components) * sides)});
+    if (binding.component_offset < 0 || binding.components < 0) {
+      amrex::Abort("diagnostic boundary outflow binding has negative extent");
+    }
+    auto const start =
+        static_cast<std::size_t>(binding.component_offset) * sides;
+    auto const count = static_cast<std::size_t>(binding.components) * sides;
+    if (start > totals.size() || count > totals.size() - start) {
+      amrex::Abort("diagnostic boundary outflow slice exceeds ledger bounds");
+    }
+    outflow.push_back({binding.semantic_type_id, totals.subspan(start, count)});
   }
 
   plugin::DiagnosticHierarchy const hierarchy{levels, view.refinement_ratio(),
