@@ -267,6 +267,7 @@ void resolve_interpolation(ComponentInstance &instance) {
                               field.interpolation_coefficient +
                               " without a carrier field");
       }
+      field.interpolation_coefficients.clear();
       continue;
     }
     auto const fail = [&](std::string const &problem) {
@@ -283,6 +284,9 @@ void resolve_interpolation(ComponentInstance &instance) {
     }
     if (field.components != 1 || !carrier->interpolation_carrier.empty()) {
       fail("it must be scalar, and the carrier interpolated as it is");
+    }
+    if (carrier->components <= 0) {
+      fail("the carrier must have positive component count");
     }
     auto const policy =
         instance.contract.parameters.find(field.interpolation_coefficient);

@@ -387,6 +387,12 @@ int main() {
   }
   expect_contract_failure(std::move(chained_carrier),
                           "the carrier interpolated as it is");
+  auto zero_carrier = carried_input();
+  zero_carrier.components[0].contract.fields[0].components = 0;
+  zero_carrier.components[0].contract.parameters["offset"] = {
+      "real_vector", Value(Value::Array{}), std::nullopt};
+  expect_contract_failure(std::move(zero_carrier),
+                          "positive component count");
 
   // Structured metadata negative contract tests:
   auto none_evolution = local_source_input();
