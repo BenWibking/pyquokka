@@ -430,6 +430,19 @@ void verify_family_extents() {
         {"test.members.cell_average@1", "species", 1, ""});
     expect_contract_failure(family_input({owner, wildcard}),
                             "without a bound resource");
+
+    auto extra_use = family_instance("reader", "rate", 3);
+    extra_use.contract.tasks[0].family_uses.push_back(
+        {"test.members.cell_average@1", "species", 1,
+         "test.members.cell_average@1"});
+    expect_contract_failure(family_input({owner, extra_use}),
+                            "unmatched family use");
+
+    auto mismatched_res = family_instance("untyped_reader");
+    mismatched_res.contract.tasks[0].family_uses.push_back(
+        {"test.members.cell_average@1", "species", 1, "test.other@1"});
+    expect_contract_failure(family_input({owner, mismatched_res}),
+                            "mismatched resource");
   }
 
   // Non-family binding (including untyped Task) on a family Field is rejected,

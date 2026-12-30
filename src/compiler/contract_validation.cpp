@@ -402,7 +402,14 @@ void validate_family_uses(ComponentInstance const &instance,
           format_member_names(found->second.names) + ", " + use.field +
           " has " + format_member_names(names));
     }
-    ++family_use_counts[{use.field, resolve_resource(instance, use.resource)}];
+    auto const resolved_use_resource = resolve_resource(instance, use.resource);
+    if (semantic_type_id_from_resource(resolved_use_resource) != use.field) {
+      throw ContractFailure("task " + task.id + " of " + instance.instance_id +
+                            " declares family use for " + use.field +
+                            " with mismatched resource " +
+                            resolved_use_resource);
+    }
+    ++family_use_counts[{use.field, resolved_use_resource}];
   }
 
   // Reject binding any family Field through a non-family read/create/flux/
@@ -438,6 +445,13 @@ void validate_family_uses(ComponentInstance const &instance,
   check_resources(task.creates, "create");
   check_resources(task.flux_contributions, "flux");
   check_resources(task.source_contributions, "source");
+  for (auto const &[key, remaining] : family_use_counts) {
+    if (remaining != 0) {
+      throw ContractFailure("task " + task.id + " of " + instance.instance_id +
+                            " declares unmatched family use for " + key.first +
+                            " on resource " + key.second);
+    }
+  }
 }
 
 } // namespace

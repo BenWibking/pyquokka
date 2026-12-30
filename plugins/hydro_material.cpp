@@ -166,16 +166,15 @@ amrex::Real dt_constraint(TaskContext const &context,
       pyquokka::reduce_cells<amrex::ReduceOpMax>(
           views.total_energy,
           [=] AMREX_GPU_DEVICE(pyquokka::LoopCell cell) noexcept -> amrex::Real {
-            auto const primitive =
+            auto const [velocity, thermal] =
                 velocity_and_thermal_energy(views, energy_offset, cell);
             auto const state = mixture.from_thermal_energy(
                 [&](MaterialIndex k) noexcept {
                   return views.partial_density.at(cell, k).raw();
                 },
-                amrex::get<1>(primitive).raw());
+                thermal.raw());
             amrex::Real const signal =
-                std::sqrt(pyquokka::hydro::squared_norm(
-                    amrex::get<0>(primitive).raw())) +
+                std::sqrt(pyquokka::hydro::squared_norm(velocity.raw())) +
                 state.sound_speed;
             return state.valid && std::isfinite(signal)
                        ? signal
@@ -291,6 +290,7 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
               face_state(partial_above, plm(u1, u2, u3, +1), right_eos);
           if (!left_eos.valid || !right_eos.valid) {
             amrex::Gpu::Atomic::Max(invalid, 1);
+            return;
           }
           left.velocity = {
               plm(v0[0], v1[0], v2[0], -1),
@@ -306,6 +306,11 @@ int evaluate_rhs(ParameterLookup const &lookup, MixtureViews const &views,
                                pyquokka::hydro::squared_norm(left.velocity);
           right.total_energy += 0.5 * right.density *
                                 pyquokka::hydro::squared_norm(right.velocity);
+          if (!std::isfinite(left.total_energy) ||
+              !std::isfinite(right.total_energy)) {
+            amrex::Gpu::Atomic::Max(invalid, 1);
+            return;
+          }
 
           auto const fan = Solver::template fan<A>(
               left, right, amrex::max(left_eos.gruneisen, right_eos.gruneisen));

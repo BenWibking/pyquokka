@@ -120,6 +120,9 @@ minmod(amrex::Real first, amrex::Real second,
 [[nodiscard]] AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
 plm_slope(amrex::Real forward, amrex::Real backward,
           SlopeLimiter limiter = SlopeLimiter::sweby) noexcept {
+  if (std::isnan(forward) || std::isnan(backward)) {
+    return std::numeric_limits<amrex::Real>::quiet_NaN();
+  }
   amrex::Real sigma = 1.5;
   if (limiter == SlopeLimiter::minmod) {
     sigma = 1.0;
