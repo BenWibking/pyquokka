@@ -745,6 +745,19 @@ int main() {
       "real_vector", Value(Value::Array{}), std::nullopt};
   expect_contract_failure(std::move(zero_carrier),
                           "positive component count");
+  {
+    auto vector_carrier = carried_input();
+    vector_carrier.components[0].contract.fields[0].components = 3;
+    vector_carrier.components[0].contract.fields[0].spatial_vector = true;
+    vector_carrier.components[0].contract.semantic_types[0].shape = {3};
+    vector_carrier.components[0].contract.parameters["offset"] = {
+        "real_vector",
+        Value(Value::Array{Value(1.0), Value(2.0), Value(3.0)}),
+        std::nullopt,
+        ""};
+    expect_contract_failure(std::move(vector_carrier),
+                            "the carrier cannot be a spatial_vector");
+  }
 
   // A physical boundary needs to know which components are a vector, and an
   // outflow side needs the momentum.

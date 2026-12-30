@@ -606,12 +606,15 @@ void resolve_interpolation(ComponentInstance &instance) {
     if (carrier == fields.end()) {
       fail("the component does not declare that field");
     }
-    if (field.components != 1 || !field.family.empty() ||
+    if (field.components != 1 || !field.family.empty() || field.spatial_vector ||
         !carrier->interpolation_carrier.empty()) {
       fail("it must be scalar, and the carrier interpolated as it is");
     }
     if (carrier->components <= 0) {
       fail("the carrier must have positive component count");
+    }
+    if (carrier->spatial_vector) {
+      fail("the carrier cannot be a spatial_vector");
     }
     auto const policy =
         instance.contract.parameters.find(field.interpolation_coefficient);
