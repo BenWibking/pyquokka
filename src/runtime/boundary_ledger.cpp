@@ -8,6 +8,7 @@
 #include <AMReX_Reduce.H>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <utility>
@@ -45,6 +46,21 @@ void BoundaryLedger::accumulate(
   if (state.nComp() != components_) {
     amrex::Abort("boundary ledger requires the whole state bundle");
   }
+  if (!std::isfinite(dt) || dt < 0.0) {
+    amrex::Abort("boundary ledger timestep must be finite and non-negative");
+  }
+  if (finer != nullptr && refinement_ratio <= 0) {
+    amrex::Abort("boundary ledger refinement ratio must be positive");
+  }
+  for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+    if (geometry.isPeriodic(axis)) {
+      continue;
+    }
+    if (fluxes[axis] == nullptr || fluxes[axis]->nComp() != components_) {
+      amrex::Abort("boundary ledger requires valid face fluxes for all "
+                   "components");
+    }
+  }
   pending_any_ = true;
   // 1 where this level is the finest, 0 below a finer level.
   std::optional<amrex::iMultiFab> uncovered;
@@ -58,10 +74,6 @@ void BoundaryLedger::accumulate(
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
     if (geometry.isPeriodic(axis)) {
       continue;
-    }
-    if (fluxes[axis] == nullptr || fluxes[axis]->nComp() != components_) {
-      amrex::Abort("boundary ledger requires valid face fluxes for all "
-                   "components");
     }
     amrex::Real area = 1.0;
     for (int other = 0; other < AMREX_SPACEDIM; ++other) {
@@ -152,6 +164,11 @@ std::vector<amrex::Real> const &BoundaryLedger::totals() const {
 void BoundaryLedger::restore(std::vector<amrex::Real> totals) {
   if (totals.size() != totals_.size()) {
     amrex::Abort("boundary ledger size does not match the state");
+  }
+  for (amrex::Real const value : totals) {
+    if (!std::isfinite(value)) {
+      amrex::Abort("boundary ledger restored value must be finite");
+    }
   }
   reset();
   totals_ = std::move(totals);
