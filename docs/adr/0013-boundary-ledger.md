@@ -32,8 +32,9 @@ error. An isolated collision also needs the amount of material that escaped.
      (`"lower"`, `"upper"`), `.total`, and `.member(name)` for Field Families
      (ADR 0008, ADR 0009).
 
-This is not the conservation ledger of ADR 0016, which describes exchanges between
-gas and particles.
+This is not the conservation ledger proposed in
+[stronger physics contracts](../stronger-physics-contracts-design.md), which
+describes exchanges between gas and particles.
 
 ## Consequences
 
