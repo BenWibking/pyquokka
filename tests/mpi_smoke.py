@@ -60,7 +60,9 @@ def check_gravity(root: Path, comm) -> None:
     """Two-rank AMR gravity runs with walls and regridding conserve mass and restart cleanly."""
     from tests.test_boundaries import EULER, THREE_MATERIALS, WALL, build, random_flow
 
-    def run_and_check(label: str, operator, *, check_mass_diag: bool) -> None:
+    def run_and_check(
+        label: str, operator, *, check_mass_diag: bool, subcycling: bool = True
+    ) -> None:
         def case(name: str):
             region = [0.15]
             simulation = build(
@@ -74,6 +76,7 @@ def check_gravity(root: Path, comm) -> None:
                 max_level=1,
                 regrid_interval=2,
                 acceleration=[-1.5],
+                subcycling=subcycling,
             )
             if check_mass_diag:
                 simulation.add_diagnostic(
@@ -84,7 +87,7 @@ def check_gravity(root: Path, comm) -> None:
 
             @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
             def move_and_save(status):
-                region[0] = 0.15 + 0.04 * status.coarse_step
+                region[0] = 0.15 + (0.04 if subcycling else 0.02) * status.coarse_step
                 return [qk.RequestCheckpoint()] if status.coarse_step == 3 else []
 
             return simulation
@@ -110,6 +113,7 @@ def check_gravity(root: Path, comm) -> None:
 
     run_and_check("euler-gravity", EULER, check_mass_diag=True)
     run_and_check("mixture-gravity", THREE_MATERIALS, check_mass_diag=False)
+    run_and_check("lockstep-gravity", EULER, check_mass_diag=True, subcycling=False)
 
 
 def main() -> None:

@@ -116,6 +116,45 @@ struct SplitProgress {
   double half_dt = 0.0;
 };
 
+// Rebuilds the levels above `level` if its regrid interval has passed.
+bool regrid_if_due(int level, double time, int interval,
+                   AmrHierarchy &hierarchy,
+                   std::vector<std::int64_t> const &level_steps,
+                   std::vector<std::int64_t> &last_regrid_steps,
+                   StepCallbacks const &callbacks, RunProfile *profile) {
+  if (level < 0 || level >= hierarchy.level_count() ||
+      level >= hierarchy.maximum_level() || interval <= 0) {
+    return false;
+  }
+  auto const index = static_cast<std::size_t>(level);
+  if (level_steps[index] <= last_regrid_steps[index] ||
+      level_steps[index] % interval != 0) {
+    return false;
+  }
+  ScopedPhaseTimer const timer(profile, &RunProfile::regrid);
+  hierarchy.regrid_level(level, time);
+  if (callbacks.on_regrid) {
+    callbacks.on_regrid(level);
+  }
+  for (int finer = level; finer < hierarchy.level_count(); ++finer) {
+    auto const affected = static_cast<std::size_t>(finer);
+    last_regrid_steps[affected] = level_steps[affected];
+  }
+  return true;
+}
+
+// Where execution continues once the timestep is known.
+std::size_t first_node_after_selection(compiler::ExecutionPlan const &plan) {
+  auto const &nodes = plan.bound_nodes;
+  auto const found =
+      std::find_if(nodes.begin(), nodes.end(), [](auto const &node) {
+        return node.op == compiler::NodeOp::SelectTimestep;
+      });
+  return found == nodes.end()
+             ? 0
+             : static_cast<std::size_t>(found - nodes.begin()) + 1;
+}
+
 } // namespace
 
 void StepExecutor::clear_scratch() noexcept { scratch_.clear(); }
@@ -204,6 +243,29 @@ TimestepSelection StepExecutor::select_timestep(
   return {dt, std::move(limiting_instance), limiting_level, false};
 }
 
+void StepExecutor::prepare_step(compiler::ExecutionPlan const &plan,
+                                AmrHierarchy &hierarchy,
+                                std::vector<std::int64_t> &level_steps,
+                                std::vector<std::int64_t> &last_regrid_steps,
+                                double time, StepCallbacks const &callbacks,
+                                RunProfile *profile) const {
+  auto const end = first_node_after_selection(plan);
+  if (end == 0) {
+    return;
+  }
+  // All levels share one count, including levels that do not exist yet.
+  std::fill(level_steps.begin(), level_steps.end(), level_steps.at(0));
+  for (std::size_t pc = 0; pc + 1 < end; ++pc) {
+    auto const &node = plan.bound_nodes[pc];
+    if (node.op == compiler::NodeOp::MaybeRegrid) {
+      regrid_if_due(node.level, time, plan.mesh.regrid_interval, hierarchy,
+                    level_steps, last_regrid_steps, callbacks, profile);
+    } else if (node.op != compiler::NodeOp::BeginCoarseStep) {
+      amrex::Abort("operation cannot run before the timestep is selected");
+    }
+  }
+}
+
 std::uint64_t StepExecutor::execute_coarse_step(
     compiler::ExecutionPlan const &plan, AmrHierarchy &hierarchy,
     ParameterStore const &parameters, std::vector<std::int64_t> &level_steps,
@@ -217,6 +279,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
   std::vector<bool> needs_average_down(level_time.size(), false);
   std::vector<bool> ghosts_valid(level_time.size(), false);
   std::vector<SplitProgress> split_progress(level_time.size());
+  bool const lockstep = !plan.mesh.subcycling;
 
   // Fills a fine level's ghosts, interpolating the coarse level in time.
   auto fill_fine_state = [&](amrex::MultiFab &fine_state, int fine_level,
@@ -247,7 +310,8 @@ std::uint64_t StepExecutor::execute_coarse_step(
     auto const fine_index = static_cast<std::size_t>(fine_level);
     auto const &split = split_progress.at(fine_index);
     double const ahead = split.half_dt - stage_elapsed;
-    if (split.invocations == nullptr || ahead == 0.0) {
+    // In lockstep the coarse level is between the same two halves.
+    if (lockstep || split.invocations == nullptr || ahead == 0.0) {
       fill(hierarchy.old_state(coarse_level), coarse_time,
            hierarchy.new_state(coarse_level), coarse_end);
       return;
@@ -312,7 +376,8 @@ std::uint64_t StepExecutor::execute_coarse_step(
   std::vector<Subcycle> loops;
   loops.reserve(hierarchy.maximum_level());
   auto const &nodes = plan.bound_nodes;
-  for (std::size_t pc = 0; pc < nodes.size(); ++pc) {
+  for (std::size_t pc = first_node_after_selection(plan); pc < nodes.size();
+       ++pc) {
     auto const &node = nodes[pc];
     switch (node.op) {
     case NodeOp::BeginSubcycle: {
@@ -349,23 +414,19 @@ std::uint64_t StepExecutor::execute_coarse_step(
       break;
     case NodeOp::BeginCoarseStep:
       break;
+    case NodeOp::SelectTimestep:
+      amrex::Abort("plan selects the timestep more than once");
+      break;
     case NodeOp::MaybeRegrid: {
       if (node.level < 0 || node.level >= hierarchy.level_count()) {
         break;
       }
-      int const interval = plan.mesh.regrid_interval;
       auto const index = static_cast<std::size_t>(node.level);
-      if (interval > 0 && node.level < hierarchy.maximum_level() &&
-          level_steps[index] > last_regrid_steps[index] &&
-          level_steps[index] % interval == 0) {
-        ScopedPhaseTimer const timer(profile, &RunProfile::regrid);
-        hierarchy.regrid_level(node.level, level_time[index]);
-        if (callbacks.on_regrid) {
-          callbacks.on_regrid(node.level);
-        }
+      if (regrid_if_due(node.level, level_time[index],
+                        plan.mesh.regrid_interval, hierarchy, level_steps,
+                        last_regrid_steps, callbacks, profile)) {
         for (int level = node.level; level < hierarchy.level_count(); ++level) {
           auto const affected = static_cast<std::size_t>(level);
-          last_regrid_steps[affected] = level_steps[affected];
           level_time[affected] = level_time[index];
           ghosts_valid[affected] = false;
         }
@@ -530,17 +591,25 @@ std::uint64_t StepExecutor::execute_coarse_step(
       if (at_end && split_progress[level_index].invocations == nullptr) {
         amrex::Abort("final split sources have no matching start split sources");
       }
-      if (at_end && pending_dt[level_index] <= 0.0) {
+      // In lockstep the second half follows the commit of a fine level's step.
+      bool const committed = at_end && lockstep && node.level > 0;
+      if (at_end && !committed && pending_dt[level_index] <= 0.0) {
         amrex::Abort("final split sources precede completed advance");
+      }
+      if (committed && pending_dt[level_index] != 0.0) {
+        amrex::Abort("final split sources precede the fine commit");
       }
       double const half_dt = dt * *node.dt_scale;
       auto &scratch = scratch_for_level(node.level, hierarchy);
       auto &start = hierarchy.old_state(node.level);
-      auto &state = at_end ? hierarchy.new_state(node.level) : start;
+      auto &state =
+          at_end && !committed ? hierarchy.new_state(node.level) : start;
       // A finer level interpolates its ghosts between this level's states at
       // the start and end of the step. Both must be physical: before the first
-      // half step and after the second.
-      bool const interpolated = node.level + 1 < hierarchy.level_count();
+      // half step and after the second. In lockstep the finer level is between
+      // the same two halves and needs the states as they are.
+      bool const interpolated =
+          !lockstep && node.level + 1 < hierarchy.level_count();
       if (interpolated && !at_end) {
         if (scratch.unsplit_start == nullptr) {
           scratch.unsplit_start = std::make_unique<amrex::MultiFab>(
@@ -566,6 +635,9 @@ std::uint64_t StepExecutor::execute_coarse_step(
         }
         amrex::MultiFab::Copy(start, *scratch.unsplit_start, 0, 0,
                               scratch.components, 0);
+      }
+      if (lockstep && at_end && node.level > 0) {
+        needs_average_down[level_index - 1] = true;
       }
       ghosts_valid[level_index] = false;
       break;

@@ -192,6 +192,7 @@ enum class NodeOp {
   BeginSubcycle,
   EndSubcycle,
   ApplySplitSources,
+  SelectTimestep,
 };
 
 enum class TimePoint { Start, Midpoint, End };

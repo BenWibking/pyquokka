@@ -44,6 +44,7 @@ enum class When {
   always,
   first_stage, // stage_index <= 0
   last_stage,  // no later stage in this method
+  end_half,    // split sources at the end of a step
 };
 
 // Levels the operation may be scheduled on. A node outside its row's domain
@@ -57,8 +58,9 @@ enum class Levels {
 };
 
 // A row with Guard::flux_contributed is enforced only when some operator
-// contributes a face flux. Without one, no flux debt ever exists.
-enum class Guard { none, flux_contributed };
+// contributes a face flux. Without one, no flux debt ever exists. A row with
+// Guard::lockstep is enforced only when all levels share one timestep.
+enum class Guard { none, flux_contributed, lockstep };
 
 struct Term {
   Fact fact;
@@ -109,7 +111,8 @@ struct Rule {
 // validate_subcycles for why that suffices).
 void apply_lifecycle_rules(std::span<Rule const> rules,
                            std::vector<ResolvedNode> const &nodes,
-                           int max_level, bool operator_contributes_flux);
+                           int max_level, bool operator_contributes_flux,
+                           bool lockstep = false);
 
 // What the plan records for one node: the terms of every row that applies to
 // it, resolved to concrete levels with the same matching, guard and target
@@ -125,6 +128,7 @@ struct LifecycleRecord {
 [[nodiscard]] LifecycleRecord record_lifecycle(std::span<Rule const> rules,
                                                ResolvedNode const &node,
                                                int max_level,
-                                               bool operator_contributes_flux);
+                                               bool operator_contributes_flux,
+                                               bool lockstep = false);
 
 } // namespace pyquokka::compiler::detail

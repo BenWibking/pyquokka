@@ -308,8 +308,7 @@ def test_integrators_preserve_subcycling_and_synchronization(tmp_path, method, s
 
 
 @pytest.mark.parametrize("method", ["subcycled_forward_euler", "ssprk2"])
-@pytest.mark.parametrize("key,value", [("max_level", 21), ("refinement_ratio", 4),
-                                       ("subcycling", False)])
+@pytest.mark.parametrize("key,value", [("max_level", 21), ("refinement_ratio", 4)])
 def test_shared_amr_schedule_rejects_unsupported_hierarchies(tmp_path, monkeypatch,
                                                            method, key, value):
     request, compile_graph = capture_compile_request(tmp_path, monkeypatch)

@@ -41,6 +41,13 @@ constexpr Rule rules[] = {
     {.op = NodeOp::ApplySplitSources,
      .levels = Levels::leveled,
      .clears = {{Fact::GhostsValid, At::self}}},
+    // In lockstep the second half follows averaging and need not commute with
+    // it. With subcycling a level's stages already leave this debt.
+    {.op = NodeOp::ApplySplitSources,
+     .when = When::end_half,
+     .levels = Levels::leveled,
+     .guard = Guard::lockstep,
+     .sets = {{Fact::AverageDownPending, At::parent}}},
 
     // The first stage consumes the ghost fill. The runtime refills ghosts
     // between stages itself; no rule covers that.
@@ -101,7 +108,8 @@ constexpr Rule rules[] = {
      .needs = {{Fact::CandidateValidated, At::base}},
      .forbids = {{Fact::CandidateValidated, At::every_fine_level}}},
 
-    // SteeringSafePoint, BeginSubcycle and EndSubcycle have no lifecycle rows.
+    // SteeringSafePoint, BeginSubcycle, EndSubcycle and SelectTimestep have no
+    // lifecycle rows.
     // Their position is a structural check in schedule_validation.cpp.
 };
 
@@ -127,6 +135,8 @@ bool matches(Rule const &rule, ResolvedNode const &node) {
     return node.stage_index <= 0;
   case When::last_stage:
     return is_last_stage(node);
+  case When::end_half:
+    return node.time == TimePoint::End;
   }
   return false;
 }
@@ -238,9 +248,10 @@ std::string range_text(Fact fact, int lower, int upper) {
 }
 
 bool applies(Rule const &rule, ResolvedNode const &node,
-             bool operator_contributes_flux) {
+             bool operator_contributes_flux, bool lockstep) {
   return matches(rule, node) &&
-         (rule.guard != Guard::flux_contributed || operator_contributes_flux);
+         (rule.guard != Guard::flux_contributed || operator_contributes_flux) &&
+         (rule.guard != Guard::lockstep || lockstep);
 }
 
 } // namespace
@@ -263,12 +274,13 @@ const char *fact_name(Fact fact) {
 
 void apply_lifecycle_rules(std::span<Rule const> table,
                            std::vector<ResolvedNode> const &nodes,
-                           int max_level, bool operator_contributes_flux) {
+                           int max_level, bool operator_contributes_flux,
+                           bool lockstep) {
   FactSet state(max_level);
   for (auto const &node : nodes) {
     int const level = node.level.value_or(0);
     for (auto const &rule : table) {
-      if (!applies(rule, node, operator_contributes_flux)) {
+      if (!applies(rule, node, operator_contributes_flux, lockstep)) {
         continue;
       }
       if (!in_domain(rule.levels, node, max_level)) {
@@ -312,7 +324,8 @@ void apply_lifecycle_rules(std::span<Rule const> table,
 
 LifecycleRecord record_lifecycle(std::span<Rule const> table,
                                  ResolvedNode const &node, int max_level,
-                                 bool operator_contributes_flux) {
+                                 bool operator_contributes_flux,
+                                 bool lockstep) {
   LifecycleRecord record;
   int const level = node.level.value_or(0);
   auto append = [&](std::vector<std::string> &out, Terms const &terms) {
@@ -324,7 +337,7 @@ LifecycleRecord record_lifecycle(std::span<Rule const> table,
     }
   };
   for (auto const &rule : table) {
-    if (!applies(rule, node, operator_contributes_flux)) {
+    if (!applies(rule, node, operator_contributes_flux, lockstep)) {
       continue;
     }
     append(record.requires_facts, rule.needs);

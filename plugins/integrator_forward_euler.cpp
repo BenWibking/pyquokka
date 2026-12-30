@@ -7,7 +7,7 @@ namespace {
 
 void expand(pyquokka::plugin::IntegratorContext const &,
             pyquokka::plugin::ScheduleBuilder &schedule) {
-  schedule.subcycled_amr(pyquokka::plugin::ExplicitMethod::forward_euler());
+  schedule.amr(pyquokka::plugin::ExplicitMethod::forward_euler());
 }
 
 pyquokka::plugin::Plugin plugin_definition() {

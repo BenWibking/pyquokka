@@ -153,6 +153,8 @@ const char *node_op_name(NodeOp op) {
     return "EndSubcycle";
   case NodeOp::ApplySplitSources:
     return "ApplySplitSources";
+  case NodeOp::SelectTimestep:
+    return "SelectTimestep";
   case NodeOp::BeginCoarseStep:
     return "BeginCoarseStep";
   case NodeOp::MaybeRegrid:

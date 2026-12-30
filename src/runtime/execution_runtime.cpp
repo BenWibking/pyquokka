@@ -127,7 +127,9 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
   for (std::size_t level = 0; level < level_steps_.size(); ++level) {
     level_steps_[level] = record.header.coarse_step * multiplier;
     last_regrid_steps_[level] = 0;
-    multiplier *= hierarchy_.refinement_ratio();
+    if (plan_.mesh.subcycling) {
+      multiplier *= hierarchy_.refinement_ratio();
+    }
   }
   logger_.log_restore(checkpoint, record.header.coarse_step, record.header.time,
                       mesh_epoch_, hierarchy_);
@@ -339,6 +341,9 @@ RunOutcome RunSession::run(double stop_time, int start_step,
     auto const prev_steering = parameters_.steering_log().size();
     auto const prev_checkpoints = checkpoint_manager_.written_paths().size();
 
+    step_executor_.prepare_step(plan_, hierarchy_, level_steps_,
+                                last_regrid_steps_, time, step_callbacks,
+                                profile.enabled ? &profile : nullptr);
     TimestepSelection selection;
     if (profile.enabled) {
       auto const dt_start = std::chrono::steady_clock::now();

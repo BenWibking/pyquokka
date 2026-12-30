@@ -27,6 +27,7 @@ from .test_boundaries import (
     GAMMA,
     ONE_GAS,
     OUTFLOW,
+    SCHEDULES,
     THREE_MATERIALS,
     WALL,
     Flow,
@@ -178,8 +179,9 @@ def test_uniform_gas_falls_through_refinement_edges(
 
 @pytest.mark.parametrize("max_level", [0, 1])
 @pytest.mark.parametrize("count", [1, 3])
+@SCHEDULES
 def test_a_falling_wave_converges_at_second_order(
-    tmp_path: Path, count: int, max_level: int
+    tmp_path: Path, count: int, max_level: int, subcycling: bool
 ) -> None:
     """A nonlinear wave under gravity is the free wave in a falling frame.
 
@@ -214,6 +216,7 @@ def test_a_falling_wave_converges_at_second_order(
             cells=cells,
             max_level=max_level,
             acceleration=[g] + [0.0] * (DIMENSION - 1),
+            subcycling=subcycling,
         )
         edges = np.linspace(0.0, 1.0, cells + 1)
         reference = exact(edges[:-1], edges[1:])
@@ -275,7 +278,15 @@ def single_gas(g: float) -> Operator:
     )
 
 
-def column(tmp_path: Path, operator: Operator, g: float, cells: int, axis: int, max_level: int):
+def column(
+    tmp_path: Path,
+    operator: Operator,
+    g: float,
+    cells: int,
+    axis: int,
+    max_level: int,
+    subcycling: bool = True,
+):
     """Peak speed, final mean speed and final mean density error of a column."""
     shape = [8] * DIMENSION
     shape[axis] = cells
@@ -302,6 +313,7 @@ def column(tmp_path: Path, operator: Operator, g: float, cells: int, axis: int, 
         tag=(lambda *x: (x[axis] > 0.3) & (x[axis] < 0.6)) if max_level else None,
         acceleration=acceleration,
         plot_interval=1,
+        subcycling=subcycling,
     ).run(stop_time=1.0)
     masses = np.array(operator.mass(start(0)))
     speeds = []
@@ -319,9 +331,10 @@ def column(tmp_path: Path, operator: Operator, g: float, cells: int, axis: int, 
 
 @pytest.mark.parametrize("max_level", [0, 1])
 @pytest.mark.parametrize("axis", range(DIMENSION))
+@SCHEDULES
 @FLUX
 def test_a_column_at_rest_stays_at_rest(
-    tmp_path: Path, suffix: str, axis: int, max_level: int
+    tmp_path: Path, suffix: str, axis: int, max_level: int, subcycling: bool
 ) -> None:
     """Spurious motion vanishes with resolution.
 
@@ -333,7 +346,10 @@ def test_a_column_at_rest_stays_at_rest(
     operator = single_gas(g)
     operator = replace(operator, component=operator.component + suffix)
     results = np.array(
-        [column(tmp_path, operator, g, n, axis, max_level) for n in (32, 64, 128)]
+        [
+            column(tmp_path, operator, g, n, axis, max_level, subcycling)
+            for n in (32, 64, 128)
+        ]
     )
     orders = np.log2(results[:-1] / results[1:])
     assert np.all(orders[:, 0] > 0.95), orders
@@ -358,9 +374,10 @@ def test_two_layers_at_rest_stay_at_rest(tmp_path: Path, suffix: str) -> None:
 
 
 @pytest.mark.parametrize("max_level", [0, 1])
+@SCHEDULES
 @ALL
 def test_zero_gravity_changes_nothing(
-    tmp_path: Path, operator: Operator, max_level: int
+    tmp_path: Path, operator: Operator, max_level: int, subcycling: bool
 ) -> None:
     cells = (16,) * DIMENSION
     options = dict(
@@ -369,6 +386,7 @@ def test_zero_gravity_changes_nothing(
         spacing=1.0 / 16,
         tag=(lambda x, *_: x < 0.4) if max_level else None,
         stop_time=0.1,
+        subcycling=subcycling,
     )
     flow = random_flow(5, cells)
     without = final_state(tmp_path / "a", operator, flow, **options)
@@ -491,8 +509,11 @@ def test_gravity_must_match_the_hydro_fields(
         simulation.compile()
 
 
+@SCHEDULES
 @ALL
-def test_a_restarted_run_is_identical(tmp_path: Path, operator: Operator) -> None:
+def test_a_restarted_run_is_identical(
+    tmp_path: Path, operator: Operator, subcycling: bool
+) -> None:
     """Restarting between regrids changes no bit; no half kick is lost or repeated."""
     cells = (32,) * DIMENSION
 
@@ -509,8 +530,10 @@ def test_a_restarted_run_is_identical(tmp_path: Path, operator: Operator) -> Non
             regrid_interval=2,
             acceleration=[-1.0, 0.7][:DIMENSION],
             plot_interval=1,
+            subcycling=subcycling,
         )
-        region = moving_tag(simulation, 0.1, 0.05)
+        # Lockstep takes about twice as many steps.
+        region = moving_tag(simulation, 0.1, 0.05 if subcycling else 0.025)
         return simulation
 
     whole = case("whole").run(stop_time=0.1)
