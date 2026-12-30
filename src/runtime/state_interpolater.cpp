@@ -34,12 +34,19 @@ void add_carried(amrex::FArrayBox &state, amrex::Box const &region,
 } // namespace
 
 StateInterpolater::StateInterpolater(
-    std::vector<InterpolationReference> references)
-    : references_(std::move(references)) {
+    int state_components, std::vector<InterpolationReference> references)
+    : state_components_(state_components), references_(std::move(references)) {
+  if (state_components_ < 0) {
+    amrex::Abort("invalid state interpolation component count");
+  }
   std::set<int> targets;
   for (auto const &reference : references_) {
     if (reference.target < 0 || reference.carrier_offset < 0 ||
-        reference.coefficients.empty()) {
+        reference.coefficients.empty() ||
+        reference.target >= state_components_ ||
+        reference.carrier_offset +
+                static_cast<int>(reference.coefficients.size()) >
+            state_components_) {
       amrex::Abort("invalid state interpolation reference");
     }
     if (!targets.insert(reference.target).second) {
@@ -83,14 +90,8 @@ void StateInterpolater::interp(
                                    bcr, actual_comp, actual_state, runon);
     return;
   }
-  for (auto const &reference : references_) {
-    if (crse_comp != 0 || fine_comp != 0 || reference.target < 0 ||
-        reference.carrier_offset < 0 || reference.target >= ncomp ||
-        reference.carrier_offset +
-                static_cast<int>(reference.coefficients.size()) >
-            ncomp) {
-      amrex::Abort("state interpolation requires the whole state bundle");
-    }
+  if (crse_comp != 0 || fine_comp != 0 || ncomp != state_components_) {
+    amrex::Abort("state interpolation requires the whole state bundle");
   }
   amrex::FArrayBox reduced(crse.box(), ncomp, amrex::The_Async_Arena());
   auto const source = crse.const_array();
