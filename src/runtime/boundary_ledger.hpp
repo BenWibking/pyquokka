@@ -41,6 +41,9 @@ public:
   // Sides are 0 (lower) and 1 (upper). Requires a commit() since accumulate().
   [[nodiscard]] amrex::Real outflow(int component, int axis, int side) const;
 
+  // Total number of component x axis x side slots (safe before commit()).
+  [[nodiscard]] std::size_t size() const noexcept { return totals_.size(); }
+
   // All totals, with side varying fastest, then axis, then component.
   [[nodiscard]] std::vector<amrex::Real> const &totals() const;
   void restore(std::vector<amrex::Real> totals);

@@ -103,7 +103,7 @@ RunSession::restore(std::filesystem::path const &checkpoint) try {
   }
 
   if (record.boundary_outflow.size() !=
-      hierarchy_.boundary_ledger().totals().size()) {
+      hierarchy_.boundary_ledger().size()) {
     amrex::Abort("checkpoint boundary outflow does not match the state; field "
                  "data were not read");
   }

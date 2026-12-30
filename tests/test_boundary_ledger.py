@@ -238,7 +238,7 @@ def test_ledger_survives_a_restart(tmp_path: Path) -> None:
 
 def test_boundary_outflow_named_api_and_family_members(tmp_path: Path) -> None:
     """ADR 0008 / ADR 0009: named axis/side/member access and read-only arrays."""
-    from .test_boundaries import THREE_MATERIALS
+    from .test_boundaries import ONE_GAS, THREE_MATERIALS
 
     cells = (16,) * DIMENSION
     simulation = build(
@@ -255,7 +255,8 @@ def test_boundary_outflow_named_api_and_family_members(tmp_path: Path) -> None:
     assert isinstance(energy.total, float)
     assert isinstance(energy.side("x", "upper"), float)
     assert energy.side("x", "lower") == 0.0
-    assert energy.axis("x") == (energy.side("x", "lower"), energy.side("x", "upper"))
+    assert energy.axis("x").lower == energy.side("x", "lower")
+    assert energy.axis("x").upper == energy.side("x", "upper")
     assert not energy.array.flags.writeable
     with pytest.raises(ValueError, match="only available for family"):
         energy.member("gas")
@@ -263,6 +264,10 @@ def test_boundary_outflow_named_api_and_family_members(tmp_path: Path) -> None:
         energy.side("z", "upper")
     with pytest.raises(ValueError, match="side must be"):
         energy.side("x", "left")
+    with pytest.raises(TypeError, match="axis must be"):
+        energy.side(0, "upper")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="side must be"):
+        energy.side("x", 1)  # type: ignore[arg-type]
 
     momentum = result.boundary_outflow[simulation.momentum]
     wall_impulse = momentum.side("x", "lower")
@@ -270,6 +275,9 @@ def test_boundary_outflow_named_api_and_family_members(tmp_path: Path) -> None:
     assert not wall_impulse.flags.writeable
     assert wall_impulse[0] < 0.0
     assert wall_impulse[1] == 0.0
+    assert np.array_equal(momentum.axis("x").lower, wall_impulse)
+    assert np.array_equal(momentum.axis("x").upper, momentum.side("x", "upper"))
+    assert not momentum.axis("x").lower.flags.writeable
 
     masses = result.boundary_outflow[simulation.mass]
     assert masses.member_names == ("gas", "water", "ice")
@@ -283,6 +291,25 @@ def test_boundary_outflow_named_api_and_family_members(tmp_path: Path) -> None:
     )
     with pytest.raises(KeyError):
         masses.member("unknown")
+
+    # N = 1 Field Family keeps shape (1,) on total/side/axis and float on member().
+    single = build(
+        tmp_path / "single",
+        ONE_GAS,
+        random_flow(7, cells),
+        cells=cells,
+        boundaries=[(WALL, OUTFLOW)] * DIMENSION,
+        spacing=1.0 / 16,
+    )
+    single_result = single.run(stop_time=0.05)
+    single_masses = single_result.boundary_outflow[single.mass]
+    assert len(single_masses.member_names) == 1
+    assert isinstance(single_masses.total, np.ndarray) and single_masses.total.shape == (1,)
+    assert not single_masses.total.flags.writeable
+    assert isinstance(single_masses.side("x", "upper"), np.ndarray)
+    assert single_masses.side("x", "upper").shape == (1,)
+    member_name = single_masses.member_names[0]
+    assert isinstance(single_masses.member(member_name).total, float)
 
 
 def test_verify_checkpoint_rejects_wrong_boundary_outflow_length(
@@ -311,6 +338,14 @@ def test_verify_checkpoint_rejects_wrong_boundary_outflow_length(
     outflow_file = checkpoint / "BoundaryOutflow.json"
     outflow_file.write_text(json.dumps([0.0]), encoding="utf-8")
     with pytest.raises(CheckpointMismatchError, match="boundary outflow size mismatch"):
+        qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
+
+    outflow_file.write_text(json.dumps(["bad"] * (5 * 2 * DIMENSION)), encoding="utf-8")
+    with pytest.raises(CheckpointMismatchError):
+        qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
+
+    outflow_file.unlink()
+    with pytest.raises(CheckpointMismatchError):
         qk.verify_checkpoint(checkpoint, simulation=simulation, compiled=compiled)
 
 

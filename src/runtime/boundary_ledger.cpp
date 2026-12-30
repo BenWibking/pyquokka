@@ -25,10 +25,15 @@ std::size_t slot(int component, int axis, int side) {
 
 } // namespace
 
-BoundaryLedger::BoundaryLedger(int components)
-    : components_(components),
-      pending_(static_cast<std::size_t>(components * sides_per_component), 0.0),
-      totals_(pending_.size(), 0.0) {}
+BoundaryLedger::BoundaryLedger(int components) {
+  if (components < 0) {
+    amrex::Abort("boundary ledger component count cannot be negative");
+  }
+  components_ = components;
+  pending_.assign(static_cast<std::size_t>(components) * sides_per_component,
+                  0.0);
+  totals_.assign(pending_.size(), 0.0);
+}
 
 void BoundaryLedger::accumulate(
     amrex::Array<amrex::MultiFab const *, AMREX_SPACEDIM> const &fluxes,
@@ -53,6 +58,10 @@ void BoundaryLedger::accumulate(
   for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
     if (geometry.isPeriodic(axis)) {
       continue;
+    }
+    if (fluxes[axis] == nullptr || fluxes[axis]->nComp() != components_) {
+      amrex::Abort("boundary ledger requires valid face fluxes for all "
+                   "components");
     }
     amrex::Real area = 1.0;
     for (int other = 0; other < AMREX_SPACEDIM; ++other) {
@@ -104,6 +113,10 @@ void BoundaryLedger::accumulate(
 
 void BoundaryLedger::commit() {
   if (!pending_any_) {
+    return;
+  }
+  if (pending_.empty()) {
+    pending_any_ = false;
     return;
   }
   amrex::ParallelDescriptor::ReduceRealSum(pending_.data(),
