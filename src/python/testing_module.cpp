@@ -11,6 +11,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <pyquokka/hydro/constant_gravity.hpp>
 #include <pyquokka/hydro/hllc_flux.hpp>
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
 #include <pyquokka/hydro/llf_flux.hpp>
@@ -547,6 +548,51 @@ nb::dict read_plotfile(std::string const &path) {
   return result;
 }
 
+// Batched constant-gravity split-source rate:
+//   density:      (N,)
+//   momentum:     (N, 3)
+//   acceleration: (N, 3)
+//   dt:           (N,)
+// Returns (N, 4) with columns (dp_x/dt, dp_y/dt, dp_z/dt, dE/dt).
+OutputRealArray constant_gravity_rate(InputRealArray const &density,
+                                      InputRealArray const &momentum,
+                                      InputRealArray const &acceleration,
+                                      InputRealArray const &dt) {
+  if (density.ndim() != 1 || dt.ndim() != 1 || momentum.ndim() != 2 ||
+      momentum.shape(1) != 3 || acceleration.ndim() != 2 ||
+      acceleration.shape(1) != 3) {
+    throw std::invalid_argument(
+        "expected shapes density(N,), momentum(N,3), acceleration(N,3), dt(N,)");
+  }
+  auto const count = density.shape(0);
+  if (momentum.shape(0) != count || acceleration.shape(0) != count ||
+      dt.shape(0) != count) {
+    throw std::invalid_argument("gravity batch inputs differ in length");
+  }
+  auto *data = new amrex::Real[count * 4];
+  nb::capsule owner(data, [](void *ptr) noexcept {
+    delete[] static_cast<amrex::Real *>(ptr);
+  });
+  std::size_t const shape[2] = {count, 4};
+  auto const *rho = density.data();
+  auto const *mom = momentum.data();
+  auto const *acc = acceleration.data();
+  auto const *step = dt.data();
+  for (std::size_t n = 0; n < count; ++n) {
+    amrex::GpuArray<amrex::Real, 3> const p{mom[3 * n + 0], mom[3 * n + 1],
+                                            mom[3 * n + 2]};
+    amrex::GpuArray<amrex::Real, 3> const g{acc[3 * n + 0], acc[3 * n + 1],
+                                            acc[3 * n + 2]};
+    auto const rate =
+        pyquokka::hydro::constant_gravity_rate(rho[n], p, g, step[n]);
+    data[4 * n + 0] = rate.momentum[0];
+    data[4 * n + 1] = rate.momentum[1];
+    data[4 * n + 2] = rate.momentum[2];
+    data[4 * n + 3] = rate.total_energy;
+  }
+  return OutputRealArray(data, 2, shape, owner);
+}
+
 } // namespace
 
 NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
@@ -575,6 +621,9 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
              nb::arg("normal"), nb::arg("solver"));
   module.def("hllc_wave_fan", &hllc_wave_fan, nb::arg("left"), nb::arg("right"),
              nb::arg("left_eos"), nb::arg("right_eos"), nb::arg("normal"));
+  module.def("constant_gravity_rate", &constant_gravity_rate,
+             nb::arg("density"), nb::arg("momentum"), nb::arg("acceleration"),
+             nb::arg("dt"));
   module.def("initialize_amrex_with_exceptions",
              &initialize_amrex_with_exceptions);
   module.def("read_plotfile", &read_plotfile, nb::arg("path"));
