@@ -52,8 +52,8 @@ fills those ghost cells and limits the fluxes; operators do not.
 The running amount of each state component that has left the domain through each
 side, from the fluxes the stage updates applied. It is part of the checkpointed
 state.
-_Avoid_: conservation ledger, which means the gas-particle exchange record of
-ADR 0016
+_Avoid_: conservation ledger, which means the proposed gas-particle exchange
+record (`docs/stronger-physics-contracts-design.md`)
 
 **Spatial Vector**:
 A Field whose three components are the x, y and z parts of a vector, declared
