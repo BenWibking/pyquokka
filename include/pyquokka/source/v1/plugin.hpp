@@ -292,6 +292,10 @@ struct FamilyReadBinding {
 
   explicit FamilyReadBinding(Field f) : field(std::move(f)) {
     require_family(field, Tag::name);
+    if (field.components() != QuantityT::components) {
+      throw std::invalid_argument(
+          "typed family read field component count mismatch: " + field.id());
+    }
   }
 };
 
@@ -337,6 +341,10 @@ template <typename QuantityT, typename Tag> struct FamilyFluxBinding {
 
   explicit FamilyFluxBinding(Field f) : field(std::move(f)) {
     require_family(field, Tag::name);
+    if (field.components() != QuantityT::components) {
+      throw std::invalid_argument(
+          "typed family flux field component count mismatch: " + field.id());
+    }
   }
 };
 

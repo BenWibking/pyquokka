@@ -47,8 +47,8 @@ struct ReadStencilContract {
 
 // A Field that a Task binds as a family, its family tag name, and expected
 // per-member component count (Q::components). `resource` identifies the bound
-// access (e.g., field ID for reads, "flux:<id>" for fluxes); empty matches any
-// access in hand-built contracts.
+// access (e.g., field ID for reads, "flux:<id>" for fluxes) and must be
+// non-empty and match `field`.
 struct FamilyUseContract {
   std::string field;
   std::string family;
@@ -134,7 +134,7 @@ struct ParameterPolicy {
   std::string kind;
   Value default_value;
   std::optional<std::string> mutable_at;
-  // Family with one value per member in this real_vector; empty otherwise.
+  // Family with one value per member in this family_real parameter; empty otherwise.
   std::string family;
 };
 
