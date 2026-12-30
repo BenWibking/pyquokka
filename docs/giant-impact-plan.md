@@ -2,8 +2,8 @@
 
 Each slice lands one gap with the physics that needs it, and ends in a runnable test. One numerical change per PR, each with property tests and an independent accuracy check. "Stage N" means the stages in Quokka's `giant_impact_plan.md`. New ADRs start at 0015, numbered in merge order; drafts #46 and #47 also claim 0015 and 0016.
 
-## Written (status on 2026-12-30)
-Slice 0 is on `main`. Slices 1-4 are in open PRs that merge in this order: #50, #49, #51, #52, #55. They await numerical review by a domain expert.
+## Done (status on 2026-12-30)
+Slices 0-4 are on `main`. ADRs 0010-0014 merged with the status "Proposed for maintainer review"; whether to accept them is an open decision below.
 
 0. **Typed scratch and Field families.** Merged: #44 (ADRs 0007, 0008) and #45 (ADR 0009). Also merged: #56 (subnormal numbers broke checkpoints on macOS) and #57 (test output filled the disk).
 1. **One material.** Now the N = 1 case of slice 2. #48 is closed.
@@ -13,8 +13,6 @@ Slice 0 is on `main`. Slices 1-4 are in open PRs that merge in this order: #50, 
    - *Boundaries (#51, ADR 0012):* outflow and reflecting. Outflow blocks inflow exactly.
    - *Boundary Ledger (#52, ADR 0013):* totals leaving through each side. This will measure escaped mass in the collision. It does not record gravity.
 4. **Hydrostatic column.** #55 (ADR 0014, amends ADR 0001). Gravity acts as half a kick before the stages and half after, each with the exact change in kinetic energy. Second order across refinement edges; not well balanced.
-
-**Before slice 5:** find out why the container image build fails on #51.
 
 ## To do
 5. **Same tests without subcycling.** *Gap: synchronized AMR schedule.* All levels share one timestep, and all levels are kicked together, as in Quokka. Done when the tests of slices 2-4 pass under both schedules.
@@ -32,18 +30,18 @@ Slice 0 is on `main`. Slices 1-4 are in open PRs that merge in this order: #50, 
 12. **50 km runs and timing.** *Gap: GPU backend.* Measure CPU cost in slice 11 before committing. (Stage 10)
 
 ## Order
-- Slice 5 is next: 6 and 8 need it. Slice 6 should follow it directly. Slice 7 can run in parallel with either.
+- Slice 5 is next, on a new branch from `main`: 6 and 8 need it. Slice 6 should follow it directly. Slice 7 can run in parallel with either.
 - 3D comes late on purpose: every gap except isolated gravity can be proven in 1D/2D, where tests are cheap.
 - THINC interface sharpening is optional. Decide after slice 9, from measured interface diffusion.
 
 ## Open decisions
+- **ADRs 0010-0014:** accept them now that their code is on `main`? ADR 0014 also amends the accepted ADR 0001.
 - **3D and GPU:** `AGENTS.md` defers both. Slice 9 needs the 3D deferral lifted; GPU can wait until slice 12.
 - **Retry scope:** the suggestion is to reject the whole synchronized step, not one level at a time: simpler, and all this problem needs.
 - **Self-gravity timing:** the suggestion is one solve per step. Kicks leave density unchanged, but reflux and regridding do not, so slice 8 must check that it is enough.
 - **Needed from the benchmark's authors:** confirmation that the benchmark used the same tables as GIZMO's test suite, and its initial conditions. Without them the result is only a Figure 17 analogue.
 
 ## Risks
-- The open stack is five PRs deep. Each new slice on top makes review and rebasing harder.
 - Forced thermal equilibrium in mixed cells may heat contacts between real materials. If slice 7 shows this, stop and evolve volume fractions instead.
 - HLLC can grow carbuncles where strong shocks follow the grid in 2D and 3D. Nothing detects them yet.
 - Every slice changes the build identity, so checkpoints do not survive between slices. They also cannot be restarted with different materials.
