@@ -84,6 +84,8 @@ private:
     std::unique_ptr<amrex::MultiFab> source_scratch;
     // The step's start state before split sources changed it.
     std::unique_ptr<amrex::MultiFab> unsplit_start;
+    // Time-interpolated coarse state shifted to match a fine level's split phase.
+    std::unique_ptr<amrex::MultiFab> shifted_coarse;
   };
 
   LevelScratch &scratch_for_level(int level, AmrHierarchy const &hierarchy);

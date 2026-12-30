@@ -145,6 +145,7 @@ StepExecutor::scratch_for_level(int level, AmrHierarchy const &hierarchy) {
         std::make_unique<amrex::MultiFab>(face_boxes, entry.dmap, components, 0);
   }
   entry.unsplit_start.reset();
+  entry.shifted_coarse.reset();
   entry.source =
       std::make_unique<amrex::MultiFab>(entry.boxes, entry.dmap, components, 0);
   entry.source_scratch =
@@ -255,7 +256,11 @@ std::uint64_t StepExecutor::execute_coarse_step(
     // them. Bring the coarse data there first; otherwise ghosts differ from the
     // cells beside them by that much source, an error of first order.
     auto &scratch = scratch_for_level(coarse_level, hierarchy);
-    amrex::MultiFab coarse(scratch.boxes, scratch.dmap, scratch.components, 0);
+    if (scratch.shifted_coarse == nullptr) {
+      scratch.shifted_coarse = std::make_unique<amrex::MultiFab>(
+          scratch.boxes, scratch.dmap, scratch.components, 0);
+    }
+    auto &coarse = *scratch.shifted_coarse;
     // Written as AMReX's own interpolation is, so that a source of zero leaves
     // every bit of the result alone.
     if (interp_time == coarse_time) {
@@ -275,7 +280,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
     // backward shifts (ahead < 0, inverting End = S_0(+h) o S_1(+h) via
     // (S_0 o S_1)^{-1} = S_1(-h) o S_0(-h)) apply sources in forward order.
     apply_split_sources(*split.invocations,
-                        {coarse_level, fill_time, ahead, false}, coarse,
+                        {coarse_level, interp_time, ahead, false}, coarse,
                         *scratch.source_scratch, scratch.flux_scratch, hierarchy,
                         level_steps.at(coarse_index), parameters);
     fill(coarse, interp_time, coarse, interp_time);
@@ -516,8 +521,15 @@ std::uint64_t StepExecutor::execute_coarse_step(
       if (!node.dt_scale || !node.time_offset) {
         amrex::Abort("split-source node has no bound time or timestep");
       }
+      if (*node.time_offset != 0.0 && *node.time_offset != 1.0) {
+        amrex::Abort(
+            "split-source node must occur at the start or end of a step");
+      }
       auto const level_index = static_cast<std::size_t>(node.level);
       bool const at_end = *node.time_offset == 1.0;
+      if (at_end && split_progress[level_index].invocations == nullptr) {
+        amrex::Abort("final split sources have no matching start split sources");
+      }
       if (at_end && pending_dt[level_index] <= 0.0) {
         amrex::Abort("final split sources precede completed advance");
       }

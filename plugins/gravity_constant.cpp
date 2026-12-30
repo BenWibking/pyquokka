@@ -164,8 +164,10 @@ int evaluate_rhs(TaskContext const &context, ParameterLookup const &lookup,
 //
 // The energy treatment follows Quokka's applyPoissonGravityAtLevel
 // (src/QuokkaSimulation.hpp at 70e72a0a2; MIT License, copyright 2020 Benjamin
-// Wibking). Quokka applies one full kick after the hydro step; two halves make
-// the split second order in time.
+// Wibking). Omissions and differences: the Poisson self-gravity solve is not
+// ported; Quokka applies one full kick across all levels after the coarse
+// hydro step, whereas PyQuokka applies two halves on each level's own step so
+// the split is second order in time.
 //
 // Guarantees
 // - Masses are untouched, and internal energy is unchanged to roundoff however
