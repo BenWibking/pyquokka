@@ -434,7 +434,8 @@
                   python -m pytest -q --dimension 2 tests/test_components.py
                   python -m pytest -q --dimension 2 tests/test_hydro.py tests/test_hydro_properties.py tests/test_runtime_properties.py \
                     tests/test_material_properties.py \
-                    tests/test_mixture_hydro.py tests/test_mixture_properties.py
+                    tests/test_mixture_hydro.py tests/test_mixture_properties.py \
+                    tests/test_boundaries.py
                 ''}
                 runHook postCheck
               '';
