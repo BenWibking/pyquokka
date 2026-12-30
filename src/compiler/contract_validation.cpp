@@ -684,17 +684,6 @@ void plan_boundaries(std::vector<StorageBinding> &storage,
     auto const &field = contracts.fields.at(item.semantic_type_id);
     int const per_member_components =
         field.family.empty() ? field.components : field.member_components;
-    if (field.spatial_vector && !field.family.empty()) {
-      throw ContractFailure(
-          "field " + item.semantic_type_id +
-          " cannot be both a family and a spatial_vector with physical "
-          "boundaries");
-    }
-    if (field.spatial_vector && per_member_components != 3) {
-      throw ContractFailure("spatial_vector field " + item.semantic_type_id +
-                            " must have 3 components, got " +
-                            std::to_string(per_member_components));
-    }
     if (per_member_components > 1 && !field.spatial_vector) {
       throw ContractFailure("field " + item.semantic_type_id +
                             " has several components but is neither a "

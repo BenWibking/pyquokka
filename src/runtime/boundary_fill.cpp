@@ -135,16 +135,32 @@ void PhysicalBoundary::operator()(amrex::MultiFab &state, int first_component,
     amrex::Abort("an outflow boundary requires a momentum");
   }
 
+  amrex::Box const domain = geometry_.Domain();
   RegionPhases phases;
   for (amrex::MFIter iterator(state); iterator.isValid(); ++iterator) {
-    append_regions(state.array(iterator),
-                   amrex::grow(iterator.validbox(), ghosts), geometry_, phases);
+    amrex::Box const grown = amrex::grow(iterator.validbox(), ghosts);
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      if (periodic[axis]) {
+        continue;
+      }
+      int const lo_protrusion = domain.smallEnd(axis) - grown.smallEnd(axis);
+      int const hi_protrusion = grown.bigEnd(axis) - domain.bigEnd(axis);
+      if (lo_protrusion > domain.length(axis) ||
+          hi_protrusion > domain.length(axis)) {
+        amrex::Abort(
+            "physical boundary fill requires at least as many cells as ghosts");
+      }
+    }
+    append_regions(state.array(iterator), grown, geometry_, phases);
   }
   // The axis along which each component points, or -1.
   amrex::Vector<int> vector_axis(components, -1);
   for (int const first : rules_.vectors) {
+    if (first < 0 || first + AMREX_SPACEDIM > components) {
+      amrex::Abort("physical boundary vector slice is out of range");
+    }
     for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-      vector_axis.at(static_cast<std::size_t>(first + axis)) = axis;
+      vector_axis[static_cast<std::size_t>(first + axis)] = axis;
     }
   }
   // Freed after the kernels below have finished.
@@ -157,7 +173,6 @@ void PhysicalBoundary::operator()(amrex::MultiFab &state, int first_component,
                         vector_axis.end(), device_axes.begin());
   auto const *conditions = device_conditions.data();
   auto const *axes = device_axes.data();
-  amrex::Box const domain = geometry_.Domain();
   // A corner reads ghost cells beyond one face, so phases run in order.
   for (auto const &regions : phases) {
     if (regions.empty()) {
@@ -219,8 +234,9 @@ void PhysicalBoundary::limit_fluxes(
     if (geometry_.isPeriodic(axis)) {
       continue;
     }
-    if (fluxes[axis] == nullptr) {
-      amrex::Abort("boundary flux limit requires non-null face fluxes");
+    if (fluxes[axis] == nullptr || fluxes[axis]->nComp() != components) {
+      amrex::Abort("boundary flux limit requires valid face fluxes for all "
+                   "components");
     }
     auto const &condition = rules_.conditions.front();
     bool const lo_outflow = condition.lo(axis) == amrex::BCType::foextrap;
@@ -250,13 +266,19 @@ void PhysicalBoundary::limit_fluxes(
   auto const count = static_cast<std::size_t>(components);
   amrex::Vector<int> vector_axis(count, -1);
   for (int const first : rules_.vectors) {
+    if (first < 0 || first + AMREX_SPACEDIM > components) {
+      amrex::Abort("boundary flux limit vector slice is out of range");
+    }
     for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
-      vector_axis.at(static_cast<std::size_t>(first + axis)) = axis;
+      vector_axis[static_cast<std::size_t>(first + axis)] = axis;
     }
   }
   amrex::Vector<int> is_mass(count, 0);
   for (int const component : rules_.masses) {
-    is_mass.at(static_cast<std::size_t>(component)) = 1;
+    if (component < 0 || component >= components) {
+      amrex::Abort("boundary flux limit mass component is out of range");
+    }
+    is_mass[static_cast<std::size_t>(component)] = 1;
   }
   // Freed after the kernel below has finished.
   amrex::Gpu::DeviceVector<int> device_axes(count);

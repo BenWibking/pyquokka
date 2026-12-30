@@ -453,6 +453,18 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
                    [](pyquokka::compiler::StorageBinding const &value) {
                      return vector_to_tuple(value.ghost_axes);
                    })
+      .def_ro("interpolation_carrier",
+              &pyquokka::compiler::StorageBinding::interpolation_carrier)
+      .def_prop_ro("interpolation_coefficients",
+                   [](pyquokka::compiler::StorageBinding const &value) {
+                     return vector_to_tuple(value.interpolation_coefficients);
+                   })
+      .def_ro("reflects_as_vector",
+              &pyquokka::compiler::StorageBinding::reflects_as_vector)
+      .def_ro("decides_outflow",
+              &pyquokka::compiler::StorageBinding::decides_outflow)
+      .def_ro("blocks_inflow",
+              &pyquokka::compiler::StorageBinding::blocks_inflow)
       .def_ro("reason", &pyquokka::compiler::StorageBinding::reason)
       .def("canonical", [](pyquokka::compiler::StorageBinding const &value) {
         return value_to_python(value.canonical());
@@ -482,7 +494,18 @@ NB_MODULE(PYQUOKKA_MODULE_NAME, module) {
       .def_ro("regrid_interval",
               &pyquokka::compiler::MeshConfiguration::regrid_interval)
       .def_ro("subcycling", &pyquokka::compiler::MeshConfiguration::subcycling)
-      .def_ro("periodic", &pyquokka::compiler::MeshConfiguration::periodic);
+      .def_ro("periodic", &pyquokka::compiler::MeshConfiguration::periodic)
+      .def_prop_ro("boundaries",
+                   [](pyquokka::compiler::MeshConfiguration const &value) {
+                     nb::list result;
+                     for (auto const &[lower_kind, upper_kind] :
+                          value.boundaries) {
+                       result.append(nb::make_tuple(
+                           pyquokka::compiler::boundary_kind_name(lower_kind),
+                           pyquokka::compiler::boundary_kind_name(upper_kind)));
+                     }
+                     return nb::tuple(result);
+                   });
   nb::class_<pyquokka::compiler::RuntimeParameterBinding>(
       module, "RuntimeParameterBinding")
       .def_ro("instance_id",

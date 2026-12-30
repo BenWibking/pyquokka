@@ -557,7 +557,7 @@ def test_boundaries_must_match_periodicity(tmp_path: Path, periodic, pair, messa
 
 
 def test_plan_records_boundaries_only_when_there_are_some(tmp_path: Path) -> None:
-    def plan(boundaries):
+    def compiled_plan(boundaries):
         return build(
             tmp_path,
             EULER,
@@ -565,11 +565,16 @@ def test_plan_records_boundaries_only_when_there_are_some(tmp_path: Path) -> Non
             cells=(16,) * DIMENSION,
             boundaries=boundaries,
             spacing=1.0 / 16,
-        ).compile().execution_plan.canonical()
+        ).compile().execution_plan
+
+    def plan(boundaries):
+        return compiled_plan(boundaries).canonical()
 
     rest = [None] * (DIMENSION - 1)
-    wall = plan([(OUTFLOW, WALL)] + rest)
+    wall_plan = compiled_plan([(OUTFLOW, WALL)] + rest)
+    wall = wall_plan.canonical()
     assert wall["mesh"]["boundaries"][0] == ["outflow", "reflecting"]
+    assert wall_plan.mesh.boundaries[0] == ("outflow", "reflecting")
     momentum = ["org.pyquokka.hydro.momentum_density.cell_average@1"]
 
     def marked(canonical, key):
@@ -578,9 +583,16 @@ def test_plan_records_boundaries_only_when_there_are_some(tmp_path: Path) -> Non
     assert marked(wall, "reflects_as_vector") == momentum
     assert marked(wall, "decides_outflow") == momentum
     assert marked(wall, "blocks_inflow") == ["org.pyquokka.hydro.mass_density.cell_average@1"]
+    assert [s.semantic_type_id for s in wall_plan.storage if s.reflects_as_vector] == momentum
+    assert [s.semantic_type_id for s in wall_plan.storage if s.decides_outflow] == momentum
+    assert [s.semantic_type_id for s in wall_plan.storage if s.blocks_inflow] == [
+        "org.pyquokka.hydro.mass_density.cell_average@1"
+    ]
     assert marked(plan([(WALL, WALL)] + rest), "decides_outflow") == []
-    periodic = plan([None] + rest)
+    periodic_plan = compiled_plan([None] + rest)
+    periodic = periodic_plan.canonical()
     assert "boundaries" not in periodic["mesh"]
+    assert periodic_plan.mesh.boundaries == ()
     assert marked(periodic, "reflects_as_vector") == []
 
 
@@ -627,6 +639,14 @@ def test_domain_rejects_empty_and_non_sequence_boundaries() -> None:
             upper=(1.0,) * DIMENSION,
             periodic=(True,) * DIMENSION,
             boundaries=(),
+        ).validate(DIMENSION)
+    with pytest.raises(ValueError, match="does not match dimension"):
+        qk.Domain(
+            cells=(16,) * DIMENSION,
+            lower=(0.0,) * DIMENSION,
+            upper=(1.0,) * DIMENSION,
+            periodic=(True,) * DIMENSION,
+            boundaries=42,  # type: ignore[arg-type]
         ).validate(DIMENSION)
     with pytest.raises(ValueError, match="needs a \\(lower, upper\\) pair"):
         qk.Domain(

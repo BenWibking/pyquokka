@@ -59,7 +59,8 @@ which component of a Field a wall flips.
 - Outflow needs a momentum, so scalar advection cannot use it.
 - Zeroing fluxes at a wall assumes no transport through it. Viscous stress or heat
   conduction at a wall would need a rule of its own.
-- `limit_fluxes` preserves `NaN` fluxes instead of masking them with `0.0`.
+- `limit_fluxes` preserves non-finite (`NaN` and `±Inf`) fluxes instead of
+  masking them with `0.0`.
   Clamping an inward mass flux on an open outflow face leaves energy and
   momentum fluxes untouched; this is consistent for TVD-limited PLM with
   zero-gradient ghosts (where consistent Riemann solvers already produce outward

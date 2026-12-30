@@ -1000,6 +1000,98 @@ void test_boundary_fluxes_are_exact() {
       }
     }
   }
+
+  // Direct C++ caller guards: protruding validbox with ghosts==0 (as in AMReX's
+  // mf_crse_patch) must still check protrusion against domain length, and
+  // out-of-range vector/mass indices or flux component counts must abort.
+  if (amrex::ParallelDescriptor::NProcs() == 1) {
+    using pyquokka::runtime::FatalError;
+    using pyquokka::runtime::FatalErrorPolicy;
+    pyquokka::runtime::RuntimeEnvironment raising(
+        32, false, FatalErrorPolicy::RaiseWhenSerial);
+    auto expect_abort = [](auto &&fn, std::string_view expected) {
+      bool caught = false;
+      try {
+        fn();
+      } catch (FatalError const &error) {
+        caught = std::string(error.what()).find(expected) != std::string::npos;
+      }
+      assert(caught);
+    };
+    BoundaryKinds wall_kinds{};
+    wall_kinds.fill({amrex::BCType::reflect_even, amrex::BCType::reflect_even});
+    auto const conditions = vector_conditions(wall_kinds);
+
+    // 1-cell domain with a box protruding 2 cells beyond it and ghosts == 0.
+    amrex::Box const narrow_domain(amrex::IntVect(0), amrex::IntVect(0));
+    amrex::RealBox const bounds(AMREX_D_DECL(0.0, 0.0, 0.0),
+                                AMREX_D_DECL(1.0, 1.0, 1.0));
+    amrex::Geometry const narrow_geometry(narrow_domain, bounds, 0,
+                                          uniform_array<int>(0));
+    amrex::BoxArray const protruding(amrex::Box(amrex::IntVect(-2), amrex::IntVect(2)));
+    amrex::DistributionMapping const narrow_dmap(protruding);
+    amrex::MultiFab protruding_state(protruding, narrow_dmap, components, 0);
+    protruding_state.setVal(1.0);
+    expect_abort(
+        [&] {
+          pyquokka::runtime::PhysicalBoundary(
+              narrow_geometry, {conditions, {0}, 0, {mass}})
+              (protruding_state, 0, components, amrex::IntVect(0), 0.0, 0);
+        },
+        "at least as many cells as ghosts");
+
+    // Out-of-range vector slice in operator().
+    amrex::Box const guard_domain(amrex::IntVect(0), amrex::IntVect(5));
+    amrex::Geometry const guard_geometry(guard_domain, bounds, 0,
+                                         uniform_array<int>(0));
+    amrex::BoxArray const boxes(guard_domain);
+    amrex::DistributionMapping const dmap(boxes);
+    amrex::MultiFab state(boxes, dmap, components, 1);
+    state.setVal(1.0);
+    expect_abort(
+        [&] {
+          pyquokka::runtime::PhysicalBoundary(
+              guard_geometry, {conditions, {-1}, 0, {mass}})
+              (state, 0, components, amrex::IntVect(1), 0.0, 0);
+        },
+        "vector slice is out of range");
+
+    // Out-of-range vector/mass indices and wrong flux component count in limit_fluxes.
+    std::array<amrex::MultiFab, AMREX_SPACEDIM> flux_ok;
+    amrex::Array<amrex::MultiFab *, AMREX_SPACEDIM> fluxes{};
+    for (int axis = 0; axis < AMREX_SPACEDIM; ++axis) {
+      flux_ok[axis].define(
+          amrex::convert(boxes, amrex::IntVect::TheDimensionVector(axis)), dmap,
+          components, 0);
+      flux_ok[axis].setVal(1.0);
+      fluxes[axis] = &flux_ok[axis];
+    }
+    expect_abort(
+        [&] {
+          pyquokka::runtime::PhysicalBoundary(
+              guard_geometry, {conditions, {components}, 0, {mass}})
+              .limit_fluxes(state, fluxes);
+        },
+        "vector slice is out of range");
+    expect_abort(
+        [&] {
+          pyquokka::runtime::PhysicalBoundary(
+              guard_geometry, {conditions, {0}, 0, {-1}})
+              .limit_fluxes(state, fluxes);
+        },
+        "mass component is out of range");
+    amrex::MultiFab short_flux(
+        amrex::convert(boxes, amrex::IntVect::TheDimensionVector(0)), dmap,
+        components - 1, 0);
+    fluxes[0] = &short_flux;
+    expect_abort(
+        [&] {
+          pyquokka::runtime::PhysicalBoundary(
+              guard_geometry, {conditions, {0}, 0, {mass}})
+              .limit_fluxes(state, fluxes);
+        },
+        "valid face fluxes for all components");
+  }
 }
 
 // New and moved fine levels beside walls and outflow boundaries: constant data
