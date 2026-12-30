@@ -4,6 +4,7 @@
 #include <AMReX_Gpu.H>
 
 #include <pyquokka/family.hpp>
+#include <pyquokka/hydro/constant_gravity.hpp>
 #include <pyquokka/hydro/material_mixture.hpp>
 #include <pyquokka/physics/hydro.hpp>
 #include <pyquokka/source/v1/plugin.hpp>
@@ -136,26 +137,20 @@ int evaluate_rhs(TaskContext const &context, ParameterLookup const &lookup,
                  Views const &views, GravitySources const &sources,
                  GravityParameters const &parameters) {
   auto const acceleration = checked_acceleration(lookup, parameters);
-  amrex::Real const half_dt = 0.5 * context.dt;
+  amrex::Real const dt = context.dt;
   auto const momentum_rate = sources.momentum;
   auto const energy_rate = sources.total_energy;
   pyquokka::for_each_cell(
       momentum_rate, [=] AMREX_GPU_DEVICE(LoopCell cell) noexcept {
         amrex::Real const density = views.total_density(cell);
         auto const momentum = views.momentum.at(cell).raw();
-        amrex::GpuArray<amrex::Real, 3> const force{
-            density * acceleration[0],
-            density * acceleration[1],
-            density * acceleration[2],
-        };
         // Work done at the mean of the old and new velocities, which is the
         // exact change in kinetic energy divided by dt.
-        amrex::Real const power =
-            acceleration[0] * (momentum[0] + half_dt * force[0]) +
-            acceleration[1] * (momentum[1] + half_dt * force[1]) +
-            acceleration[2] * (momentum[2] + half_dt * force[2]);
-        momentum_rate.store(cell, RateOf<Momentum>::from_raw(force));
-        energy_rate.store(cell, RateOf<TotalEnergy>::from_raw(power));
+        auto const rate = pyquokka::hydro::constant_gravity_rate(
+            density, momentum, acceleration, dt);
+        momentum_rate.store(cell, RateOf<Momentum>::from_raw(rate.momentum));
+        energy_rate.store(cell,
+                          RateOf<TotalEnergy>::from_raw(rate.total_energy));
       });
   amrex::Gpu::streamSynchronize();
   return 0;

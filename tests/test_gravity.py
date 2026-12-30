@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 import pyquokka as qk
 from pyquokka.errors import ContractError, FatalRuntimeError
@@ -517,3 +519,289 @@ def test_a_restarted_run_is_identical(tmp_path: Path, operator: Operator) -> Non
     resumed = case("resumed").run(stop_time=0.1, restart=whole.checkpoints[0])
     assert resumed.coarse_steps == whole.coarse_steps
     assert resumed.state == whole.state
+
+
+@pytest.mark.parametrize(
+    "operator", [EULER, THREE_MATERIALS], ids=["euler", "three_materials"]
+)
+def test_gravity_passes_contract_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator: Operator
+) -> None:
+    """PYQUOKKA_AUDIT_CONTRACTS=1 passes with gravity, walls, and AMR
+    (including fill_fine_state on an ngrow=0 coarse patch) and changes no bit."""
+    cells = (16,) * DIMENSION
+    flow = random_flow(7, cells)
+    acceleration = [-1.2, 0.7][:DIMENSION]
+    states = []
+    for audit in "01":
+        monkeypatch.setenv("PYQUOKKA_AUDIT_CONTRACTS", audit)
+        states.append(
+            final_state(
+                tmp_path / audit,
+                operator,
+                flow,
+                cells=cells,
+                boundaries=[(WALL, WALL)] * DIMENSION,
+                spacing=1.0 / 16,
+                stop_time=0.05,
+                tag=lambda x, *_: (x > 0.25) & (x < 0.75),
+                max_level=1,
+                acceleration=acceleration,
+            )
+        )
+    for level_a, level_b in zip(*states):
+        np.testing.assert_array_equal(level_a, level_b)
+
+
+# ---------------------------------------------------------------------------
+# Property-based tests (Hypothesis)
+# ---------------------------------------------------------------------------
+
+EPS = np.finfo(np.float64).eps
+
+
+def _log_uniform(draw, lo_exp: float, hi_exp: float) -> float:
+    return float(10.0 ** draw(st.floats(lo_exp, hi_exp)))
+
+
+def _unit_vec3(draw) -> np.ndarray:
+    vec = np.array(
+        [draw(st.floats(-1.0, 1.0)) for _ in range(3)], dtype=np.float64
+    )
+    norm = float(np.linalg.norm(vec))
+    if norm == 0.0:
+        return np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    return vec / norm
+
+
+@st.composite
+def gravity_pointwise_states(draw):
+    """Physically scaled (rho, p, E_int, g, dt) spanning many decades."""
+    rho = _log_uniform(draw, -10.0, 10.0)
+    sound_speed = _log_uniform(draw, -5.0, 5.0)
+    pressure = rho * sound_speed**2 / GAMMA
+    internal_energy = pressure / (GAMMA - 1.0)
+    mach = draw(
+        st.one_of(st.just(0.0), st.floats(-6.0, 2.0).map(lambda e: 10.0**e))
+    )
+    velocity = mach * sound_speed * _unit_vec3(draw)
+    momentum = rho * velocity
+    dt_sign = draw(st.sampled_from([-1.0, 1.0]))
+    dt = dt_sign * _log_uniform(draw, -8.0, 4.0)
+    kick_mach = draw(
+        st.one_of(st.just(0.0), st.floats(-8.0, 4.0).map(lambda e: 10.0**e))
+    )
+    acceleration = (kick_mach * sound_speed / abs(dt)) * _unit_vec3(draw)
+    return rho, momentum, internal_energy, acceleration, dt
+
+
+def _eval_rate(rho, momentum, acceleration, dt):
+    return testing.constant_gravity_rate(
+        np.asarray([rho], dtype=np.float64),
+        np.asarray([momentum], dtype=np.float64),
+        np.asarray([acceleration], dtype=np.float64),
+        np.asarray([dt], dtype=np.float64),
+    )[0]
+
+
+@settings(max_examples=200)
+@given(state=gravity_pointwise_states())
+def test_constant_gravity_rate_preserves_internal_energy_and_admissibility(
+    state,
+) -> None:
+    """Internal energy E - |p|^2 / (2 rho) is invariant to roundoff for both
+    positive and negative dt across decades of density, Mach, and |g dt|/c_s."""
+    rho, momentum, internal_energy, acceleration, dt = state
+    ke_before = 0.5 * float(np.dot(momentum, momentum)) / rho
+    total_energy = internal_energy + ke_before
+
+    rate = _eval_rate(rho, momentum, acceleration, dt)
+    dp_dt, dE_dt = rate[:3], float(rate[3])
+    assert np.all(np.isfinite(rate))
+
+    new_momentum = momentum + dt * dp_dt
+    new_total_energy = total_energy + dt * dE_dt
+    ke_after = 0.5 * float(np.dot(new_momentum, new_momentum)) / rho
+    new_internal_energy = new_total_energy - ke_after
+
+    energy_scale = max(total_energy, new_total_energy, ke_before, ke_after, internal_energy)
+    assert abs(new_internal_energy - internal_energy) <= 64.0 * EPS * energy_scale
+    if internal_energy >= 1.0e-12 * energy_scale:
+        assert new_internal_energy > 0.0
+
+
+@settings(max_examples=200)
+@given(state=gravity_pointwise_states())
+def test_constant_gravity_rate_is_reversible(state) -> None:
+    """Applying +dt followed by -dt recovers momentum and total energy to roundoff."""
+    rho, momentum, internal_energy, acceleration, dt = state
+    total_energy = internal_energy + 0.5 * float(np.dot(momentum, momentum)) / rho
+
+    fwd = _eval_rate(rho, momentum, acceleration, dt)
+    mid_momentum = momentum + dt * fwd[:3]
+    mid_energy = total_energy + dt * float(fwd[3])
+
+    bwd = _eval_rate(rho, mid_momentum, acceleration, -dt)
+    end_momentum = mid_momentum - dt * bwd[:3]
+    end_energy = mid_energy - dt * float(bwd[3])
+
+    mom_scale = max(
+        float(np.linalg.norm(momentum)),
+        float(np.linalg.norm(mid_momentum)),
+        float(np.linalg.norm(dt * fwd[:3])),
+        np.finfo(np.float64).tiny,
+    )
+    energy_scale = max(
+        abs(total_energy),
+        abs(mid_energy),
+        0.5 * float(np.dot(mid_momentum, mid_momentum)) / rho,
+        np.finfo(np.float64).tiny,
+    )
+    assert float(np.linalg.norm(end_momentum - momentum)) <= 32.0 * EPS * mom_scale
+    assert abs(end_energy - total_energy) <= 64.0 * EPS * energy_scale
+
+
+@settings(max_examples=200)
+@given(
+    state=gravity_pointwise_states(),
+    perm=st.permutations([0, 1, 2]),
+)
+def test_constant_gravity_rate_symmetries(state, perm) -> None:
+    """Sign-flip symmetry ((p, g) -> (-p, -g)) and 3D axis-permutation equivariance."""
+    rho, momentum, _, acceleration, dt = state
+    rate = _eval_rate(rho, momentum, acceleration, dt)
+
+    flipped = _eval_rate(rho, -momentum, -acceleration, dt)
+    np.testing.assert_array_equal(flipped[:3], -rate[:3])
+    assert flipped[3] == rate[3]
+
+    idx = list(perm)
+    permuted = _eval_rate(rho, momentum[idx], acceleration[idx], dt)
+    np.testing.assert_array_equal(permuted[:3], rate[:3][idx])
+    power_scale = float(
+        np.sum(np.abs(acceleration * (momentum + 0.5 * dt * rho * acceleration)))
+    ) + np.finfo(np.float64).tiny
+    assert abs(float(permuted[3]) - float(rate[3])) <= 8.0 * EPS * power_scale
+
+
+@settings(max_examples=150)
+@given(
+    state=gravity_pointwise_states(),
+    n_materials=st.integers(1, 6),
+    seed=st.integers(0, 2**32 - 1),
+)
+def test_constant_gravity_material_partition_invariance(
+    state, n_materials: int, seed: int
+) -> None:
+    """Partitioning total density across N materials (in any order) leaves the
+    constant-gravity momentum and energy rates unchanged to roundoff."""
+    rho, momentum, _, acceleration, dt = state
+    rng = np.random.default_rng(seed)
+    weights = 10.0 ** rng.uniform(-12.0, 0.0, n_materials)
+    if n_materials > 1 and seed % 3 == 0:
+        weights[0] = 0.0
+    partials = rho * (weights / weights.sum())
+    order = rng.permutation(n_materials)
+
+    base = _eval_rate(rho, momentum, acceleration, dt)
+    summed = _eval_rate(float(partials[order].sum()), momentum, acceleration, dt)
+    mom_scale = float(np.linalg.norm(base[:3])) + np.finfo(np.float64).tiny
+    power_scale = (
+        float(np.sum(np.abs(acceleration * (momentum + 0.5 * dt * rho * acceleration))))
+        + np.finfo(np.float64).tiny
+    )
+    assert float(np.linalg.norm(summed[:3] - base[:3])) <= 16.0 * EPS * mom_scale
+    assert abs(float(summed[3]) - float(base[3])) <= 16.0 * EPS * power_scale
+
+
+@settings(max_examples=8)
+@given(
+    rho_exp=st.floats(-3.0, 3.0),
+    p_exp=st.floats(-3.0, 3.0),
+    mach=st.floats(0.0, 4.0),
+    g_scale=st.floats(0.1, 10.0),
+    seed=st.integers(0, 2**32 - 1),
+)
+def test_gravity_free_fall_runtime_properties(
+    tmp_path_factory: pytest.TempPathFactory,
+    rho_exp: float,
+    p_exp: float,
+    mach: float,
+    g_scale: float,
+    seed: int,
+) -> None:
+    """End-to-end runtime property test: across scaled states, gravity:constant
+    and gravity:constant_material agree (material-partition invariance), preserve
+    internal energy to roundoff, and obey sign-flip symmetry ((v, g) -> (-v, -g))."""
+    rng = np.random.default_rng(seed)
+    cells = (8,) * DIMENSION
+    density = 10.0**rho_exp
+    pressure = 10.0**p_exp
+    sound = float(np.sqrt(GAMMA * pressure / density))
+    direction = rng.normal(size=3)
+    direction /= max(float(np.linalg.norm(direction)), 1.0e-12)
+    velocity = (mach * sound * direction).reshape((3,) + (1,) * DIMENSION)
+    g_dir = rng.normal(size=DIMENSION)
+    g_dir /= max(float(np.linalg.norm(g_dir)), 1.0e-12)
+    acceleration = (g_scale * sound * g_dir).tolist()
+
+    # Stop time keeps a few steps across arbitrary sound speed / gravity scales.
+    dx = 1.0 / 8
+    dt_hydro = 0.4 * dx / (mach * sound + sound)
+    dt_grav = float(np.sqrt(0.1 * dx / max(abs(a) for a in acceleration)))
+    stop_time = 2.5 * min(dt_hydro, dt_grav)
+
+    def run_case(name: str, operator: Operator, sign: float):
+        flow = Flow(
+            np.full(cells, density),
+            sign * velocity * np.ones((3,) + cells),
+            np.full(cells, pressure),
+        )
+        root = tmp_path_factory.mktemp(name)
+        result = build(
+            root,
+            operator,
+            lambda level: flow,
+            cells=cells,
+            boundaries=[None] * DIMENSION,
+            spacing=dx,
+            acceleration=[sign * a for a in acceleration],
+            plot_interval=1,
+        ).run(stop_time=stop_time)
+        (end,) = stack_components(testing.read_plotfile(str(result.plotfiles[-1])))
+        return end
+
+    weights = 10.0 ** rng.uniform(-3.0, 0.0, 3)
+    weights /= weights.sum()
+    three_ideal = Materials([GAMMA] * 3, [0.0] * 3, [0.0] * 3, [1.0] * 3)
+    partitioned = Operator(
+        "org.pyquokka.hydro.material:stiffened_gas",
+        three_ideal.as_parameters() | {"cfl": 0.4},
+        lambda flow: [w * flow.density for w in weights],
+        lambda flow: flow.pressure / (GAMMA - 1.0),
+    )
+
+    euler_pos = run_case("euler_pos", EULER, 1.0)
+    euler_neg = run_case("euler_neg", EULER, -1.0)
+    mix_pos = run_case("mix_pos", partitioned, 1.0)
+
+    # Sign-flip symmetry on gravity:constant.
+    e_scale = float(np.max(np.abs(euler_pos[-1]))) + np.finfo(np.float64).tiny
+    p_scale = float(np.max(np.abs(euler_pos[1:4]))) + density * sound
+    assert np.max(np.abs(euler_neg[0] - euler_pos[0])) <= 64.0 * EPS * density
+    assert np.max(np.abs(euler_neg[1:4] + euler_pos[1:4])) <= 256.0 * EPS * p_scale
+    assert np.max(np.abs(euler_neg[4] - euler_pos[4])) <= 256.0 * EPS * e_scale
+
+    # Material-partition invariance: total density, momentum, and energy match
+    # between gravity:constant (1 scalar density) and gravity:constant_material (3 materials).
+    mix_rho = mix_pos[:3].sum(axis=0)
+    mix_mom = mix_pos[3:6]
+    assert np.max(np.abs(mix_rho - euler_pos[0])) <= 256.0 * EPS * density
+    assert np.max(np.abs(mix_mom - euler_pos[1:4])) <= 256.0 * EPS * p_scale
+    assert np.max(np.abs(mix_pos[6] - euler_pos[4])) <= 256.0 * EPS * e_scale
+
+    # Internal energy invariance for gravity:constant.
+    ke_end = 0.5 * np.sum(euler_pos[1:4] ** 2, axis=0) / euler_pos[0]
+    e_int_end = euler_pos[4] - ke_end
+    e_int_exact = pressure / (GAMMA - 1.0)
+    assert np.max(np.abs(e_int_end - e_int_exact)) <= 512.0 * EPS * e_scale

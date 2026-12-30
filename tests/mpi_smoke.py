@@ -56,6 +56,62 @@ def check_boundary_ledger(root: Path, comm) -> None:
         raise RuntimeError("two-rank restart changed the boundary outflow")
 
 
+def check_gravity(root: Path, comm) -> None:
+    """Two-rank AMR gravity runs with walls and regridding conserve mass and restart cleanly."""
+    from tests.test_boundaries import EULER, THREE_MATERIALS, WALL, build, random_flow
+
+    def run_and_check(label: str, operator, *, check_mass_diag: bool) -> None:
+        def case(name: str):
+            region = [0.15]
+            simulation = build(
+                root / f"{label}-{name}",
+                operator,
+                random_flow(6, (64,)),
+                cells=(64,),
+                boundaries=[(WALL, WALL)],
+                spacing=1.0 / 64,
+                tag=lambda x, *_: (x > region[0]) & (x < region[0] + 0.3),
+                max_level=1,
+                regrid_interval=2,
+                acceleration=[-1.5],
+            )
+            if check_mass_diag:
+                simulation.add_diagnostic(
+                    "org.pyquokka.diagnostic:conserved_mass",
+                    field=simulation.mass,
+                    every=1,
+                )
+
+            @simulation.on_safe_point(qk.SafePoint.AFTER_COARSE_STEP)
+            def move_and_save(status):
+                region[0] = 0.15 + 0.04 * status.coarse_step
+                return [qk.RequestCheckpoint()] if status.coarse_step == 3 else []
+
+            return simulation
+
+        result = case("whole").run(stop_time=0.08)
+        if result.coarse_steps <= 3 or not result.checkpoints:
+            raise RuntimeError(f"gravity smoke {label} did not checkpoint: {result.coarse_steps}")
+        fingerprints = tuple(level.fingerprint for level in result.state.levels)
+        if len(set(comm.allgather(fingerprints))) != 1:
+            raise RuntimeError(f"MPI ranks diverged in gravity smoke {label}")
+        local_coarse = comm.allgather(result.state.coarse.local_cells)
+        if sum(local_coarse) != result.state.coarse.cells or any(
+            n == result.state.coarse.cells for n in local_coarse
+        ):
+            raise RuntimeError(f"gravity smoke {label} coarse grid not distributed: {local_coarse}")
+        if check_mass_diag:
+            last = result.diagnostics[-1]["values"]
+            if last["relative_mass_error"] > 1.0e-13:
+                raise RuntimeError(f"gravity smoke {label} mass drifted: {last}")
+        restarted = case("restarted").run(stop_time=0.08, restart=result.checkpoints[0])
+        if restarted.state != result.state:
+            raise RuntimeError(f"two-rank restart changed gravity smoke {label} state")
+
+    run_and_check("euler-gravity", EULER, check_mass_diag=True)
+    run_and_check("mixture-gravity", THREE_MATERIALS, check_mass_diag=False)
+
+
 def main() -> None:
     comm = MPI.COMM_WORLD
     root = comm.bcast(
@@ -111,6 +167,7 @@ def main() -> None:
     if max(drift) > 1.0e-13:
         raise RuntimeError(f"mixture energy drifted by {max(drift)}")
     check_boundary_ledger(Path(root), comm)
+    check_gravity(Path(root), comm)
     if comm.rank == 0:
         print(f"mixture state={'/'.join(map(str, mixture_fingerprints))}")
         print(

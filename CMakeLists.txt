@@ -89,6 +89,7 @@ pyquokka_add_source_plugin(SOURCE_INTERFACE 1 SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/integrator_ssprk2.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/plugins/diagnostic_conserved_mass.cpp"
   PROVENANCE_FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/constant_gravity.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/ideal_gas_hllc.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/hllc_flux.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/include/pyquokka/hydro/llf_flux.hpp"

@@ -580,3 +580,183 @@ def test_advection_is_transpose_equivariant(case, max_grid_size, max_level) -> N
     original = list(run_once(advection_case(scalar, (vx, vy)), **options).values())
     transposed = list(run_once(advection_case(scalar.T, (vy, vx)), **options).values())
     assert_transposed(original, transposed, swap=None, rtol=64.0 * EPS)
+
+
+# ---------------------------------------------------------------------------
+# Constant gravity (split source)
+# ---------------------------------------------------------------------------
+
+gravity_runtime_settings = settings(max_examples=12)
+gravity_accelerations = st.tuples(
+    st.floats(-5.0, 5.0),
+    st.floats(-5.0, 5.0),
+).filter(lambda g: max(abs(g[0]), abs(g[1])) > 1.0e-3)
+
+
+def gravity_stop_time(hydro_stop_time: float, acceleration: tuple[float, float]) -> float:
+    """Ensure dt is fixed by stop_time even when gravity's own limit is tighter."""
+    g_max = max(abs(acceleration[0]), abs(acceleration[1]))
+    # Finest level has spacing 1 / (2 * CELLS) and cfl = 0.1.
+    grav_dt = float(np.sqrt(0.1 * (0.5 / CELLS) / g_max))
+    return min(hydro_stop_time, 0.5 * grav_dt)
+
+
+def euler_gravity_case(state, acceleration: tuple[float, float]):
+    base = euler_case(state)
+
+    def configure(simulation):
+        base(simulation)
+        simulation.add(
+            "org.pyquokka.gravity:constant",
+            acceleration=list(acceleration),
+        )
+
+    return configure
+
+
+@gravity_runtime_settings
+@given(
+    state=euler_states(),
+    acceleration=gravity_accelerations,
+    max_grid_size=grid_sizes,
+    max_level=levels,
+)
+def test_euler_gravity_is_transpose_equivariant(
+    state, acceleration, max_grid_size, max_level
+) -> None:
+    gx, gy = acceleration
+    stop_time = gravity_stop_time(euler_stop_time(state), acceleration)
+    options = dict(max_level=max_level, max_grid_size=max_grid_size, stop_time=stop_time)
+    original = euler_variables(run_once(euler_gravity_case(state, (gx, gy)), **options))
+    transposed = euler_variables(
+        run_once(euler_gravity_case(transpose_euler(state), (gy, gx)), **options)
+    )
+    assert_transposed(
+        original, transposed, swap=(1, 2), rtol=128.0 * EPS, scales=euler_scales(original)
+    )
+
+
+@gravity_runtime_settings
+@given(
+    state=euler_states(),
+    acceleration=gravity_accelerations,
+    sizes=st.permutations([4, 8, 16]),
+    max_level=levels,
+)
+def test_euler_gravity_is_independent_of_box_decomposition(
+    state, acceleration, sizes, max_level
+) -> None:
+    stop_time = gravity_stop_time(euler_stop_time(state), acceleration)
+    first, second = (
+        euler_variables(
+            run_once(
+                euler_gravity_case(state, acceleration),
+                max_level=max_level,
+                max_grid_size=size,
+                stop_time=stop_time,
+            )
+        )
+        for size in sizes[:2]
+    )
+    for left_levels, right_levels in zip(first, second):
+        for left, right in zip(left_levels, right_levels):
+            np.testing.assert_array_equal(left, right)
+
+
+def run_mixture_gravity(case, acceleration: tuple[float, float], *, transpose=False, **options):
+    partial, momentum, energy = (case[k] for k in ("partial", "momentum", "energy"))
+    gx, gy = acceleration
+    if transpose:
+        partial = partial.transpose(1, 0, 2)
+        momentum = momentum.transpose(1, 0, 2)[..., [1, 0, 2]]
+        energy = energy.T
+        gx, gy = gy, gx
+    count = partial.shape[-1]
+
+    def configure(simulation):
+        hydro = simulation.add(
+            "org.pyquokka.hydro.material:stiffened_gas",
+            **case["parameters"],
+        )
+        simulation.add(
+            "org.pyquokka.gravity:constant_material",
+            acceleration=[gx, gy],
+        )
+        simulation.set_integrator("org.pyquokka.integrator:ssprk2")
+
+        def initialize(field, values):
+            @simulation.initial_condition(field)
+            def fill(ctx):
+                for block in ctx.blocks():
+                    block.array[...] = coarse_lookup(values, block)
+
+        initialize(hydro.partial_densities, partial)
+        initialize(hydro.momentum, momentum)
+        initialize(hydro.total_energy, energy)
+
+    stop_time = gravity_stop_time(case["stop_time"], acceleration)
+    try:
+        data = run_once(configure, stop_time=stop_time, **options)
+    except FatalRuntimeError as error:
+        assert "outside the EOS domain" in str(error)
+        assert case["mach"] > 0.3, "a gentle flow must not leave the EOS domain"
+        return None
+    names = [
+        *sorted(n for n in data if "partial_density" in n),
+        *sorted(n for n in data if "momentum_density" in n),
+        *(n for n in data if "total_energy" in n),
+    ]
+    assert len(names) == count + 4
+    return [data[name] for name in names]
+
+
+@gravity_runtime_settings
+@given(
+    case=mixture_cases(),
+    acceleration=gravity_accelerations,
+    max_grid_size=grid_sizes,
+    max_level=levels,
+)
+def test_mixture_gravity_is_transpose_equivariant(
+    case, acceleration, max_grid_size, max_level
+) -> None:
+    options = dict(max_level=max_level, max_grid_size=max_grid_size)
+    original = run_mixture_gravity(case, acceleration, **options)
+    transposed = run_mixture_gravity(case, acceleration, transpose=True, **options)
+    assert (original is None) == (transposed is None)
+    if original is None:
+        return
+    count = case["partial"].shape[-1]
+    mass, momentum, energy = case["scales"]
+    g_max = max(abs(acceleration[0]), abs(acceleration[1]))
+    dt = gravity_stop_time(case["stop_time"], acceleration)
+    momentum = momentum + mass * g_max * dt
+    energy = energy + momentum * g_max * dt
+    scales = [[s] * (max_level + 1) for s in [mass] * count + [momentum] * 3 + [energy]]
+    assert_transposed(
+        original, transposed, swap=(count, count + 1), rtol=128.0 * EPS, scales=scales
+    )
+
+
+@gravity_runtime_settings
+@given(
+    case=mixture_cases(),
+    acceleration=gravity_accelerations,
+    sizes=st.permutations([4, 8, 16]),
+    max_level=levels,
+)
+def test_mixture_gravity_is_independent_of_box_decomposition(
+    case, acceleration, sizes, max_level
+) -> None:
+    first, second = (
+        run_mixture_gravity(
+            case, acceleration, max_level=max_level, max_grid_size=size
+        )
+        for size in sizes[:2]
+    )
+    assert (first is None) == (second is None)
+    if first is None:
+        return
+    for left_levels, right_levels in zip(first, second):
+        for left, right in zip(left_levels, right_levels):
+            np.testing.assert_array_equal(left, right)

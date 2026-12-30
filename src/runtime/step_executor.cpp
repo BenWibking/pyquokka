@@ -223,11 +223,19 @@ std::uint64_t StepExecutor::execute_coarse_step(
       amrex::Abort("fine fill patch precedes completed coarse advance");
     }
     double const coarse_time = level_time.at(coarse_index);
+    double const coarse_end = coarse_time + coarse_dt;
+    double const interval = coarse_end - coarse_time;
+    if (!(interval > 0.0)) {
+      amrex::Abort("fine fill patch coarse time interval is not positive");
+    }
+    // Clamp to [coarse_time, coarse_end] so floating-point rounding such as
+    // (t + dt/2) + dt/2 > t + dt never produces negative temporal weights.
+    double const interp_time = std::clamp(fill_time, coarse_time, coarse_end);
     auto fill = [&](amrex::MultiFab &old_state, double old_time,
-                    amrex::MultiFab &new_state) {
+                    amrex::MultiFab &new_state, double new_time) {
       fill_patch_two_levels(
-          fine_state, fill_time, old_state, old_time, new_state,
-          old_time + coarse_dt, fill_time, hierarchy.geometry(coarse_level),
+          fine_state, interp_time, old_state, old_time, new_state, new_time,
+          interp_time, hierarchy.geometry(coarse_level),
           hierarchy.geometry(fine_level), hierarchy.refinement_ratio(),
           hierarchy.interpolater(), hierarchy.boundary_rules());
     };
@@ -237,7 +245,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
         split.half_dt - (fill_time - level_time.at(fine_index));
     if (split.invocations == nullptr || ahead == 0.0) {
       fill(hierarchy.old_state(coarse_level), coarse_time,
-           hierarchy.new_state(coarse_level));
+           hierarchy.new_state(coarse_level), coarse_end);
       return;
     }
     // The coarse level is at physical states, but the fine one is `ahead` of
@@ -247,13 +255,19 @@ std::uint64_t StepExecutor::execute_coarse_step(
     amrex::MultiFab coarse(scratch.boxes, scratch.dmap, scratch.components, 0);
     // Written as AMReX's own interpolation is, so that a source of zero leaves
     // every bit of the result alone.
-    double const coarse_end = coarse_time + coarse_dt;
-    double const interval = coarse_end - coarse_time;
-    amrex::MultiFab::LinComb(coarse, (coarse_end - fill_time) / interval,
-                             hierarchy.old_state(coarse_level), 0,
-                             (fill_time - coarse_time) / interval,
-                             hierarchy.new_state(coarse_level), 0, 0,
-                             scratch.components, 0);
+    if (interp_time == coarse_time) {
+      amrex::MultiFab::Copy(coarse, hierarchy.old_state(coarse_level), 0, 0,
+                            scratch.components, 0);
+    } else if (interp_time == coarse_end) {
+      amrex::MultiFab::Copy(coarse, hierarchy.new_state(coarse_level), 0, 0,
+                            scratch.components, 0);
+    } else {
+      amrex::MultiFab::LinComb(coarse, (coarse_end - interp_time) / interval,
+                               hierarchy.old_state(coarse_level), 0,
+                               (interp_time - coarse_time) / interval,
+                               hierarchy.new_state(coarse_level), 0, 0,
+                               scratch.components, 0);
+    }
     // Both forward shifts (ahead > 0, matching Start = S_1(+h) o S_0(+h)) and
     // backward shifts (ahead < 0, inverting End = S_0(+h) o S_1(+h) via
     // (S_0 o S_1)^{-1} = S_1(-h) o S_0(-h)) apply sources in forward order.
@@ -261,7 +275,7 @@ std::uint64_t StepExecutor::execute_coarse_step(
                         {coarse_level, fill_time, ahead, false}, coarse,
                         *scratch.source_scratch, scratch.flux_scratch, hierarchy,
                         level_steps.at(coarse_index), parameters);
-    fill(coarse, fill_time, coarse);
+    fill(coarse, interp_time, coarse, interp_time);
   };
 
   auto synchronized_view = [&]() {
