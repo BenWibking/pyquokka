@@ -129,8 +129,19 @@ struct StiffenedGasMixture {
             if (rho > 0.0) {
               amrex::Real const heat = rho * specific_heat[k];
               amrex::Real const d = stiffening_pressure[k] - present.softest;
-              amrex::Real const share = x / (x + d); // in (0, 1]
-              amrex::Real const rest = d / (x + d);
+              // Scale by max(x, d) so x + d cannot overflow to +inf when both
+              // approach DBL_MAX.
+              amrex::Real share = 0.0;
+              amrex::Real rest = 0.0;
+              if (x >= d) {
+                amrex::Real const r = d / x;
+                share = amrex::Real(1.0) / (amrex::Real(1.0) + r);
+                rest = r * share;
+              } else {
+                amrex::Real const r = x / d;
+                rest = amrex::Real(1.0) / (amrex::Real(1.0) + r);
+                share = r * rest;
+              }
               term.n = heat * (share + gamma[k] * rest);
               amrex::Real const gas = heat * (gamma[k] - 1.0);
               term.s = gas * share;

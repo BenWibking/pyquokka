@@ -4,6 +4,9 @@
 
 // LLF follows Quokka's src/hydro/LLF.hpp at commit 13fe55313475. Quokka is
 // Copyright 2020 Benjamin Wibking and is distributed under the MIT License.
+// Compared with Quokka's LLF.hpp, this implements the identical Euler Rusanov
+// flux and omits Quokka's dual-energy internal-energy flux and passive-scalar
+// loop (partial densities are advected via TwoWaveWeights::carried).
 
 #include <pyquokka/hydro/ideal_gas_hllc.hpp>
 

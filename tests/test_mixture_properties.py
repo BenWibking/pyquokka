@@ -310,3 +310,41 @@ def test_extreme_binary64_scales_stay_valid_and_exact(
         atol=0.0,
     )
     assert np.isclose(gruneisen, gamma - 1.0, rtol=1.0e-13, atol=0.0)
+
+
+def test_large_stiffening_pressure_does_not_overflow_share_and_rest() -> None:
+    """When x + d > DBL_MAX, rescaling by max(x, d) keeps stiff materials in the sums.
+
+    Regression test: unscaled `x / (x + d)` and `d / (x + d)` overflowed to 0.0
+    and silently dropped the stiff material while returning valid=True.
+    """
+    gamma = np.array([1.4, 1.4])
+    stiff = np.array([0.0, 1.5e308])
+    cv = np.array([1.0, 1.0])
+    partial = np.array([[1.0, 1.0]])
+    thermal = np.array([1.0e308])
+
+    result = testing.mixture_state(partial, thermal, [gamma, stiff, cv])
+    pressure, temperature, sound, valid, gruneisen = result[0]
+    assert valid == 1.0
+
+    # Check the exact mixture energy identity with rescaled x / (x + d):
+    # u = sum_k rho_k cv_k T (P + gamma_k Pi_k) / (P + Pi_k)
+    #   and sum_k rho_k (gamma_k - 1) cv_k T / (P + Pi_k) = 1.
+    x = float(pressure)
+    assert x > 0.0
+    shares = np.array(
+        [1.0 / (1.0 + d / x) if x >= d else (x / d) / (1.0 + x / d) for d in stiff]
+    )
+    rests = np.array(
+        [(d / x) / (1.0 + d / x) if x >= d else 1.0 / (1.0 + x / d) for d in stiff]
+    )
+    reconstructed_volume = float(np.sum(partial[0] * (gamma - 1.0) * cv * (temperature / x) * shares))
+    reconstructed_thermal = float(np.sum(partial[0] * cv * temperature * (shares + gamma * rests)))
+    assert np.isclose(reconstructed_volume, 1.0, rtol=1.0e-12, atol=0.0)
+    assert np.isclose(reconstructed_thermal, thermal[0], rtol=1.0e-12, atol=0.0)
+    # If material 1 were dropped, pressure would equal 0.4 * thermal = 4e307;
+    # with material 1 included, pressure is strictly smaller.
+    assert x < 0.35 * thermal[0]
+    assert np.isfinite(sound) and sound > 0.0
+    assert np.isfinite(gruneisen) and gruneisen > 0.0
