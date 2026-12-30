@@ -51,7 +51,7 @@ class Domain:
     def boundary_names(self, dimension: int) -> list[tuple[str, str]]:
         """Kinds for the compiler; empty when every axis is periodic."""
         pairs = (None,) * dimension if self.boundaries is None else self.boundaries
-        if len(pairs) != dimension:
+        if not isinstance(pairs, (tuple, list)) or len(pairs) != dimension:
             raise ValueError(f"domain boundaries does not match dimension {dimension}")
         names = []
         for axis, (periodic, pair) in enumerate(zip(self.periodic, pairs)):
